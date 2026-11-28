@@ -79,8 +79,14 @@ class ForkResult:
         model: The model name the fork request was sent with (after any
             ``extra_body`` override), or None when the client can't say.
         latency_ms: Wall-clock milliseconds for the whole fork, the same
-            measurement the stage-done line logs (tool-call rounds included),
-            or None when the result was built without timing.
+            measurement the stage-done line logs. The window opens just before
+            the request loop and closes when the fork returns, so it includes
+            every tool-call round, the tool dispatch between rounds, the
+            per-channel lease wait and any ``yield_to_caller`` wait — it is the
+            cost of the fork as the caller experienced it, not provider time.
+            Prompt building is outside it. Sub-millisecond forks round to 0;
+            None means the result was built without timing at all (``view_call``
+            builds one, and older fakes do), so 0 and NULL are different claims.
     """
 
     text: str

@@ -7,6 +7,7 @@ These tests drive the real ``Agent.fork`` with a scripted fake LLM client.
 """
 
 import json
+import asyncio
 import logging
 from unittest.mock import AsyncMock
 
@@ -34,14 +35,19 @@ def _install_tools(plugin, **fns) -> dict[str, list]:
     return {n: [] for n in fns}
 
 
-def _make_tools(log_attr: list):
+def _make_tools(log_attr: list, delay: float = 0.0):
     """A read-only tool ``lookup`` and an undeclared tool ``writer``.
 
     Each records the attribution seen inside its body in ``log_attr``.
+    ``delay`` parks ``lookup`` for that many seconds, for a test that needs the
+    dispatch between two rounds to cost something a truncating clock cannot
+    flatten to zero.
     """
 
     async def lookup() -> str:
         """Read something."""
+        if delay:
+            await asyncio.sleep(delay)
         log_attr.append(("lookup", dict(get_attribution())))
         return "RAW-LOOKUP-CONTENT"
 
@@ -453,7 +459,9 @@ async def test_latency_spans_every_tool_round(keyed_agent, caplog):
     the second catch a per-round rebinding if one ever sneaks in.
     """
     plugin, channel, client = keyed_agent
-    lookup, writer = _make_tools([])
+    # The floor is the point: with an instant mock both readings truncate to 0,
+    # and 0 == 0 cannot tell "spans the rounds" from "rebound per round".
+    lookup, writer = _make_tools([], delay=0.03)
     _install_tools(plugin, lookup=lookup, writer=writer)
     seen = _script(client, [
         _call_reply(_make_tool_call("c1", "lookup", {})),
@@ -467,4 +475,7 @@ async def test_latency_spans_every_tool_round(keyed_agent, caplog):
     assert len(seen) == 2  # a real multi-round fork
     [done] = [r for r in caplog.records if r.getMessage() == "stage done"]
     assert result.latency_ms == done.duration_ms
-    assert isinstance(result.latency_ms, int) and result.latency_ms >= 0
+    assert isinstance(result.latency_ms, int) and result.latency_ms >= 25, (
+        f"the fork parked 30ms in one tool body and measured {result.latency_ms}ms: "
+        "the window no longer covers dispatch"
+    )
