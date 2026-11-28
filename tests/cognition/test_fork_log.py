@@ -566,8 +566,7 @@ async def test_a_span_that_is_not_a_duration_stores_null(tmp_path, bad, caplog):
         await close_log(log)
 
 
-
-async def test_a_mock_latency_does_not_lose_the_row(tmp_path):
+async def test_a_mock_latency_does_not_lose_the_row(tmp_path, caplog):
     """corvidae#1204: a stub result's Mock latency must not lose the row.
 
     The recorder exists so a corpus hole never changes what a fork returned, and
@@ -604,6 +603,10 @@ async def test_a_mock_latency_does_not_lose_the_row(tmp_path):
         row = await cur.fetchone()
         assert row["verdict"] == "VERDICT-TEXT", "the row survived but not its content"
         assert row["is_null"] == 1
+        # The bullet this case exists for: a discarded value is loud, so a broken
+        # producer cannot hide behind the same NULL an untimed fork writes.
+        warned = [r for r in caplog.records if "not a duration" in r.getMessage()]
+        assert warned, "a Mock latency became NULL silently"
     finally:
         await close_log(log)
 
