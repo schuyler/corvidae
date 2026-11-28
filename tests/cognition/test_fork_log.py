@@ -646,8 +646,10 @@ async def test_an_untimed_fork_is_null_and_silent(tmp_path, caplog):
         )
         row = await cur.fetchone()
         assert row["is_null"] == 1, "a result with no latency wrote something else"
-        # Any level, any logger: "stays quiet" means nothing in the log says the
-        # guard threw this value away, whatever it is called next.
+        # DEBUG and up, whatever logger emitted it: "stays quiet" means nothing in
+        # the capture says the guard threw this value away. The match is on the
+        # guard's phrase, so renaming that message would need this line updated.
+        caplog.set_level(logging.DEBUG)
         warned = [r for r in caplog.records if "not a duration" in r.getMessage()]
         assert not warned, f"an untimed fork warned: {warned[0].getMessage()!r}"
     finally:
