@@ -442,3 +442,29 @@ async def test_exception_from_yield_to_caller_propagates_out_of_fork(keyed_agent
     assert len(seen) == 1
     [done] = [r for r in caplog.records if r.getMessage() == "stage done"]
     assert done.ok is False
+
+
+async def test_latency_spans_every_tool_round(keyed_agent, caplog):
+    """#1204: the result's latency is the whole fork, not the last round.
+
+    The docstring's promise (tool-call rounds included) and the stage-done
+    equality both hinge on `started` being bound once before the round loop.
+    A single round cannot tell that apart; two scripted rounds checked after
+    the second catch a per-round rebinding if one ever sneaks in.
+    """
+    plugin, channel, client = keyed_agent
+    lookup, writer = _make_tools([])
+    _install_tools(plugin, lookup=lookup, writer=writer)
+    seen = _script(client, [
+        _call_reply(_make_tool_call("c1", "lookup", {})),
+        _make_text_response("done"),
+    ])
+
+    with caplog.at_level(logging.INFO, logger="corvidae.agent"):
+        result = await plugin.fork(
+            channel, INSTRUCTION, stage="consolidation", max_tool_calls=2)
+
+    assert len(seen) == 2  # a real multi-round fork
+    [done] = [r for r in caplog.records if r.getMessage() == "stage done"]
+    assert result.latency_ms == done.duration_ms
+    assert isinstance(result.latency_ms, int) and result.latency_ms >= 0

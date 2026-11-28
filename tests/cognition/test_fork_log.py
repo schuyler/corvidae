@@ -519,6 +519,7 @@ async def test_a_failed_block_count_repair_does_not_fail_open(tmp_path, caplog, 
     finally:
         await close_log(log)
 
+
 async def test_the_recorder_stores_the_results_latency(tmp_path):
     """#1204: result.latency_ms lands in the row — the adapter must not drop it.
 
@@ -548,5 +549,36 @@ async def test_the_recorder_stores_the_results_latency(tmp_path):
         )
         row = await cur.fetchone()
         assert row["latency_ms"] == 42
+    finally:
+        await close_log(log)
+
+
+async def test_a_result_without_latency_leaves_the_column_null(tmp_path):
+    """The contract the adapter comment states, pinned: absent field, not a crash.
+
+    Older fakes and any future result shape without latency must record
+    normally with an honest NULL — a TypeError here would take the corpus
+    down with it.
+    """
+    from types import SimpleNamespace
+
+    from corvidae_cognition.fork_log import ForkRecorder
+
+    log = await open_log(tmp_path / "sessions.db")
+    try:
+        recorder = ForkRecorder(log._persistence)
+        channel = SimpleNamespace(id="c-null", conversation=None)
+        fork_id = await recorder.record(
+            channel=channel, stage="critique", point="lens",
+            blocks=[{"role": "user", "content": "check"}],
+            instruction="i",
+            result=SimpleNamespace(text="t"),
+        )
+        assert fork_id is not None
+        cur = await log.seed_db.execute(
+            "SELECT latency_ms FROM fork_log WHERE id = ?", (fork_id,)
+        )
+        row = await cur.fetchone()
+        assert row["latency_ms"] is None
     finally:
         await close_log(log)
