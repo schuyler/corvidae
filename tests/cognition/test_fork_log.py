@@ -1,6 +1,8 @@
-"""fork_log: the content record of a fork (#1204)."""
+"""fork_log: the content record of a fork (corvidae#1204)."""
 
 from __future__ import annotations
+
+import logging
 
 import pytest
 from datetime import timedelta
@@ -560,7 +562,9 @@ async def test_a_span_that_is_not_a_duration_stores_null(tmp_path, bad, caplog):
         row = await cur.fetchone()
         assert row["verdict"] == "VERDICT"
         assert row["is_null"] == 1, f"{bad!r} was stored as a duration"
-        warned = [r for r in caplog.records if "not a duration" in r.getMessage()]
+        warned = [r for r in caplog.records
+                if "not a duration" in r.getMessage()
+                and r.levelno >= logging.WARNING and "fork_log" in r.name]
         assert warned, f"{bad!r} became NULL silently"
     finally:
         await close_log(log)
@@ -605,8 +609,47 @@ async def test_a_mock_latency_does_not_lose_the_row(tmp_path, caplog):
         assert row["is_null"] == 1
         # The bullet this case exists for: a discarded value is loud, so a broken
         # producer cannot hide behind the same NULL an untimed fork writes.
-        warned = [r for r in caplog.records if "not a duration" in r.getMessage()]
+        warned = [r for r in caplog.records
+                if "not a duration" in r.getMessage()
+                and r.levelno >= logging.WARNING and "fork_log" in r.name]
         assert warned, "a Mock latency became NULL silently"
+    finally:
+        await close_log(log)
+
+
+async def test_an_untimed_fork_is_null_and_silent(tmp_path, caplog):
+    """corvidae#1204: no timing at all is the quiet NULL, and stays quiet.
+
+    The guard logs when it discards a value, because NULL otherwise means two
+    things: "this fork was never timed" and "a producer handed me junk". The
+    second is loud and the first must not be — a suite that only ever checked
+    the loud half would pass a guard that warned on every NULL, which is how a
+    warning turns into noise nobody reads.
+    """
+    from types import SimpleNamespace
+
+    from corvidae_cognition.fork_log import ForkRecorder
+
+    log = await open_log(tmp_path / "sessions.db")
+    try:
+        recorder = ForkRecorder(log._persistence)
+        channel = SimpleNamespace(id="c-untimed", conversation=None)
+        fork_id = await recorder.record(
+            channel=channel, stage="critique", point="lens",
+            blocks=[{"role": "user", "content": "go"}], instruction="i",
+            result=SimpleNamespace(text="VERDICT", prompt_tokens=1, completion_tokens=1),
+            lens_id="alignment",
+        )
+        assert fork_id is not None, "an untimed fork lost its row"
+        cur = await log.seed_db.execute(
+            "SELECT latency_ms IS NULL AS is_null FROM fork_log WHERE id = ?", (fork_id,)
+        )
+        row = await cur.fetchone()
+        assert row["is_null"] == 1, "a result with no latency wrote something else"
+        warned = [r for r in caplog.records
+                if "not a duration" in r.getMessage()
+                and r.levelno >= logging.WARNING and "fork_log" in r.name]
+        assert not warned, f"an untimed fork warned: {warned[0].getMessage()!r}"
     finally:
         await close_log(log)
 
