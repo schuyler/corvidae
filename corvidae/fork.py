@@ -86,9 +86,12 @@ class ForkResult:
             request loop, so the window covers every tool-call round, the tool
             dispatch between rounds, the per-channel lease wait and any
             ``yield_to_caller`` wait — the cost of the fork as the caller
-            experienced it, not provider time. Sub-millisecond forks round to 0;
-            None means the result was built without timing at all (``view_call``
-            builds one, and older fakes do), so 0 and NULL are different claims.
+            experienced it, not provider time. A fork under half a millisecond
+            rounds to 0 (``round``, so 0.6 ms is 1 and 0.4 ms is 0); None means
+            the result was built without timing at all (``view_call`` builds one,
+            and older fakes do). 0 and NULL are different claims, and the
+            recorder logs when it turns a non-None value into NULL, so that
+            third route to NULL is visible rather than silent.
             The tests pin the dispatch inclusion, the equality with the log line
             and the 0/NULL distinction; they do not pin the exact binding point
             or that the clock is read once, so read the two lines of `Agent.fork`

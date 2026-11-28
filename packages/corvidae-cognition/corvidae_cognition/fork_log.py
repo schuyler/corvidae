@@ -680,16 +680,34 @@ class ForkLog:
         return len(row[1])
 
 
-def _as_ms(value) -> float | None:
+def _as_ms(value, *, where: str = "fork") -> float | None:
     """The one number the latency column may hold, or None for untimed.
 
-    ``bool`` is excluded because it is an ``int`` subclass and would otherwise
-    store True as 1 ms. Anything else — a Mock from a stub result, a timedelta,
-    a float of seconds from a producer that misread the unit — becomes NULL,
-    which is the column's honest answer for "this row has no timing" rather
-    than a wrong number or a dropped row.
+    A type guard, not a unit guard: a float of seconds passes and is stored as
+    if it were milliseconds, because nothing here can tell 0.042 s from 0.042 ms.
+    What it does reject is anything sqlite3 could not bind or could not average —
+    a Mock from a stub result, a timedelta, ``bool`` (an ``int`` subclass, so
+    True would store as 1 ms), and non-finite or negative spans, which are not
+    durations. Rejection becomes NULL, the column's honest "no timing here",
+    rather than a wrong number or a dropped row; and because NULL is also what
+    an untimed result means, a discarded non-None value logs a warning so a
+    broken producer does not hide behind the same NULL as an honest one.
     """
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if value is None:
+        return None
+    rejected = (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or value != value  # NaN: SQLite has no NaN and stores it as NULL
+        or value in (float("inf"), float("-inf"))
+        or value < 0
+    )
+    if rejected:
+        logger.warning(
+            "fork_log: %s produced a latency that is not a duration (%s: %r); "
+            "storing NULL and keeping the row",
+            where, type(value).__name__, value,
+        )
         return None
     return value
 
@@ -769,7 +787,10 @@ class ForkRecorder:
                 # (#1204). Only a number is accepted: a stub whose attributes
                 # are all Mocks would otherwise reach sqlite3 and lose the
                 # whole row — verdict and prompt included — for one bad field.
-                latency_ms=_as_ms(getattr(result, "latency_ms", None)),
+                latency_ms=_as_ms(
+                    getattr(result, "latency_ms", None),
+                    where=f"{stage}/{point}",
+                ),
                 system_prompt=getattr(conv, "system_prompt", None),
             )
             self._last[channel.id] = (fork_id, own)

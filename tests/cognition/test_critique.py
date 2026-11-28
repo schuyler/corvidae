@@ -676,15 +676,20 @@ class TestRetentionRootFromRecall:
         """
         env = await self._env(tmp_path, {"root": "values/"})
         env.fork_agent.latency_ms = 4211
-        await _fire(env, "klat", origin="user", vector={"retention": 1.0})
-        await _run_next_task(env.task)
-        async with env.db.execute(
-            "SELECT latency_ms FROM fork_log WHERE point = 'lens'"
-        ) as cur:
-            latencies = [r[0] for r in await cur.fetchall()]
-        assert latencies, "no lens row"
-        assert all(ms == 4211 for ms in latencies), latencies
-        await _teardown(env)
+        try:
+            await _fire(env, "klat", origin="user", vector={"retention": 1.0})
+            await _run_next_task(env.task)
+            # The predicate #260 actually reads, not just the point: a row from
+            # another stage would make this pass on the wrong population.
+            async with env.db.execute(
+                "SELECT latency_ms FROM fork_log"
+                " WHERE stage = 'critique' AND point = 'lens'"
+            ) as cur:
+                latencies = [r[0] for r in await cur.fetchall()]
+            assert latencies, "no critique|lens row"
+            assert all(ms == 4211 for ms in latencies), latencies
+        finally:
+            await _teardown(env)
 
     async def test_two_lenses_in_one_fork_are_named_in_lens_id(self, tmp_path):
         """#1226 shape: one fork carries every lens; the row names them all."""

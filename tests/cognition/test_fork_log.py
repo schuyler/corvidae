@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from datetime import timedelta
 
 from tests.cognition.fork_log_store import close_log, open_log
 from corvidae_cognition.fork_log import (
@@ -520,7 +521,48 @@ async def test_a_failed_block_count_repair_does_not_fail_open(tmp_path, caplog, 
         await close_log(log)
 
 
-async def test_a_non_numeric_latency_costs_nothing_but_the_number(tmp_path):
+@pytest.mark.parametrize("bad", [float("nan"), -5, timedelta(milliseconds=4)])
+async def test_a_span_that_is_not_a_duration_stores_null(tmp_path, bad, caplog):
+    """#1204: NULL for a value no reader can average, and say so in the log.
+
+    NaN has no SQLite representation and lands as NULL anyway, so the silent
+    version of this bug is a fork that measured 30ms and reads back untimed.
+    A negative span is worse than NULL: it survives into #260's per-lens mean.
+    Both must keep the row, and both must be loud — NULL already means "no
+    timing here", so a discarded value has to announce itself or a broken
+    producer hides behind an honest NULL.
+    """
+    from types import SimpleNamespace
+
+    from corvidae_cognition.fork_log import ForkRecorder
+
+    log = await open_log(tmp_path / "sessions.db")
+    try:
+        recorder = ForkRecorder(log._persistence)
+        channel = SimpleNamespace(id="c-bad", conversation=None)
+        result = SimpleNamespace(
+            text="VERDICT", prompt_tokens=1, completion_tokens=1, latency_ms=bad
+        )
+        fork_id = await recorder.record(
+            channel=channel, stage="critique", point="lens",
+            blocks=[{"role": "user", "content": "go"}], instruction="i",
+            result=result, lens_id="retention",
+        )
+        assert fork_id is not None, "a bad latency lost the whole fork row"
+        cur = await log.seed_db.execute(
+            "SELECT latency_ms IS NULL AS is_null, verdict FROM fork_log WHERE id = ?",
+            (fork_id,),
+        )
+        row = await cur.fetchone()
+        assert row["verdict"] == "VERDICT"
+        assert row["is_null"] == 1, f"{bad!r} was stored as a duration"
+        warned = [r for r in caplog.records if "not a duration" in r.getMessage()]
+        assert warned, f"{bad!r} became NULL silently"
+    finally:
+        await close_log(log)
+
+
+
     """#1204: a stub result's Mock latency must not lose the row.
 
     The recorder exists so a corpus hole never changes what a fork returned, and
