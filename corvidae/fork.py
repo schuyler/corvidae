@@ -78,12 +78,16 @@ class ForkResult:
         usage: The response's usage envelope, or None.
         model: The model name the fork request was sent with (after any
             ``extra_body`` override), or None when the client can't say.
+        latency_ms: Wall-clock milliseconds for the whole fork, the same
+            measurement the stage-done line logs (tool-call rounds included),
+            or None when the result was built without timing.
     """
 
     text: str
     message: dict
     usage: dict | None = None
     model: str | None = None
+    latency_ms: int | None = None
 
 
 @dataclass(frozen=True)

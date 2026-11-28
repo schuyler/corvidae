@@ -2507,6 +2507,7 @@ class Agent(CorvidaePlugin):
             reset_attribution(token)
             # One line per fork, whatever it did: a refusal or a transport
             # error still took its time and should be measurable.
+            elapsed_ms = round((time.monotonic() - started) * 1000)
             logger.info(
                 "stage done",
                 extra={
@@ -2514,7 +2515,7 @@ class Agent(CorvidaePlugin):
                     "stage": stage,
                     "trace_id": trace_id,
                     "seq": seq,
-                    "duration_ms": round((time.monotonic() - started) * 1000),
+                    "duration_ms": elapsed_ms,
                     "ok": ok,
                 },
             )
@@ -2525,6 +2526,9 @@ class Agent(CorvidaePlugin):
             usage=response.get("usage"),
             # What the request was sent with, so records can be stamped.
             model=client.request_model(body),
+            # The fork's one measurement, handed to the corpus with the log
+            # line (#1204): NULL latency rows were the observability hole.
+            latency_ms=elapsed_ms,
         )
 
     def _build_tool_view(self, channel: Channel) -> ToolView:
