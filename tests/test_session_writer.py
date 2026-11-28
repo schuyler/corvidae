@@ -23,6 +23,7 @@ from corvidae.persistence import PersistencePlugin
 from corvidae.session_writer import (
     SessionWriter,
     WriteAbandoned,
+    WriteClosed,
     WriteCursor,
     WriteRevoked,
     open_session_store,
@@ -696,6 +697,9 @@ async def test_an_already_abandoned_writer_names_the_caller(tmp_path: Path) -> N
     writer = SessionWriter.open(tmp_path / "sessions.db")
     writer._abandoned = True
     writer._abandoned_owner = "plugin-a"
+    # Closed as well as abandoned: the abandonment message must win, because it
+    # names the unit and the remedy; "start a new one" alone loses that (#1328).
+    await writer.close()
 
     def body(cursor: WriteCursor) -> None:
         raise AssertionError("a refused unit must not run")
@@ -823,3 +827,134 @@ async def test_every_abandoned_refusal_carries_the_writers_cause(tmp_path: Path)
     for excinfo in (entry, outcome):
         assert "restart the daemon" in str(excinfo.value)
         assert "plugins.disabled" not in str(excinfo.value)
+
+
+async def test_a_write_after_close_is_refused_by_name(tmp_path: Path) -> None:
+    """#1328 item 3: a late write must name the writer, not fail inside SQLite."""
+    writer = SessionWriter.open(tmp_path / "sessions.db")
+    await writer.close()
+
+    ran: list[str] = []
+
+    def body(cursor: WriteCursor) -> None:
+        ran.append("ran")
+
+    with pytest.raises(WriteClosed) as excinfo:
+        await writer.write(body, owner="plugin-b")
+    message = str(excinfo.value)
+    assert "plugin-b" in message
+    assert str(tmp_path / "sessions.db") in message
+    assert "closed" in message
+    assert ran == [], "a refused unit must not run"
+
+
+async def test_a_queued_write_is_refused_when_close_wins_the_route(
+    tmp_path: Path,
+) -> None:
+    """#1328 item 3: a unit that queued before close() must not begin on a
+    closed connection — SQLite's "Cannot operate on a closed database" is the
+    text WriteClosed exists to replace."""
+    writer = SessionWriter.open(tmp_path / "sessions.db")
+    lock = writer._lock()
+    await lock.acquire()  # a unit ahead holds the route
+
+    ran: list[str] = []
+
+    def body(cursor: WriteCursor) -> None:
+        ran.append("ran")
+
+    try:
+        queued = asyncio.create_task(
+            writer.write(body, owner="plugin-b", deadline_s=1.0)
+        )
+        await asyncio.sleep(0.1)  # plugin-b passed the entry check and queued
+        assert writer._closed is False
+        writer._closed = True  # what close() sets before it releases the route
+        lock.release()
+        with pytest.raises(WriteClosed) as excinfo:
+            await asyncio.wait_for(queued, timeout=2.0)
+        assert "plugin-b" in str(excinfo.value)
+        assert ran == [], "a refused unit was allowed to run"
+    finally:
+        if lock.locked():
+            lock.release()
+        writer._conn.close()
+
+
+async def test_load_extension_after_close_is_refused_by_name(tmp_path: Path) -> None:
+    """#1355: a load after close names the writer, not SQLite's closed-db text."""
+    writer = SessionWriter.open(tmp_path / "sessions.db")
+    await writer.close()
+
+    with pytest.raises(WriteClosed) as excinfo:
+        await writer.load_extension("libnonexistent.so", owner="plugin-c")
+
+    message = str(excinfo.value)
+    assert "plugin-c" in message
+    assert str(tmp_path / "sessions.db") in message
+    assert "closed" in message
+
+
+async def test_set_journal_mode_after_close_is_refused_by_name(tmp_path: Path) -> None:
+    """#1355: a mode change after close refuses by name, like the other two."""
+    writer = SessionWriter.open(tmp_path / "sessions.db")
+    await writer.close()
+
+    with pytest.raises(WriteClosed) as excinfo:
+        await writer.set_journal_mode("WAL")
+
+    message = str(excinfo.value)
+    # No caller-supplied owner on this method, so it names itself.
+    assert "set_journal_mode" in message
+    assert str(tmp_path / "sessions.db") in message
+    assert "closed" in message
+
+
+async def test_a_queued_extension_load_is_refused_when_close_wins_the_route(
+    tmp_path: Path,
+) -> None:
+    """#1355 review, F3: the guard has to be *under* the route lock, not before
+    it. A call that queued ahead of close() must not reach a closed connection —
+    and a guard hoisted outside the lock leaves every after-close test green."""
+    writer = SessionWriter.open(tmp_path / "sessions.db")
+    lock = writer._lock()
+    await lock.acquire()
+
+    try:
+        queued = asyncio.create_task(
+            writer.load_extension("libnonexistent.so", owner="plugin-d")
+        )
+        await asyncio.sleep(0.1)  # queued behind the route
+        assert writer._closed is False
+        writer._closed = True  # what close() sets before it releases the route
+        lock.release()
+        with pytest.raises(WriteClosed) as excinfo:
+            await asyncio.wait_for(queued, timeout=2.0)
+        assert "plugin-d" in str(excinfo.value)
+    finally:
+        if lock.locked():
+            lock.release()
+        writer._conn.close()
+
+
+async def test_a_queued_journal_mode_is_refused_when_close_wins_the_route(
+    tmp_path: Path,
+) -> None:
+    """The same placement check for set_journal_mode."""
+    writer = SessionWriter.open(tmp_path / "sessions.db")
+    lock = writer._lock()
+    await lock.acquire()
+
+    try:
+        queued = asyncio.create_task(writer.set_journal_mode("WAL"))
+        await asyncio.sleep(0.1)
+        assert writer._closed is False
+        writer._closed = True
+        lock.release()
+        with pytest.raises(WriteClosed) as excinfo:
+            await asyncio.wait_for(queued, timeout=2.0)
+        assert "set_journal_mode" in str(excinfo.value)
+    finally:
+        if lock.locked():
+            lock.release()
+        writer._conn.close()
