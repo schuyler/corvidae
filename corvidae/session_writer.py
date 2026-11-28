@@ -155,6 +155,9 @@ class _Unit:
         self.state = _RUNNING
         self.result: Any = None
         self.exc: BaseException | None = None
+        # Set by the worker as it leaves, whatever path it takes: the only
+        # evidence that no statement is still inside SQLite's C call (#1326).
+        self.finished = threading.Event()
 
 
 def _normalize_value(owner: str, where: str, value: Any) -> Any:
@@ -535,6 +538,22 @@ class SessionWriter:
         signal: Callable[["asyncio.Future[None]"], None],
     ) -> None:
         """Run BEGIN, ``fn`` and COMMIT, touching the connection only under lock."""
+        try:
+            self._worker_body(fn, unit, began, done, signal)
+        finally:
+            # Every exit path, including the ones that return early: a caller
+            # may close the connection only after this is set (#1326).
+            unit.finished.set()
+
+    def _worker_body(
+        self,
+        fn: Callable[[WriteCursor], Any],
+        unit: _Unit,
+        began: "asyncio.Future[None]",
+        done: "asyncio.Future[None]",
+        signal: Callable[["asyncio.Future[None]"], None],
+    ) -> None:
+        """The worker's steps: BEGIN under the lock, ``fn``, then the end step."""
         conn = self._conn
         # Step 1: BEGIN IMMEDIATE under the lock.
         with unit.lock:
@@ -844,6 +863,22 @@ class SessionWriter:
                         "write unit from %r was still running at shutdown; "
                         "rolled back, its write was discarded", unit.owner,
                     )
+            # A revoked statement can still be unwinding inside SQLite's C call
+            # after `_end_transaction` returns: acquiring the unit lock does not
+            # cover `fn`, so a successful rollback is not proof the worker left.
+            # Closing the connection under a live statement segfaults the
+            # interpreter (#1326), so wait for the worker's own signal and, if it
+            # never comes, leave the connection to process exit as the abandoned
+            # branch does.
+            if unit is not None and not unit.finished.wait(self._revoke_bound_s):
+                logger.error(
+                    "the write worker for %r was still inside a statement %g s "
+                    "into shutdown on %s; the connection is left open for process "
+                    "exit rather than closed under a live statement",
+                    unit.owner, self._revoke_bound_s, self._path,
+                    extra={"owner": unit.owner},
+                )
+                return
             # Off the loop: sqlite3.Connection.close() waits for a statement
             # still inside the connection, so a wrong guard here must not be able
             # to wedge the event loop (#1315, three rounds of it).

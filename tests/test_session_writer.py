@@ -958,3 +958,40 @@ async def test_a_queued_journal_mode_is_refused_when_close_wins_the_route(
         if lock.locked():
             lock.release()
         writer._conn.close()
+
+
+async def test_close_leaves_the_connection_open_when_the_worker_never_leaves(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#1326: closing under a live statement segfaults the interpreter, so
+    `close()` must refuse when the worker never signals that it left.
+
+    The worker's lock does not cover `fn`, so a successful rollback is not proof
+    that SQLite's C call returned; this pins the wait on the worker's own signal.
+    """
+    import corvidae.session_writer as sw
+
+    writer = SessionWriter.open(tmp_path / "sessions.db", graceful_s=1.0)
+    unit = sw._Unit("stuck-owner", 0.2)
+    writer._last_unit = unit
+
+    # The unit reads as running and its rollback "succeeds", while its worker
+    # never sets `finished` — the window the real code races with.
+    def end_transaction(_unit, *, bound_s=None):
+        return True
+
+    writer._end_transaction = end_transaction  # type: ignore[method-assign]
+    try:
+        with caplog.at_level(logging.ERROR):
+            await asyncio.wait_for(writer.close(), timeout=5.0)
+        assert writer._closed is True
+        errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert any("left open for process exit" in r.getMessage() for r in errors), [
+            r.getMessage() for r in errors
+        ]
+        # Not closed: the connection still answers.
+        assert (
+            await asyncio.to_thread(lambda: writer._conn.execute("SELECT 1").fetchone())
+        ) == (1,)
+    finally:
+        writer._conn.close()
