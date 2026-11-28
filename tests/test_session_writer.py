@@ -964,10 +964,8 @@ async def test_close_leaves_the_connection_open_when_the_worker_never_leaves(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """#1326: closing under a live statement segfaults the interpreter, so
-    `close()` must refuse when the worker never signals that it left.
-
-    The worker's lock does not cover `fn`, so a successful rollback is not proof
-    that SQLite's C call returned; this pins the wait on the worker's own signal.
+    `close()` must refuse when the worker never signals that it left — and it
+    must wait off the event loop, since that wait can last the whole budget.
     """
     import corvidae.session_writer as sw
 
@@ -981,9 +979,21 @@ async def test_close_leaves_the_connection_open_when_the_worker_never_leaves(
         return True
 
     writer._end_transaction = end_transaction  # type: ignore[method-assign]
+    ticks = 0
+
+    async def tick() -> None:
+        nonlocal ticks
+        while True:
+            ticks += 1
+            await asyncio.sleep(0.01)
+
+    ticker = asyncio.create_task(tick())
+    closing = asyncio.create_task(writer.close())
     try:
         with caplog.at_level(logging.ERROR):
-            await asyncio.wait_for(writer.close(), timeout=5.0)
+            await asyncio.wait_for(closing, timeout=6.0)
+        # The loop kept turning: a synchronous wait would have frozen it here.
+        assert ticks > 5, ticks
         assert writer._closed is True
         errors = [r for r in caplog.records if r.levelno == logging.ERROR]
         assert any("left open for process exit" in r.getMessage() for r in errors), [
@@ -991,7 +1001,12 @@ async def test_close_leaves_the_connection_open_when_the_worker_never_leaves(
         ]
         # Not closed: the connection still answers.
         assert (
-            await asyncio.to_thread(lambda: writer._conn.execute("SELECT 1").fetchone())
+            await asyncio.to_thread(
+                lambda: writer._conn.execute("SELECT 1").fetchone()
+            )
         ) == (1,)
     finally:
+        ticker.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await ticker
         writer._conn.close()

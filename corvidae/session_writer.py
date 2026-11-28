@@ -155,8 +155,10 @@ class _Unit:
         self.state = _RUNNING
         self.result: Any = None
         self.exc: BaseException | None = None
-        # Set by the worker as it leaves, whatever path it takes: the only
-        # evidence that no statement is still inside SQLite's C call (#1326).
+        # Set by the worker as it leaves, whatever path it takes. Worker return
+        # is the earliest point Python can prove that no cursor call is in
+        # flight; the work inside `fn` is opaque, so nothing narrower than this
+        # is provable from here (#1326).
         self.finished = threading.Event()
 
 
@@ -813,8 +815,15 @@ class SessionWriter:
         the connection to process exit.
         """
         lock = self._lock()
+        # One budget for the whole close: the route wait and the worker wait
+        # share it, so `close()` cannot outlast the shutdown phase it sits in.
+        started = time.monotonic()
+
+        def remaining() -> float:
+            return max(0.0, self._revoke_bound_s - (time.monotonic() - started))
+
         try:
-            await asyncio.wait_for(lock.acquire(), timeout=self._revoke_bound_s)
+            await asyncio.wait_for(lock.acquire(), timeout=remaining())
         except (asyncio.TimeoutError, TimeoutError):
             self._closed = True
             owner = self._last_unit.owner if self._last_unit else "unknown"
@@ -870,7 +879,12 @@ class SessionWriter:
             # interpreter (#1326), so wait for the worker's own signal and, if it
             # never comes, leave the connection to process exit as the abandoned
             # branch does.
-            if unit is not None and not unit.finished.wait(self._revoke_bound_s):
+            # Off the loop: this wait can last the rest of the budget, and the
+            # event loop must keep turning through shutdown (#1326 review).
+            left = unit is None or await self._blocking(
+                lambda: unit.finished.wait(remaining())
+            )
+            if not left:
                 logger.error(
                     "the write worker for %r was still inside a statement %g s "
                     "into shutdown on %s; the connection is left open for process "
