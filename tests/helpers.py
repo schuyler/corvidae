@@ -219,9 +219,13 @@ class FakeForkAgent:
     SYSTEM_PROMPT = "IDENTITY\n\nREGISTER"
 
     def __init__(self, stages, text="", error=None, fail_marker=None, model=None,
-                 max_tokens=100_000, reasoning_history="drop"):
+                 max_tokens=100_000, reasoning_history="drop", latency_ms=None):
         self.stages = set(stages)
         self.model = model
+        # Wall-clock cost of the fork, #1204. Real Agent.fork always measures
+        # one; left None here so a fake that never heard of the field keeps
+        # producing the NULL row the recorder tolerates.
+        self.latency_ms = latency_ms
         self.text = text
         self.error = error
         self.fail_marker = fail_marker
@@ -294,6 +298,8 @@ class FakeForkAgent:
         # ``model`` (issue #299) is the model the fork was sent with; passed
         # only when set so tests that ignore it run on any ForkResult.
         extra = {"model": self.model} if self.model is not None else {}
+        if self.latency_ms is not None:
+            extra["latency_ms"] = self.latency_ms
         return ForkResult(
             text=text, message={"role": "assistant", "content": text}, **extra
         )

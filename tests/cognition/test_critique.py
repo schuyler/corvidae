@@ -660,6 +660,28 @@ class TestRetentionRootFromRecall:
         ), rows
         await _teardown(env)
 
+    async def test_the_lens_fork_row_carries_the_forks_wall_time(self, tmp_path):
+        """#1204 end to end: the `critique|lens` row's latency is the fork's own.
+
+        The unit-level recorder test hands `record()` a result with a latency
+        already on it; that proves the adapter, not the chain. #260 reads cost
+        per lens out of exactly these rows, and critique never mentions
+        latency in its own source — it forwards `result` and relies on the
+        kernel having measured. So the value has to survive the whole trip:
+        Agent.fork's shape -> critique's kwargs -> the recorder -> the column.
+        """
+        env = await self._env(tmp_path, {"root": "values/"})
+        env.fork_agent.latency_ms = 4211
+        await _fire(env, "klat", origin="user", vector={"retention": 1.0})
+        await _run_next_task(env.task)
+        async with env.db.execute(
+            "SELECT latency_ms FROM fork_log WHERE point = 'lens'"
+        ) as cur:
+            latencies = [r[0] for r in await cur.fetchall()]
+        assert latencies, "no lens row"
+        assert all(ms == 4211 for ms in latencies), latencies
+        await _teardown(env)
+
     async def test_two_lenses_in_one_fork_are_named_in_lens_id(self, tmp_path):
         """#1226 shape: one fork carries every lens; the row names them all."""
         env = await self._env(tmp_path, {"root": "values/"})
