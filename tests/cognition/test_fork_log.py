@@ -385,7 +385,7 @@ async def test_a_wrong_length_says_length_not_content(log):
 
 
 async def test_a_table_from_an_older_build_gains_the_new_columns(tmp_path):
-    """CREATE TABLE IF NOT EXISTS does nothing to an existing table (#1204)."""
+    """CREATE TABLE IF NOT EXISTS does nothing to an existing table (corvidae#1204)."""
     import aiosqlite
 
     path = str(tmp_path / "old.db")
@@ -527,7 +527,7 @@ async def test_a_failed_block_count_repair_does_not_fail_open(tmp_path, caplog, 
     "bad", [float("nan"), -5, timedelta(milliseconds=4), 2**63]
 )
 async def test_a_span_that_is_not_a_duration_stores_null(tmp_path, bad, caplog):
-    """#1204: NULL for a value no reader can average, and say so in the log.
+    """corvidae#1204: NULL for a value no reader can average, and say so in the log.
 
     NaN has no SQLite representation and lands as NULL anyway, so the silent
     version of this bug is a fork that measured 30ms and reads back untimed.
@@ -646,16 +646,16 @@ async def test_an_untimed_fork_is_null_and_silent(tmp_path, caplog):
         )
         row = await cur.fetchone()
         assert row["is_null"] == 1, "a result with no latency wrote something else"
-        warned = [r for r in caplog.records
-                if "not a duration" in r.getMessage()
-                and r.levelno >= logging.WARNING and "fork_log" in r.name]
+        # Any level, any logger: "stays quiet" means nothing in the log says the
+        # guard threw this value away, whatever it is called next.
+        warned = [r for r in caplog.records if "not a duration" in r.getMessage()]
         assert not warned, f"an untimed fork warned: {warned[0].getMessage()!r}"
     finally:
         await close_log(log)
 
 
 async def test_a_measured_zero_stays_a_zero(tmp_path):
-    """#1204: a sub-millisecond fork writes 0, and 0 is not NULL.
+    """corvidae#1204: a sub-millisecond fork writes 0, and 0 is not NULL.
 
     The column is nullable, so a coalesce anywhere in the write path — a
     well-meaning `latency_ms or None` — would fold "measured, faster than the
@@ -688,7 +688,7 @@ async def test_a_measured_zero_stays_a_zero(tmp_path):
 
 
 async def test_the_recorder_stores_the_results_latency(tmp_path):
-    """#1204: result.latency_ms lands in the row — the adapter must not drop it.
+    """corvidae#1204: result.latency_ms lands in the row — the adapter must not drop it.
 
     Completed forks now carry latency on the result; this corpus is the only
     durable home anyone reads for per-stage cost, so pass-through is the whole
