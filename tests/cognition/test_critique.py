@@ -661,7 +661,11 @@ class TestRetentionRootFromRecall:
         await _teardown(env)
 
     async def test_the_lens_fork_row_carries_the_forks_wall_time(self, tmp_path):
-        """#1204 end to end: the `critique|lens` row's latency is the fork's own.
+        """#1204: the `critique|lens` row's latency survives the plugin leg.
+
+        Compositional, not end-to-end: test_fork.py pins the kernel leg
+        (measurement -> result); this pins result -> row across critique,
+        with a distinctive number because the fake carries the value.
 
         The unit-level recorder test hands `record()` a result with a latency
         already on it; that proves the adapter, not the chain. #260 reads cost

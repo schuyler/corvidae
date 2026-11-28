@@ -453,8 +453,9 @@ async def test_exception_from_yield_to_caller_propagates_out_of_fork(keyed_agent
 async def test_latency_spans_every_tool_round(keyed_agent, caplog):
     """#1204: the result's latency is the whole fork, not the last round.
 
-    The docstring's promise (tool-call rounds included) and the stage-done
-    equality both hinge on `started` being bound once before the round loop.
+    The docstring's promise (tool-call rounds and the dispatch between them)
+    and the stage-done equality both hinge on `started` being bound once,
+    before the request loop.
     This drives two scripted rounds (tool call, then text) and asserts the
     equality holds after the second; the invariant itself is that single
     binding, which this file's own done-line count and round-boundary tests
