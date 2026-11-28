@@ -707,6 +707,23 @@ class TestStageLogLines:
         assert dones[1].seq == starts[1].seq
         assert dones[0].seq != dones[1].seq
 
+    async def test_the_result_carries_the_same_measurement_as_the_done_line(
+        self, forking_agent, caplog
+    ):
+        """#1204: the row's latency is the fork's one measurement, not a second one.
+
+        fork_log rows learned to store latency_ms, but only if Agent.fork hands
+        it out: the corpus and the log line must agree without any reader
+        joining timestamps, so the same integer goes to both consumers.
+        """
+        plugin, channel, client = forking_agent
+        client.chat = AsyncMock(return_value=_make_text_response("fork says hi"))
+        with caplog.at_level(logging.INFO, logger="corvidae.agent"):
+            result = await plugin.fork(channel, INSTRUCTION, stage="consolidation")
+        _, done = self._records(caplog, channel.id)
+        assert result.latency_ms == done.duration_ms
+        assert isinstance(result.latency_ms, int) and result.latency_ms >= 0
+
     async def test_a_refused_fork_still_logs_its_done_line(
         self, forking_agent, caplog
     ):

@@ -751,6 +751,9 @@ class ForkRecorder:
                 trace_id=trace_id,
                 prompt_tokens=getattr(result, "prompt_tokens", None),
                 completion_tokens=getattr(result, "completion_tokens", None),
+                # Wall-clock cost of the fork rides in from Agent.fork's own
+                # measurement (#1204); absent on older fakes, which stay NULL.
+                latency_ms=getattr(result, "latency_ms", None),
                 system_prompt=getattr(conv, "system_prompt", None),
             )
             self._last[channel.id] = (fork_id, own)

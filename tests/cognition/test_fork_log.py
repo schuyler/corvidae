@@ -518,3 +518,35 @@ async def test_a_failed_block_count_repair_does_not_fail_open(tmp_path, caplog, 
         assert await _fork(log, B[:2])
     finally:
         await close_log(log)
+
+async def test_the_recorder_stores_the_results_latency(tmp_path):
+    """#1204: result.latency_ms lands in the row — the adapter must not drop it.
+
+    Completed forks now carry latency on the result; this corpus is the only
+    durable home anyone reads for per-stage cost, so pass-through is the whole
+    meaning of the field — a row with NULL latency is a lost measurement.
+    """
+    from types import SimpleNamespace
+
+    from corvidae_cognition.fork_log import ForkRecorder
+
+    log = await open_log(tmp_path / "sessions.db")
+    try:
+        recorder = ForkRecorder(log._persistence)
+        channel = SimpleNamespace(id="c-lat", conversation=None)
+        fork_id = await recorder.record(
+            channel=channel, stage="critique", point="lens",
+            blocks=[{"role": "user", "content": "check"}],
+            instruction="i",
+            result=SimpleNamespace(
+                text="t", latency_ms=42, prompt_tokens=3, completion_tokens=2
+            ),
+        )
+        assert fork_id is not None
+        cur = await log.seed_db.execute(
+            "SELECT latency_ms FROM fork_log WHERE id = ?", (fork_id,)
+        )
+        row = await cur.fetchone()
+        assert row["latency_ms"] == 42
+    finally:
+        await close_log(log)
