@@ -520,6 +520,39 @@ async def test_a_failed_block_count_repair_does_not_fail_open(tmp_path, caplog, 
         await close_log(log)
 
 
+async def test_a_measured_zero_stays_a_zero(tmp_path):
+    """#1204: a sub-millisecond fork writes 0, and 0 is not NULL.
+
+    The column is nullable, so a coalesce anywhere in the write path — a
+    well-meaning `latency_ms or None` — would fold "measured, faster than the
+    clock resolves" into "never measured", and #260's average would quietly
+    drop the cheapest forks, which is the population whose cost matters most.
+    """
+    from types import SimpleNamespace
+
+    from corvidae_cognition.fork_log import ForkRecorder
+
+    log = await open_log(tmp_path / "sessions.db")
+    try:
+        recorder = ForkRecorder(log._persistence)
+        channel = SimpleNamespace(id="c-zero", conversation=None)
+        fork_id = await recorder.record(
+            channel=channel, stage="consolidation", point=None,
+            blocks=[{"role": "user", "content": "go"}], instruction="i",
+            result=SimpleNamespace(text="t", latency_ms=0),
+        )
+        assert fork_id is not None
+        cur = await log.seed_db.execute(
+            "SELECT latency_ms IS NULL AS is_null, latency_ms FROM fork_log WHERE id = ?",
+            (fork_id,),
+        )
+        row = await cur.fetchone()
+        assert row["is_null"] == 0, "a measured 0 was stored as NULL"
+        assert row["latency_ms"] == 0
+    finally:
+        await close_log(log)
+
+
 async def test_the_recorder_stores_the_results_latency(tmp_path):
     """#1204: result.latency_ms lands in the row — the adapter must not drop it.
 

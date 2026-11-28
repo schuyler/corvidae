@@ -40,8 +40,8 @@ def _make_tools(log_attr: list, delay: float = 0.0):
 
     Each records the attribution seen inside its body in ``log_attr``.
     ``delay`` parks ``lookup`` for that many seconds, for a test that needs the
-    dispatch between two rounds to cost something a truncating clock cannot
-    flatten to zero.
+    dispatch between two rounds to cost something a millisecond-resolution clock
+    cannot round away.
     """
 
     async def lookup() -> str:
@@ -461,7 +461,7 @@ async def test_latency_spans_every_tool_round(keyed_agent, caplog):
     also pin from their side.
     """
     plugin, channel, client = keyed_agent
-    # The floor is the point: with an instant mock both readings truncate to 0,
+    # The floor is the point: with an instant mock both readings round to 0,
     # and 0 == 0 cannot tell "spans the rounds" from "rebound per round".
     lookup, writer = _make_tools([], delay=0.03)
     _install_tools(plugin, lookup=lookup, writer=writer)
