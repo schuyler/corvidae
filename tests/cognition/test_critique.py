@@ -668,7 +668,7 @@ class TestRetentionRootFromRecall:
         with a distinctive number because the fake carries the value.
 
         The unit-level recorder test hands `record()` a result with a latency
-        already on it; that proves the adapter, not the chain. #260 reads cost
+        already on it; that proves the adapter, not the chain. goal #260 reads cost
         per lens out of exactly these rows, and critique never mentions
         latency in its own source — it forwards `result` and relies on the
         kernel having measured. So the value has to survive the whole trip:
@@ -679,7 +679,7 @@ class TestRetentionRootFromRecall:
         try:
             await _fire(env, "klat", origin="user", vector={"retention": 1.0})
             await _run_next_task(env.task)
-            # The predicate #260 actually reads, not just the point: a row from
+            # The predicate goal #260 actually reads, not just the point: a row from
             # another stage would make this pass on the wrong population.
             async with env.db.execute(
                 "SELECT latency_ms FROM fork_log"

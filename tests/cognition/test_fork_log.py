@@ -529,7 +529,7 @@ async def test_a_span_that_is_not_a_duration_stores_null(tmp_path, bad, caplog):
 
     NaN has no SQLite representation and lands as NULL anyway, so the silent
     version of this bug is a fork that measured 30ms and reads back untimed.
-    A negative span is worse than NULL: it survives into #260's per-lens mean.
+    A negative span is worse than NULL: it survives into goal #260's per-lens mean.
     An int above the rowid width never gets that far — sqlite3 raises at bind
     time and takes the row with it — so it is refused here instead.
     Both must keep the row, and both must be loud — NULL already means "no
@@ -567,7 +567,8 @@ async def test_a_span_that_is_not_a_duration_stores_null(tmp_path, bad, caplog):
 
 
 
-    """#1204: a stub result's Mock latency must not lose the row.
+async def test_a_mock_latency_does_not_lose_the_row(tmp_path):
+    """corvidae#1204: a stub result's Mock latency must not lose the row.
 
     The recorder exists so a corpus hole never changes what a fork returned, and
     the subtler version of that hole is losing the *row* over one bad field:
@@ -612,7 +613,7 @@ async def test_a_measured_zero_stays_a_zero(tmp_path):
 
     The column is nullable, so a coalesce anywhere in the write path — a
     well-meaning `latency_ms or None` — would fold "measured, faster than the
-    clock resolves" into "never measured", and #260's average would quietly
+    clock resolves" into "never measured", and goal #260's average would quietly
     drop the cheapest forks, which is the population whose cost matters most.
     """
     from types import SimpleNamespace
