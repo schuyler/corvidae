@@ -478,7 +478,7 @@ async def test_latency_spans_every_tool_round(keyed_agent, caplog):
     assert len(seen) == 2  # a real multi-round fork
     [done] = [r for r in caplog.records if r.getMessage() == "stage done"]
     assert result.latency_ms == done.duration_ms
-    assert isinstance(result.latency_ms, int) and result.latency_ms >= 25, (
+    assert isinstance(result.latency_ms, int) and 25 <= result.latency_ms < 2000, (
         f"the fork parked 30ms in one tool body and measured {result.latency_ms}ms: "
-        "the window no longer covers dispatch"
+        "the window no longer covers dispatch, or it is counting more than the fork"
     )

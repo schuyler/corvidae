@@ -680,6 +680,20 @@ class ForkLog:
         return len(row[1])
 
 
+def _as_ms(value) -> float | None:
+    """The one number the latency column may hold, or None for untimed.
+
+    ``bool`` is excluded because it is an ``int`` subclass and would otherwise
+    store True as 1 ms. Anything else — a Mock from a stub result, a timedelta,
+    a float of seconds from a producer that misread the unit — becomes NULL,
+    which is the column's honest answer for "this row has no timing" rather
+    than a wrong number or a dropped row.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value
+
+
 class ForkRecorder:
     """A plugin's view of the fork log: per-channel chains.
 
@@ -751,9 +765,11 @@ class ForkRecorder:
                 trace_id=trace_id,
                 prompt_tokens=getattr(result, "prompt_tokens", None),
                 completion_tokens=getattr(result, "completion_tokens", None),
-                # Wall-clock cost of the fork rides in from Agent.fork's own
-                # measurement (#1204); absent on older fakes, which stay NULL.
-                latency_ms=getattr(result, "latency_ms", None),
+                # Cost of the fork rides in from Agent.fork's own measurement
+                # (#1204). Only a number is accepted: a stub whose attributes
+                # are all Mocks would otherwise reach sqlite3 and lose the
+                # whole row — verdict and prompt included — for one bad field.
+                latency_ms=_as_ms(getattr(result, "latency_ms", None)),
                 system_prompt=getattr(conv, "system_prompt", None),
             )
             self._last[channel.id] = (fork_id, own)

@@ -78,15 +78,21 @@ class ForkResult:
         usage: The response's usage envelope, or None.
         model: The model name the fork request was sent with (after any
             ``extra_body`` override), or None when the client can't say.
-        latency_ms: Wall-clock milliseconds for the whole fork, the same
-            measurement the stage-done line logs. The window opens just before
-            the request loop and closes when the fork returns, so it includes
-            every tool-call round, the tool dispatch between rounds, the
-            per-channel lease wait and any ``yield_to_caller`` wait — it is the
-            cost of the fork as the caller experienced it, not provider time.
-            Prompt building is outside it. Sub-millisecond forks round to 0;
+        latency_ms: Milliseconds of monotonic time for the whole fork, the same
+            integer the stage-done line logs. It is ``time.monotonic()`` elapsed
+            inside ``Agent.fork``, so it is not anchored to the epoch: do not
+            subtract it from a row's ``ts`` or compare it across hosts.
+            ``started`` is bound once, after the prompt is built and before the
+            request loop, so the window covers every tool-call round, the tool
+            dispatch between rounds, the per-channel lease wait and any
+            ``yield_to_caller`` wait — the cost of the fork as the caller
+            experienced it, not provider time. Sub-millisecond forks round to 0;
             None means the result was built without timing at all (``view_call``
             builds one, and older fakes do), so 0 and NULL are different claims.
+            The tests pin the dispatch inclusion, the equality with the log line
+            and the 0/NULL distinction; they do not pin the exact binding point
+            or that the clock is read once, so read the two lines of `Agent.fork`
+            before treating this as measured.
     """
 
     text: str

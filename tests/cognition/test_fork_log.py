@@ -520,6 +520,47 @@ async def test_a_failed_block_count_repair_does_not_fail_open(tmp_path, caplog, 
         await close_log(log)
 
 
+async def test_a_non_numeric_latency_costs_nothing_but_the_number(tmp_path):
+    """#1204: a stub result's Mock latency must not lose the row.
+
+    The recorder exists so a corpus hole never changes what a fork returned, and
+    the subtler version of that hole is losing the *row* over one bad field:
+    sqlite3 rejects a Mock, so an unguarded pass-through drops the verdict, the
+    prompt digest and the chain with it. NULL latency plus a kept row is the
+    honest outcome — the corpus says "no timing here", not "no fork happened".
+    """
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from corvidae_cognition.fork_log import ForkRecorder
+
+    log = await open_log(tmp_path / "sessions.db")
+    try:
+        recorder = ForkRecorder(log._persistence)
+        channel = SimpleNamespace(id="c-mock", conversation=None)
+        # The other fields are real: the point is one bad field, which is what
+        # a stub that only scripts `latency_ms` hands the recorder.
+        result = SimpleNamespace(
+            text="VERDICT-TEXT", prompt_tokens=3, completion_tokens=2,
+            latency_ms=MagicMock(),
+        )
+        fork_id = await recorder.record(
+            channel=channel, stage="critique", point="lens",
+            blocks=[{"role": "user", "content": "go"}], instruction="i",
+            result=result, lens_id="predictive",
+        )
+        assert fork_id is not None, "a Mock latency lost the whole fork row"
+        cur = await log.seed_db.execute(
+            "SELECT latency_ms IS NULL AS is_null, verdict FROM fork_log WHERE id = ?",
+            (fork_id,),
+        )
+        row = await cur.fetchone()
+        assert row["verdict"] == "VERDICT-TEXT", "the row survived but not its content"
+        assert row["is_null"] == 1
+    finally:
+        await close_log(log)
+
+
 async def test_a_measured_zero_stays_a_zero(tmp_path):
     """#1204: a sub-millisecond fork writes 0, and 0 is not NULL.
 

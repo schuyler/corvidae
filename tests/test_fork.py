@@ -731,7 +731,9 @@ class TestStageLogLines:
             result = await plugin.fork(channel, INSTRUCTION, stage="consolidation")
         _, done = self._records(caplog, channel.id)
         assert result.latency_ms == done.duration_ms
-        assert isinstance(result.latency_ms, int) and result.latency_ms >= 25, (
+        # Bounded both ways: a floor the park must clear, and a ceiling that a
+        # double-counted span or a per-request accumulation would break through.
+        assert isinstance(result.latency_ms, int) and 25 <= result.latency_ms < 2000, (
             f"the request slept 30ms and the fork measured {result.latency_ms}ms"
         )
 
