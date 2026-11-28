@@ -521,13 +521,17 @@ async def test_a_failed_block_count_repair_does_not_fail_open(tmp_path, caplog, 
         await close_log(log)
 
 
-@pytest.mark.parametrize("bad", [float("nan"), -5, timedelta(milliseconds=4)])
+@pytest.mark.parametrize(
+    "bad", [float("nan"), -5, timedelta(milliseconds=4), 2**63]
+)
 async def test_a_span_that_is_not_a_duration_stores_null(tmp_path, bad, caplog):
     """#1204: NULL for a value no reader can average, and say so in the log.
 
     NaN has no SQLite representation and lands as NULL anyway, so the silent
     version of this bug is a fork that measured 30ms and reads back untimed.
     A negative span is worse than NULL: it survives into #260's per-lens mean.
+    An int above the rowid width never gets that far — sqlite3 raises at bind
+    time and takes the row with it — so it is refused here instead.
     Both must keep the row, and both must be loud — NULL already means "no
     timing here", so a discarded value has to announce itself or a broken
     producer hides behind an honest NULL.

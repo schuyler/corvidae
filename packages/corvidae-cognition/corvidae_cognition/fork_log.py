@@ -701,6 +701,9 @@ def _as_ms(value, *, where: str = "fork") -> float | None:
         or value != value  # NaN: SQLite has no NaN and stores it as NULL
         or value in (float("inf"), float("-inf"))
         or value < 0
+        # A count above the rowid width is an OverflowError at bind time, which
+        # would cost the whole row — the outcome this guard exists to prevent.
+        or value > 2**63 - 1
     )
     if rejected:
         logger.warning(
