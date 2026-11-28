@@ -455,8 +455,10 @@ async def test_latency_spans_every_tool_round(keyed_agent, caplog):
 
     The docstring's promise (tool-call rounds included) and the stage-done
     equality both hinge on `started` being bound once before the round loop.
-    A single round cannot tell that apart; two scripted rounds checked after
-    the second catch a per-round rebinding if one ever sneaks in.
+    This drives two scripted rounds (tool call, then text) and asserts the
+    equality holds after the second; the invariant itself is that single
+    binding, which this file's own done-line count and round-boundary tests
+    also pin from their side.
     """
     plugin, channel, client = keyed_agent
     # The floor is the point: with an instant mock both readings truncate to 0,
