@@ -1010,3 +1010,41 @@ async def test_close_leaves_the_connection_open_when_the_worker_never_leaves(
         with pytest.raises(asyncio.CancelledError):
             await ticker
         writer._conn.close()
+
+
+async def test_close_spends_one_budget_across_its_waits(tmp_path: Path) -> None:
+    """#1326 review: the route wait and the rollback wait share one budget.
+
+    A full revoke bound on each would let `close()` take up to twice the
+    shutdown phase it is supposed to fit inside.
+    """
+    import corvidae.session_writer as sw
+
+    writer = SessionWriter.open(tmp_path / "sessions.db", graceful_s=4.0)
+    bound = writer._revoke_bound_s
+    unit = sw._Unit("stall-owner", 0.2)
+    unit.state = sw._RUNNING
+    writer._last_unit = unit
+    seen: list[float] = []
+
+    def end_transaction(_unit, *, bound_s=None):
+        seen.append(bound_s)
+        unit.finished.set()
+        return True
+
+    writer._end_transaction = end_transaction  # type: ignore[method-assign]
+    lock = writer._lock()
+    await lock.acquire()
+    try:
+        closing = asyncio.create_task(writer.close())
+        # Burn a known slice of the budget on the route wait.
+        await asyncio.sleep(0.5)
+        lock.release()
+        await asyncio.wait_for(closing, timeout=bound + 2.0)
+    finally:
+        if lock.locked():
+            lock.release()
+        writer._conn.close()
+    assert seen, "the rollback was never attempted"
+    assert seen[0] is not None
+    assert seen[0] < bound - 0.3, (seen[0], bound)

@@ -851,8 +851,11 @@ class SessionWriter:
             # running worker crashes the interpreter.
             unit = self._last_unit
             if unit is not None and unit.state == _RUNNING:
+                # The rollback shares the same budget as everything else in
+                # close(): a full bound here would make close() take up to twice
+                # the shutdown phase (#1326 review).
                 outcome = await self._blocking(
-                    lambda: self._end_transaction(unit, bound_s=self._revoke_bound_s)
+                    lambda: self._end_transaction(unit, bound_s=remaining())
                 )
                 if outcome is None:
                     # The statement ignores interrupt(); waiting cannot end it.
