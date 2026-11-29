@@ -126,7 +126,15 @@ class CompactionPlugin(CorvidaePlugin):
         self._chars_per_token: float = DEFAULT_CHARS_PER_TOKEN
         self._fork_prompt: str = self.DEFAULT_FORK_PROMPT
         self._min_messages_between_compactions: int = 6
-        self._last_compaction_msg_count: dict[str, int] = {}  # channel_id -> message_count at last compaction
+        # Two facts about a channel's cadence, kept in two fields because they
+        # mean different things and a consumer has to be able to tell them
+        # apart. `channel_id -> window length at the last successful
+        # compaction`:
+        self._last_compaction_msg_count: dict[str, int] = {}
+        # `channel_id -> window length measured at a shrink that made the record
+        # above meaningless`. Written when no compaction happened, cleared by the
+        # next successful one, so an entry here never reads as a compaction.
+        self._rebased_msg_count: dict[str, int] = {}
         self._failed_compaction_cooldown: float = 30.0  # seconds
         self._last_failed_compaction: dict[str, float] = {}  # channel_id -> timestamp
 
@@ -243,40 +251,61 @@ class CompactionPlugin(CorvidaePlugin):
             return None
 
         # Minimum messages between compactions: don't re-compact too aggressively.
-        last_msg_count = self._last_compaction_msg_count.get(channel_id, 0)
-        record_is_stale = last_msg_count > len(conversation.messages)
+        # The baseline is the compaction record, unless a re-base is live. A
+        # re-base is written at a turn where nothing was compacted, so it is the
+        # fresher fact about this window -- and the only one of the two that can
+        # legitimately be shorter than the window it measured.
+        window_len = len(conversation.messages)
+        rebased = self._rebased_msg_count.get(channel_id)
+        if rebased is None:
+            baseline = self._last_compaction_msg_count.get(channel_id, 0)
+            baseline_source = "compaction"
+        else:
+            baseline = rebased
+            baseline_source = "rebased"
+        record_is_stale = baseline > window_len
         if record_is_stale:
-            # The record is the window's length at the last successful
-            # compaction, so a window shorter than that has been shortened
+            # The window is shorter than its baseline, so it has been shortened
             # since -- the over-budget fallback dropping oldest rows is the
             # usual cause, but any shrink reads the same way. Subtracting the
-            # record would go negative and suppress compaction until the
+            # baseline would go negative and suppress compaction until the
             # window re-grew past a length that no longer exists, which is a
-            # permanent skip, not a delay. Re-base it on the window that
-            # actually exists.
+            # permanent skip, not a delay. Re-base onto the window that actually
+            # exists, and name the baseline being replaced while doing it.
             logger.info(
                 "compaction too-soon record rebased (record exceeds the current window)",
                 extra={
                     "channel_id": channel_id,
-                    "recorded_msg_count": last_msg_count,
-                    "window_msg_count": len(conversation.messages),
+                    "recorded_msg_count": baseline,
+                    "recorded_baseline_source": baseline_source,
+                    "window_msg_count": window_len,
                     "min_messages_between_compactions": self._min_messages_between_compactions,
                 },
             )
-            last_msg_count = len(conversation.messages)
-            self._last_compaction_msg_count[channel_id] = last_msg_count
-        messages_since = len(conversation.messages) - last_msg_count
+            baseline = window_len
+            baseline_source = "rebased"
+            self._rebased_msg_count[channel_id] = baseline
+        messages_since = window_len - baseline
         # `record_is_stale` bypasses the guard for this turn only: the window
-        # is over budget and its cadence record was meaningless, so it gets
-        # one attempt. The re-based record above is what arms the guard again,
-        # so a channel whose attempt fails (an empty summary records a failure
-        # and does not rewrite the record) is throttled by the next turn
-        # instead of being left with no guard at all.
-        if (last_msg_count > 0 and not record_is_stale
+        # is over budget and its cadence baseline was meaningless, so it gets
+        # one attempt. The re-base above is what arms the guard again, so a
+        # channel whose attempt fails (an empty summary records a failure and
+        # rewrites neither field) is throttled by the next turn instead of being
+        # left with no guard at all. One attempt per shrink, not per lifetime:
+        # another shrink drops the window under the re-based baseline as well and
+        # buys another try, which is the same judgement the failure cooldown
+        # already makes -- the window changed, so the old cadence record does not
+        # describe it.
+        if (baseline > 0 and not record_is_stale
                 and messages_since < self._min_messages_between_compactions):
             logger.debug(
-                "compaction skipped (too soon since last compaction)",
-                extra={"channel_id": channel_id, "messages_since": messages_since},
+                "compaction skipped (too soon since the cadence baseline)",
+                extra={
+                    "channel_id": channel_id,
+                    "messages_since": messages_since,
+                    "baseline_msg_count": baseline,
+                    "baseline_source": baseline_source,
+                },
             )
             return None
 
@@ -374,6 +403,9 @@ class CompactionPlugin(CorvidaePlugin):
 
         # Record successful compaction for cooldown tracking.
         self._last_compaction_msg_count[channel_id] = len(conversation.messages)
+        # A compaction supersedes any re-base of this channel's cadence record,
+        # so the re-base field stays a record of shrinks that never compacted.
+        self._rebased_msg_count.pop(channel_id, None)
         # Clear any previous failure cooldown.
         self._last_failed_compaction.pop(channel_id, None)
 
