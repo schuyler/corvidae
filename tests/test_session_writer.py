@@ -1144,13 +1144,17 @@ async def test_close_closes_the_connection_after_a_real_in_flight_statement(
             await unit_write
 
 
-async def test_close_refuses_after_a_cancelled_task_leaves_its_worker_running(
+async def test_a_cancelled_task_holding_the_route_makes_close_refuse(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """#1365: the shape the round used that the merged test did not build.
+    """#1365: a cancelled task whose shield still holds the route lock.
 
-    A cancelled awaiting task leaves its worker inside `fn`; `close()` must
-    refuse and name that owner instead of closing the connection under it.
+    The awaiting task is cancelled while its worker sits in `fn`, so the
+    shielded revoke task keeps the route lock: `close()` spends its budget on
+    the route wait and refuses with the route-lock line, naming the owner. That
+    is the branch this pins — the worker wait never runs here (round 4 measured
+    the resolution at 0.501 s on the route line), so the assertion says so
+    instead of accepting any message that happens to contain the owner.
     """
     writer = SessionWriter.open(tmp_path / "sessions.db", graceful_s=1.0)
     release = threading.Event()
@@ -1167,7 +1171,11 @@ async def test_close_refuses_after_a_cancelled_task_leaves_its_worker_running(
         with caplog.at_level(logging.ERROR):
             await asyncio.wait_for(writer.close(), timeout=6.0)
         errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
-        assert any("cancelled" in message for message in errors), errors
+        assert any(
+            "write route was still held" in message and "cancelled" in message
+            for message in errors
+        ), errors
+        assert not any("had not returned" in message for message in errors), errors
         # Refused, so the connection is still usable.
         assert (
             await asyncio.to_thread(

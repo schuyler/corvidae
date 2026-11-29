@@ -845,7 +845,8 @@ class SessionWriter:
                 "unit from %r; that unit is not yielding to interrupt(), so the "
                 "connection is left open for process exit — if this recurs, add "
                 "the plugin to plugins.disabled and report it",
-                self._revoke_bound_s, self._path, owner, extra={"owner": owner},
+                time.monotonic() - started, self._path, owner,
+                extra={"owner": owner},
             )
             return
         try:
