@@ -999,9 +999,17 @@ async def test_close_leaves_the_connection_open_when_the_worker_never_leaves(
         assert ticks > 5, ticks
         assert writer._closed is True
         errors = [r for r in caplog.records if r.levelno == logging.ERROR]
-        assert any("left open for process exit" in r.getMessage() for r in errors), [
-            r.getMessage() for r in errors
-        ]
+        message = next(
+            (r.getMessage() for r in errors if "left open for process exit" in r.getMessage()),
+            None,
+        )
+        assert message is not None, [r.getMessage() for r in errors]
+        # The refusal may only claim what is known: the worker has not returned.
+        # "inside a statement" was false in the round's own construction, where
+        # `conn.in_transaction` was False when close() refused (#1326 round 3).
+        assert "inside a statement" not in message, message
+        assert "stuck-owner" in message
+        assert "plugins.disabled" in message, message
         # Not closed: the connection still answers.
         assert (
             await asyncio.to_thread(

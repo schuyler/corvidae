@@ -908,12 +908,19 @@ class SessionWriter:
 
             stuck = await self._blocking(stuck_owners)
             if stuck:
+                # Say only what is known: the worker has not returned. Whether
+                # its statement is still in flight cannot be told from here, and
+                # the common case is that the file is already free (#1326
+                # review, round 3). Report the time actually spent, not the
+                # bound that was allowed.
                 logger.error(
-                    "write worker(s) %s were still inside a statement %g s into "
-                    "shutdown on %s; the connection is left open for process exit "
-                    "rather than closed under a live statement",
+                    "write worker(s) %s had not returned %.2f s into shutdown "
+                    "on %s; the connection is left open for process exit rather "
+                    "than closed under a worker that may still be using it — if "
+                    "this recurs, add the plugin to plugins.disabled and report "
+                    "it",
                     ", ".join(repr(owner) for owner in stuck),
-                    self._revoke_bound_s,
+                    time.monotonic() - started,
                     self._path,
                     extra={"owner": stuck[0]},
                 )
