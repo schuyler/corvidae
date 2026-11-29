@@ -244,6 +244,24 @@ class CompactionPlugin(CorvidaePlugin):
 
         # Minimum messages between compactions: don't re-compact too aggressively.
         last_msg_count = self._last_compaction_msg_count.get(channel_id, 0)
+        if last_msg_count > len(conversation.messages):
+            # The window is shorter than the length recorded at the last
+            # compaction, so something shrank it since -- the over-budget
+            # fallback dropping oldest rows is the usual cause. The recorded
+            # count measures growth from a window that no longer exists, and
+            # subtracting it would go negative and suppress compaction until
+            # the window re-grew past the old length. Forget the stale record
+            # and judge this window on its own length.
+            logger.info(
+                "compaction too-soon record discarded (window shrank since the last compaction)",
+                extra={
+                    "channel_id": channel_id,
+                    "recorded_msg_count": last_msg_count,
+                    "window_msg_count": len(conversation.messages),
+                },
+            )
+            self._last_compaction_msg_count.pop(channel_id, None)
+            last_msg_count = 0
         messages_since = len(conversation.messages) - last_msg_count
         if last_msg_count > 0 and messages_since < self._min_messages_between_compactions:
             logger.debug(

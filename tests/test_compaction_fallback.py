@@ -342,3 +342,28 @@ async def test_newest_row_not_fitting_warns_with_exact_numbers(
         "tokens, budget 100"
     ) in text
     assert "system prompt alone" not in text
+
+
+async def test_shrunk_window_does_not_suppress_compaction_forever(rig_factory, caplog):
+    """#333 gap 3: a window shortened by a fallback drop must not stay under
+    the too-soon guard's threshold for good.
+
+    `_last_compaction_msg_count` is written only after a compaction, so when
+    the over-budget fallback drops rows the recorded count can exceed the
+    window's length: `messages_since` goes negative, and every later
+    over-budget turn is skipped until the window re-grows past the old count.
+    Here the recorded count is 12 and the window holds 10 seeded rows plus the
+    incoming one, so the guard compares against -1.
+    """
+    caplog.set_level(logging.INFO)
+    rig = await rig_factory()
+    await rig.seed([100] * 10)
+    rig.compaction._last_compaction_msg_count[rig.channel.id] = 12
+    await rig.send()
+    rig.compaction._view_summary.assert_awaited()
+    # The discard is logged at info on purpose: the skip itself is at debug and
+    # invisible at the daemon's log level, so the shrink was unobservable.
+    assert "too-soon record discarded" in caplog.text
+    # The compaction that ran then rewrites the record with its own post-hoc
+    # window length, so what must be true is that the stale 12 is gone.
+    assert rig.compaction._last_compaction_msg_count[rig.channel.id] < 12
