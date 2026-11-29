@@ -1109,17 +1109,18 @@ async def test_close_sees_a_stale_worker_hidden_by_a_later_write(
 async def test_close_closes_the_connection_after_a_real_in_flight_statement(
     tmp_path: Path,
 ) -> None:
-    """#1365: `close()` with a worker present still ends by closing.
+    """#1365: `close()` during a write still ends by closing the connection.
 
-    The worker is alive and inside `fn` when `close()` starts — it has taken its
-    SQL and is waiting on the test — and the test releases it 50 ms later, well
-    inside the budget, so the closing path always runs with a worker registered.
+    The worker is inside `fn`, past its SQL and waiting on the test, when
+    `close()` is called; the test releases it 50 ms later, inside the budget.
+    `close()` cannot walk past the unit before that: the write route belongs to
+    the unit until it finishes, so by the time `close()` holds the route the
+    worker has left `_live`. This asserts the outcome of that path — `_closed`
+    set, `_live` empty, connection gone — and claims nothing about which wait
+    ran.
 
-    What this asserts is the outcome, not the signal: `_live` empty, `_closed`
-    set, connection gone. It does not pin `unit.finished.set()` — deleting that
-    makes `close()` refuse only when its snapshot of `_live` lands before the
-    worker's `discard`, which is a race the full file does not hit. The signal
-    is pinned by `test_a_finished_unit_signals_that_its_worker_left` instead.
+    It does not pin `unit.finished.set()`: that is pinned by
+    `test_a_finished_unit_signals_that_its_worker_left`.
     """
     writer = SessionWriter.open(tmp_path / "sessions.db", graceful_s=5.0)
     in_fn = threading.Event()
