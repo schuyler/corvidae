@@ -293,6 +293,12 @@ class SessionWriter:
         self._closed = False
         # The most recent unit; close() ends it if a cancelled loop left it running.
         self._last_unit: _Unit | None = None
+        # Units whose worker has not returned yet. `close()` must wait for all of
+        # them, not just `_last_unit`: a cancelled task leaves its worker running,
+        # and a later write replaces `_last_unit` with a finished unit, hiding it
+        # (#1326 review). Guarded by `_live_lock`, not the unit lock.
+        self._live: set[_Unit] = set()
+        self._live_lock = threading.Lock()
         #: Set when a revocation gave up: the worker still holds the connection
         #: inside a statement, so closing it here would block the loop (#1315).
         self._abandoned = False
@@ -436,6 +442,8 @@ class SessionWriter:
         loop = asyncio.get_running_loop()
         unit = _Unit(owner, deadline_s)
         self._last_unit = unit
+        with self._live_lock:
+            self._live.add(unit)
         began: asyncio.Future[None] = loop.create_future()
         done: asyncio.Future[None] = loop.create_future()
 
@@ -546,6 +554,8 @@ class SessionWriter:
             # Every exit path, including the ones that return early: a caller
             # may close the connection only after this is set (#1326).
             unit.finished.set()
+            with self._live_lock:
+                self._live.discard(unit)
 
     def _worker_body(
         self,
@@ -882,18 +892,30 @@ class SessionWriter:
             # interpreter (#1326), so wait for the worker's own signal and, if it
             # never comes, leave the connection to process exit as the abandoned
             # branch does.
-            # Off the loop: this wait can last the rest of the budget, and the
-            # event loop must keep turning through shutdown (#1326 review).
-            left = unit is None or await self._blocking(
-                lambda: unit.finished.wait(remaining())
-            )
-            if not left:
+            # Wait for every worker that has not returned, not just the last one:
+            # a cancelled task keeps its worker alive, and a later write replaces
+            # `_last_unit` with a finished unit, so the stale one is only visible
+            # here. Off the loop, because the wait can last the rest of the
+            # budget and the loop must keep turning (#1326 review).
+            def stuck_owners() -> list[str]:
+                with self._live_lock:
+                    live = list(self._live)
+                return [
+                    other.owner
+                    for other in live
+                    if not other.finished.wait(remaining())
+                ]
+
+            stuck = await self._blocking(stuck_owners)
+            if stuck:
                 logger.error(
-                    "the write worker for %r was still inside a statement %g s "
-                    "into shutdown on %s; the connection is left open for process "
-                    "exit rather than closed under a live statement",
-                    unit.owner, self._revoke_bound_s, self._path,
-                    extra={"owner": unit.owner},
+                    "write worker(s) %s were still inside a statement %g s into "
+                    "shutdown on %s; the connection is left open for process exit "
+                    "rather than closed under a live statement",
+                    ", ".join(repr(owner) for owner in stuck),
+                    self._revoke_bound_s,
+                    self._path,
+                    extra={"owner": stuck[0]},
                 )
                 return
             # Off the loop: sqlite3.Connection.close() waits for a statement

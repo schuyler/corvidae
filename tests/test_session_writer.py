@@ -972,6 +972,9 @@ async def test_close_leaves_the_connection_open_when_the_worker_never_leaves(
     writer = SessionWriter.open(tmp_path / "sessions.db", graceful_s=1.0)
     unit = sw._Unit("stuck-owner", 0.2)
     writer._last_unit = unit
+    # A real worker registers itself here; the guard reads this set, not just
+    # `_last_unit`, so a stale worker cannot be hidden by a later write.
+    writer._live.add(unit)
 
     # The unit reads as running and its rollback "succeeds", while its worker
     # never sets `finished` — the window the real code races with.
@@ -1048,3 +1051,47 @@ async def test_close_spends_one_budget_across_its_waits(tmp_path: Path) -> None:
     assert seen, "the rollback was never attempted"
     assert seen[0] is not None
     assert seen[0] < bound - 0.3, (seen[0], bound)
+
+
+async def test_close_sees_a_stale_worker_hidden_by_a_later_write(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#1326 review: `_last_unit` is the most recently *started* unit.
+
+    A revoked unit whose `fn` is still running in Python after its SQL was
+    rolled back stays live; a later write then replaces `_last_unit` with a
+    finished unit, so waiting on `_last_unit` alone would miss the older worker.
+    """
+    writer = SessionWriter.open(tmp_path / "sessions.db", graceful_s=1.0)
+    release = threading.Event()
+
+    def stall(cursor: WriteCursor) -> None:
+        cursor.execute("SELECT 1")
+        # Past its SQL, still inside `fn`: a later cursor call is possible.
+        release.wait(5.0)
+
+    def quick(cursor: WriteCursor) -> None:
+        cursor.execute("SELECT 1")
+
+    try:
+        with pytest.raises(WriteRevoked):
+            await writer.write(stall, owner="old-owner", deadline_s=STALL_DEADLINE_S)
+        # The revoked unit's worker is still inside `fn`; this write replaces
+        # `_last_unit` with a finished one.
+        await writer.write(quick, owner="new-owner", deadline_s=5.0)
+        with caplog.at_level(logging.ERROR):
+            await asyncio.wait_for(writer.close(), timeout=5.0)
+        errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert any("old-owner" in r.getMessage() for r in errors), [
+            r.getMessage() for r in errors
+        ]
+        # Refused: the connection was left open.
+        assert (
+            await asyncio.to_thread(
+                lambda: writer._conn.execute("SELECT 1").fetchone()
+            )
+        ) == (1,)
+    finally:
+        release.set()
+        await asyncio.sleep(0.1)
+        writer._conn.close()
