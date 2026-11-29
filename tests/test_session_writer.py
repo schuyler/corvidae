@@ -1113,11 +1113,11 @@ async def test_close_closes_the_connection_after_a_real_in_flight_statement(
 
     The worker is inside `fn`, past its SQL and waiting on the test, when
     `close()` is called; the test releases it 50 ms later, inside the budget.
-    `close()` cannot walk past the unit before that: the write route belongs to
-    the unit until it finishes, so by the time `close()` holds the route the
-    worker has left `_live`. This asserts the outcome of that path — `_closed`
-    set, `_live` empty, connection gone — and claims nothing about which wait
-    ran.
+    What is observed at that head is the outcome of the path — `_closed` set,
+    `_live` empty, connection gone — measured 5 runs in 5. Why the wait is empty
+    (`_live` holding nothing by the time `close()` gets that far) is not asserted
+    here: nothing in this test can see the ordering of the route release against
+    the worker's `discard`.
 
     It does not pin `unit.finished.set()`: that is pinned by
     `test_a_finished_unit_signals_that_its_worker_left`.
