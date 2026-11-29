@@ -1109,36 +1109,42 @@ async def test_close_sees_a_stale_worker_hidden_by_a_later_write(
 async def test_close_closes_the_connection_after_a_real_in_flight_statement(
     tmp_path: Path,
 ) -> None:
-    """#1365 (verdict M3): nothing asserted that `close()` ever closes.
+    """#1365 (verdict M3, made deterministic): `close()` must actually close.
 
-    A real statement in flight, `close()` concurrent: the worker must be seen to
-    have returned *and* the connection must be closed, so deleting the worker's
-    `finished.set()` cannot leave the suite green.
+    The worker is alive and inside `fn` when `close()` starts — it has taken its
+    SQL and is waiting on the test — and the test releases it 50 ms later, well
+    inside the budget. So the closing path runs with a worker present, and
+    `finished` is what `close()` waits on: deleting the worker's
+    `unit.finished.set()` makes it refuse instead of closing, which the earlier
+    version of this test only caught on some runs.
     """
     writer = SessionWriter.open(tmp_path / "sessions.db", graceful_s=5.0)
-    started = threading.Event()
+    in_fn = threading.Event()
+    release = threading.Event()
 
-    def slow(cursor: WriteCursor) -> None:
-        started.set()
-        # Inside `fn`, in SQLite: this is the statement close() must not close
-        # the connection under.
-        cursor.execute(
-            "WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM r "
-            "LIMIT 3000000) SELECT count(*) FROM r"
-        )
+    def hold(cursor: WriteCursor) -> None:
+        cursor.execute("SELECT 1")
+        in_fn.set()
+        # Alive and inside `fn`, past its SQL: the state `close()` must wait
+        # through before it closes the connection.
+        release.wait(10.0)
 
     unit_write = asyncio.create_task(
-        writer.write(slow, owner="slow-owner", deadline_s=25.0)
+        writer.write(hold, owner="hold-owner", deadline_s=25.0)
     )
     try:
-        await asyncio.wait_for(asyncio.to_thread(started.wait, 5.0), timeout=6.0)
-        await writer.close()
+        assert await asyncio.to_thread(in_fn.wait, 5.0)
+        closing = asyncio.create_task(writer.close())
+        await asyncio.sleep(0.05)  # close() has snapshotted `_live` by now
+        release.set()
+        await asyncio.wait_for(closing, timeout=10.0)
         assert writer._closed is True
-        # The worker returned, so `_live` is empty and the connection is gone.
         assert writer._live == set(), [u.owner for u in writer._live]
         with pytest.raises(sqlite3.ProgrammingError):
             writer._conn.execute("SELECT 1")
+        await asyncio.wait_for(unit_write, timeout=5.0)
     finally:
+        release.set()
         unit_write.cancel()
         with contextlib.suppress(BaseException):
             await unit_write
@@ -1225,3 +1231,24 @@ async def test_the_refusal_reports_elapsed_time_not_the_bound(
         assert printed != pytest.approx(bound, abs=0.001), message
     finally:
         writer._conn.close()
+
+
+async def test_a_finished_unit_signals_that_its_worker_left(tmp_path: Path) -> None:
+    """#1365 (verdict M3): the worker's own signal, asserted directly.
+
+    The closing test can only catch a missing `unit.finished.set()` when its
+    snapshot of `_live` lands before the worker's `discard` — a race the round
+    measured at 3 runs in 4. This pins the contract without a race: after a
+    write returns, that unit's worker has left, and its event says so.
+    """
+    from corvidae.session_writer import SessionWriter as Writer
+
+    writer = Writer.open(tmp_path / "sessions.db", graceful_s=1.0)
+    try:
+        await writer.write(lambda cur: cur.execute("SELECT 1"), owner="done", deadline_s=5.0)
+        unit = writer._last_unit
+        assert unit is not None
+        assert unit.finished.is_set(), "a worker that returned must set `finished`"
+        assert writer._live == set(), [u.owner for u in writer._live]
+    finally:
+        await writer.close()
