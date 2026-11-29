@@ -155,6 +155,11 @@ class _Unit:
         self.state = _RUNNING
         self.result: Any = None
         self.exc: BaseException | None = None
+        # Set by the worker as it leaves, whatever path it takes. Worker return
+        # is the earliest point Python can prove that no cursor call is in
+        # flight; the work inside `fn` is opaque, so nothing narrower than this
+        # is provable from here (#1326).
+        self.finished = threading.Event()
 
 
 def _normalize_value(owner: str, where: str, value: Any) -> Any:
@@ -288,6 +293,12 @@ class SessionWriter:
         self._closed = False
         # The most recent unit; close() ends it if a cancelled loop left it running.
         self._last_unit: _Unit | None = None
+        # Units whose worker has not returned yet. `close()` must wait for all of
+        # them, not just `_last_unit`: a cancelled task leaves its worker running,
+        # and a later write replaces `_last_unit` with a finished unit, hiding it
+        # (#1326 review). Guarded by `_live_lock`, not the unit lock.
+        self._live: set[_Unit] = set()
+        self._live_lock = threading.Lock()
         #: Set when a revocation gave up: the worker still holds the connection
         #: inside a statement, so closing it here would block the loop (#1315).
         self._abandoned = False
@@ -431,6 +442,8 @@ class SessionWriter:
         loop = asyncio.get_running_loop()
         unit = _Unit(owner, deadline_s)
         self._last_unit = unit
+        with self._live_lock:
+            self._live.add(unit)
         began: asyncio.Future[None] = loop.create_future()
         done: asyncio.Future[None] = loop.create_future()
 
@@ -535,6 +548,24 @@ class SessionWriter:
         signal: Callable[["asyncio.Future[None]"], None],
     ) -> None:
         """Run BEGIN, ``fn`` and COMMIT, touching the connection only under lock."""
+        try:
+            self._worker_body(fn, unit, began, done, signal)
+        finally:
+            # Every exit path, including the ones that return early: a caller
+            # may close the connection only after this is set (#1326).
+            unit.finished.set()
+            with self._live_lock:
+                self._live.discard(unit)
+
+    def _worker_body(
+        self,
+        fn: Callable[[WriteCursor], Any],
+        unit: _Unit,
+        began: "asyncio.Future[None]",
+        done: "asyncio.Future[None]",
+        signal: Callable[["asyncio.Future[None]"], None],
+    ) -> None:
+        """The worker's steps: BEGIN under the lock, ``fn``, then the end step."""
         conn = self._conn
         # Step 1: BEGIN IMMEDIATE under the lock.
         with unit.lock:
@@ -794,8 +825,15 @@ class SessionWriter:
         the connection to process exit.
         """
         lock = self._lock()
+        # One budget for the whole close: the route wait and the worker wait
+        # share it, so `close()` cannot outlast the shutdown phase it sits in.
+        started = time.monotonic()
+
+        def remaining() -> float:
+            return max(0.0, self._revoke_bound_s - (time.monotonic() - started))
+
         try:
-            await asyncio.wait_for(lock.acquire(), timeout=self._revoke_bound_s)
+            await asyncio.wait_for(lock.acquire(), timeout=remaining())
         except (asyncio.TimeoutError, TimeoutError):
             self._closed = True
             owner = self._last_unit.owner if self._last_unit else "unknown"
@@ -823,8 +861,11 @@ class SessionWriter:
             # running worker crashes the interpreter.
             unit = self._last_unit
             if unit is not None and unit.state == _RUNNING:
+                # The rollback shares the same budget as everything else in
+                # close(): a full bound here would make close() take up to twice
+                # the shutdown phase (#1326 review).
                 outcome = await self._blocking(
-                    lambda: self._end_transaction(unit, bound_s=self._revoke_bound_s)
+                    lambda: self._end_transaction(unit, bound_s=remaining())
                 )
                 if outcome is None:
                     # The statement ignores interrupt(); waiting cannot end it.
@@ -844,6 +885,46 @@ class SessionWriter:
                         "write unit from %r was still running at shutdown; "
                         "rolled back, its write was discarded", unit.owner,
                     )
+            # A revoked statement can still be unwinding inside SQLite's C call
+            # after `_end_transaction` returns: acquiring the unit lock does not
+            # cover `fn`, so a successful rollback is not proof the worker left.
+            # Closing the connection under a live statement segfaults the
+            # interpreter (#1326), so wait for the worker's own signal and, if it
+            # never comes, leave the connection to process exit as the abandoned
+            # branch does.
+            # Wait for every worker that has not returned, not just the last one:
+            # a cancelled task keeps its worker alive, and a later write replaces
+            # `_last_unit` with a finished unit, so the stale one is only visible
+            # here. Off the loop, because the wait can last the rest of the
+            # budget and the loop must keep turning (#1326 review).
+            def stuck_owners() -> list[str]:
+                with self._live_lock:
+                    live = list(self._live)
+                return [
+                    other.owner
+                    for other in live
+                    if not other.finished.wait(remaining())
+                ]
+
+            stuck = await self._blocking(stuck_owners)
+            if stuck:
+                # Say only what is known: the worker has not returned. Whether
+                # its statement is still in flight cannot be told from here, and
+                # the common case is that the file is already free (#1326
+                # review, round 3). Report the time actually spent, not the
+                # bound that was allowed.
+                logger.error(
+                    "write worker(s) %s had not returned %.2f s into shutdown "
+                    "on %s; the connection is left open for process exit rather "
+                    "than closed under a worker that may still be using it — if "
+                    "this recurs, add the plugin to plugins.disabled and report "
+                    "it",
+                    ", ".join(repr(owner) for owner in stuck),
+                    time.monotonic() - started,
+                    self._path,
+                    extra={"owner": stuck[0]},
+                )
+                return
             # Off the loop: sqlite3.Connection.close() waits for a statement
             # still inside the connection, so a wrong guard here must not be able
             # to wedge the event loop (#1315, three rounds of it).

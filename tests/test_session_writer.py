@@ -958,3 +958,148 @@ async def test_a_queued_journal_mode_is_refused_when_close_wins_the_route(
         if lock.locked():
             lock.release()
         writer._conn.close()
+
+
+async def test_close_leaves_the_connection_open_when_the_worker_never_leaves(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#1326: closing under a live statement segfaults the interpreter, so
+    `close()` must refuse when the worker never signals that it left — and it
+    must wait off the event loop, since that wait can last the whole budget.
+    """
+    import corvidae.session_writer as sw
+
+    writer = SessionWriter.open(tmp_path / "sessions.db", graceful_s=1.0)
+    unit = sw._Unit("stuck-owner", 0.2)
+    writer._last_unit = unit
+    # A real worker registers itself here; the guard reads this set, not just
+    # `_last_unit`, so a stale worker cannot be hidden by a later write.
+    writer._live.add(unit)
+
+    # The unit reads as running and its rollback "succeeds", while its worker
+    # never sets `finished` — the window the real code races with.
+    def end_transaction(_unit, *, bound_s=None):
+        return True
+
+    writer._end_transaction = end_transaction  # type: ignore[method-assign]
+    ticks = 0
+
+    async def tick() -> None:
+        nonlocal ticks
+        while True:
+            ticks += 1
+            await asyncio.sleep(0.01)
+
+    ticker = asyncio.create_task(tick())
+    closing = asyncio.create_task(writer.close())
+    try:
+        with caplog.at_level(logging.ERROR):
+            await asyncio.wait_for(closing, timeout=6.0)
+        # The loop kept turning: a synchronous wait would have frozen it here.
+        assert ticks > 5, ticks
+        assert writer._closed is True
+        errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+        message = next(
+            (r.getMessage() for r in errors if "left open for process exit" in r.getMessage()),
+            None,
+        )
+        assert message is not None, [r.getMessage() for r in errors]
+        # The refusal may only claim what is known: the worker has not returned.
+        # "inside a statement" was false in the round's own construction, where
+        # `conn.in_transaction` was False when close() refused (#1326 round 3).
+        assert "inside a statement" not in message, message
+        assert "stuck-owner" in message
+        assert "plugins.disabled" in message, message
+        # Not closed: the connection still answers.
+        assert (
+            await asyncio.to_thread(
+                lambda: writer._conn.execute("SELECT 1").fetchone()
+            )
+        ) == (1,)
+    finally:
+        ticker.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await ticker
+        writer._conn.close()
+
+
+async def test_close_spends_one_budget_across_its_waits(tmp_path: Path) -> None:
+    """#1326 review: the route wait and the rollback wait share one budget.
+
+    A full revoke bound on each would let `close()` take up to twice the
+    shutdown phase it is supposed to fit inside.
+    """
+    import corvidae.session_writer as sw
+
+    writer = SessionWriter.open(tmp_path / "sessions.db", graceful_s=4.0)
+    bound = writer._revoke_bound_s
+    unit = sw._Unit("stall-owner", 0.2)
+    unit.state = sw._RUNNING
+    writer._last_unit = unit
+    seen: list[float] = []
+
+    def end_transaction(_unit, *, bound_s=None):
+        seen.append(bound_s)
+        unit.finished.set()
+        return True
+
+    writer._end_transaction = end_transaction  # type: ignore[method-assign]
+    lock = writer._lock()
+    await lock.acquire()
+    try:
+        closing = asyncio.create_task(writer.close())
+        # Burn a known slice of the budget on the route wait.
+        await asyncio.sleep(0.5)
+        lock.release()
+        await asyncio.wait_for(closing, timeout=bound + 2.0)
+    finally:
+        if lock.locked():
+            lock.release()
+        writer._conn.close()
+    assert seen, "the rollback was never attempted"
+    assert seen[0] is not None
+    assert seen[0] < bound - 0.3, (seen[0], bound)
+
+
+async def test_close_sees_a_stale_worker_hidden_by_a_later_write(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#1326 review: `_last_unit` is the most recently *started* unit.
+
+    A revoked unit whose `fn` is still running in Python after its SQL was
+    rolled back stays live; a later write then replaces `_last_unit` with a
+    finished unit, so waiting on `_last_unit` alone would miss the older worker.
+    """
+    writer = SessionWriter.open(tmp_path / "sessions.db", graceful_s=1.0)
+    release = threading.Event()
+
+    def stall(cursor: WriteCursor) -> None:
+        cursor.execute("SELECT 1")
+        # Past its SQL, still inside `fn`: a later cursor call is possible.
+        release.wait(5.0)
+
+    def quick(cursor: WriteCursor) -> None:
+        cursor.execute("SELECT 1")
+
+    try:
+        with pytest.raises(WriteRevoked):
+            await writer.write(stall, owner="old-owner", deadline_s=STALL_DEADLINE_S)
+        # The revoked unit's worker is still inside `fn`; this write replaces
+        # `_last_unit` with a finished one.
+        await writer.write(quick, owner="new-owner", deadline_s=5.0)
+        with caplog.at_level(logging.ERROR):
+            await asyncio.wait_for(writer.close(), timeout=5.0)
+        errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert any("old-owner" in r.getMessage() for r in errors), [
+            r.getMessage() for r in errors
+        ]
+        # Refused: the connection was left open.
+        assert (
+            await asyncio.to_thread(
+                lambda: writer._conn.execute("SELECT 1").fetchone()
+            )
+        ) == (1,)
+    finally:
+        release.set()
+        await asyncio.sleep(0.1)
+        writer._conn.close()
