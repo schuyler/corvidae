@@ -6,6 +6,7 @@ and deadline) and R6 (startup refuses a non-serialized SQLite build).
 """
 
 import asyncio
+import contextlib
 import logging
 import sqlite3
 import threading
@@ -1102,4 +1103,117 @@ async def test_close_sees_a_stale_worker_hidden_by_a_later_write(
     finally:
         release.set()
         await asyncio.sleep(0.1)
+        writer._conn.close()
+
+
+async def test_close_closes_the_connection_after_a_real_in_flight_statement(
+    tmp_path: Path,
+) -> None:
+    """#1365 (verdict M3): nothing asserted that `close()` ever closes.
+
+    A real statement in flight, `close()` concurrent: the worker must be seen to
+    have returned *and* the connection must be closed, so deleting the worker's
+    `finished.set()` cannot leave the suite green.
+    """
+    writer = SessionWriter.open(tmp_path / "sessions.db", graceful_s=5.0)
+    started = threading.Event()
+
+    def slow(cursor: WriteCursor) -> None:
+        started.set()
+        # Inside `fn`, in SQLite: this is the statement close() must not close
+        # the connection under.
+        cursor.execute(
+            "WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM r "
+            "LIMIT 3000000) SELECT count(*) FROM r"
+        )
+
+    unit_write = asyncio.create_task(
+        writer.write(slow, owner="slow-owner", deadline_s=25.0)
+    )
+    try:
+        await asyncio.wait_for(asyncio.to_thread(started.wait, 5.0), timeout=6.0)
+        await writer.close()
+        assert writer._closed is True
+        # The worker returned, so `_live` is empty and the connection is gone.
+        assert writer._live == set(), [u.owner for u in writer._live]
+        with pytest.raises(sqlite3.ProgrammingError):
+            writer._conn.execute("SELECT 1")
+    finally:
+        unit_write.cancel()
+        with contextlib.suppress(BaseException):
+            await unit_write
+
+
+async def test_close_refuses_after_a_cancelled_task_leaves_its_worker_running(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#1365: the shape the round used that the merged test did not build.
+
+    A cancelled awaiting task leaves its worker inside `fn`; `close()` must
+    refuse and name that owner instead of closing the connection under it.
+    """
+    writer = SessionWriter.open(tmp_path / "sessions.db", graceful_s=1.0)
+    release = threading.Event()
+
+    def stuck(cursor: WriteCursor) -> None:
+        release.wait(5.0)
+
+    task = asyncio.create_task(writer.write(stuck, owner="cancelled", deadline_s=25.0))
+    await asyncio.sleep(0.1)
+    task.cancel()
+    with contextlib.suppress(BaseException):
+        await task
+    try:
+        with caplog.at_level(logging.ERROR):
+            await asyncio.wait_for(writer.close(), timeout=6.0)
+        errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+        assert any("cancelled" in message for message in errors), errors
+        # Refused, so the connection is still usable.
+        assert (
+            await asyncio.to_thread(
+                lambda: writer._conn.execute("SELECT 1").fetchone()
+            )
+        ) == (1,)
+    finally:
+        release.set()
+        await asyncio.sleep(0.1)
+        writer._conn.close()
+
+
+async def test_the_refusal_reports_elapsed_time_not_the_bound(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#1365 (verdict M2): the printed number must be the time spent.
+
+    With the old code the bound and the elapsed time are the same string on
+    every path that returns inside the budget, so only an overrun tells them
+    apart: an `_end_transaction` that returns after its allowance.
+    """
+    import re
+
+    import corvidae.session_writer as sw
+
+    writer = SessionWriter.open(tmp_path / "sessions.db", graceful_s=1.0)
+    bound = writer._revoke_bound_s
+    unit = sw._Unit("slow-revoke", 0.2)
+    writer._last_unit = unit
+    writer._live.add(unit)
+
+    def end_transaction(_unit, *, bound_s=None):
+        time.sleep(bound_s + 0.2)  # overrun the allowance, then "succeed"
+        return True
+
+    writer._end_transaction = end_transaction  # type: ignore[method-assign]
+    try:
+        with caplog.at_level(logging.ERROR):
+            await asyncio.wait_for(writer.close(), timeout=bound + 5.0)
+        message = next(
+            r.getMessage()
+            for r in caplog.records
+            if r.levelno == logging.ERROR and "left open for process exit" in r.getMessage()
+        )
+        printed = float(re.search(r"returned ([\d.]+) s", message).group(1))
+        assert printed > bound, (printed, bound)
+        assert printed != pytest.approx(bound, abs=0.001), message
+    finally:
         writer._conn.close()

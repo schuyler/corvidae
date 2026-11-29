@@ -816,17 +816,20 @@ class SessionWriter:
         return await self._shielded(locked())
 
     async def close(self) -> None:
-        """Wait for the in-flight unit, then close the connection.
+        """Wait for the writers, then close the connection.
 
-        Bounded: a unit whose statement ignores ``interrupt()`` keeps its
-        shielded task — and therefore the route lock — alive forever, so the
-        wait for the lock has to be bounded too, not only the revoke behind it
-        (#1315). Past the bound the writer logs, marks itself closed and leaves
-        the connection to process exit.
+        Three waits share one budget, measured from entry: the route lock, the
+        revoke of a unit still marked running, and every worker not yet returned
+        (`_live`). A unit whose statement ignores ``interrupt()`` keeps the route
+        lock forever, so the wait for it is bounded too (#1315). Past the budget
+        the writer logs, marks itself closed and leaves the connection to process
+        exit: closing under a worker that may still be using it segfaults the
+        interpreter (#1326).
         """
         lock = self._lock()
-        # One budget for the whole close: the route wait and the worker wait
-        # share it, so `close()` cannot outlast the shutdown phase it sits in.
+        # One budget for the whole close: the route wait, the revoke and the
+        # worker wait all share it, so `close()` cannot outlast the shutdown
+        # phase it sits in.
         started = time.monotonic()
 
         def remaining() -> float:
