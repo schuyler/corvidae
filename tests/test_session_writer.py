@@ -1138,7 +1138,10 @@ async def test_close_closes_the_connection_after_a_real_in_flight_statement(
     try:
         assert await asyncio.to_thread(in_fn.wait, 5.0)
         closing = asyncio.create_task(writer.close())
-        await asyncio.sleep(0.05)  # close() has snapshotted `_live` by now
+        # Give `close()` time to take the route lock and start waiting for the
+        # worker. This is a delay, not a guarantee about what it has reached:
+        # nothing here can observe that, so the test claims nothing about it.
+        await asyncio.sleep(0.05)
         release.set()
         await asyncio.wait_for(closing, timeout=10.0)
         assert writer._closed is True
