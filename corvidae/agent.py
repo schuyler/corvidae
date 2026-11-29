@@ -1719,10 +1719,17 @@ class Agent(CorvidaePlugin):
         Returns the seconds spent persisting, for the turn's phase timing.
         """
         # 4. Append message to conversation log and fire persistence event.
-        # The resolved rowid attaches to the WINDOW copy (conv.append
-        # shallow-copies, so the local dict would not update the window).
+        # The resolved rowid attaches to the WINDOW copy: `conv.append` stores a
+        # shallow copy, so the local dict would not update the window. Hold that
+        # row before the await below, because anything appended while it
+        # persists would otherwise be what `messages[-1]` names when the id
+        # comes back, and this message's log id would land on its neighbour
+        # (#517). The hold survives summary replacement but not a window rebuild
+        # in place (`fit_to_budget`), which no caller does between here and the
+        # stamp.
         _t_persist_start = time.monotonic()
         conv.append(conversation_message)
+        window_row = conv.messages[-1]
         rowid = None
         try:
             results = await self.pm.ahook.persist_message(
@@ -1732,7 +1739,7 @@ class Agent(CorvidaePlugin):
             )
             rowid = resolve_single_result(results, "persist_message")
             if rowid is not None:
-                conv.messages[-1]["_db_id"] = rowid
+                window_row["_db_id"] = rowid
         except Exception:
             logger.warning(
                 "persist_message hook failed for a message on channel %s "
