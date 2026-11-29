@@ -628,17 +628,61 @@ async def test_an_untimed_fork_is_null_and_silent(tmp_path, caplog):
     """
     from types import SimpleNamespace
 
+    from corvidae_cognition import fork_log as fork_log_module
     from corvidae_cognition.fork_log import ForkRecorder
+    from corvidae_cognition.fork_log import logger as guard_logger
 
+    # Arm before the call, not before the assertion: the capture filters at emit
+    # time, so a level raised after `record()` returned cannot see a record the
+    # guard made during it. It gets armed on both names the guard's module could
+    # emit under -- its logger is `corvidae.fork_log` (`fork_log.py:36`), while a
+    # `getLogger(__name__)` would use the module's own
+    # `corvidae_cognition.fork_log` -- and the names are read back from those
+    # same objects, so arm and filter cannot drift apart. Raising a level also
+    # lifts pytest's capture handler, so this sets the width of the capture.
+    watched = (guard_logger.name, fork_log_module.__name__)
+    for name in watched:
+        caplog.set_level(logging.DEBUG, logger=name)
     log = await open_log(tmp_path / "sessions.db")
     try:
         recorder = ForkRecorder(log._persistence)
         channel = SimpleNamespace(id="c-untimed", conversation=None)
+        # Probe as close to the call as possible: a DEBUG record from the
+        # guard's own logger, emitted just before `record()` and asserted just
+        # after it. A capture that is not really armed for this logger at DEBUG
+        # loses this record, so the case goes red instead of calling an empty
+        # capture a quiet guard -- and the window in which something could
+        # disarm the path in between is one call rather than a whole setup.
+        control = "fork_log capture-control: a DEBUG record the case emitted"
+        probe_start = len(caplog.records)  # this record is at probe_start
+        guard_logger.debug(control)
+        # Everything the guard emits from here on is a finding; taking the
+        # length after the probe counts the probe itself out.
+        call_start = len(caplog.records)
         fork_id = await recorder.record(
             channel=channel, stage="critique", point="lens",
             blocks=[{"role": "user", "content": "go"}], instruction="i",
             result=SimpleNamespace(text="VERDICT", prompt_tokens=1, completion_tokens=1),
             lens_id="alignment",
+        )
+        # Ask about the capture first: an unarmed capture is the finding, and it
+        # should not hide behind a lost row or a column failure. The probe is
+        # read from `probe_start` onward, so a record with the same text from
+        # earlier in the session cannot stand in for the one this call emitted,
+        # and it is pinned to DEBUG, so raising the arm and the probe together
+        # cannot quietly leave the silence check blind.
+        probe_window = caplog.records[probe_start:call_start]
+        probe_seen = [(r.name, r.levelno) for r in probe_window if control in r.getMessage()]
+        assert any(
+            control in r.getMessage()
+            and r.levelno == logging.DEBUG
+            and r.name == guard_logger.name
+            for r in probe_window
+        ), (
+            f"the capture had no DEBUG record from {guard_logger.name!r} holding the probe "
+            f"text in the window [{probe_start}:{call_start}) where the probe was emitted "
+            "(an empty list means nothing from that window reached the capture; a non-empty "
+            f"one means a different level or name): {probe_seen!r}"
         )
         assert fork_id is not None, "an untimed fork lost its row"
         cur = await log.seed_db.execute(
@@ -646,12 +690,27 @@ async def test_an_untimed_fork_is_null_and_silent(tmp_path, caplog):
         )
         row = await cur.fetchone()
         assert row["is_null"] == 1, "a result with no latency wrote something else"
-        # DEBUG and up, whatever logger emitted it: "stays quiet" means nothing in
-        # the capture says the guard threw this value away. The match is on the
-        # guard's phrase, so renaming that message would need this line updated.
-        caplog.set_level(logging.DEBUG)
-        warned = [r for r in caplog.records if "not a duration" in r.getMessage()]
-        assert not warned, f"an untimed fork warned: {warned[0].getMessage()!r}"
+        # Silence, scoped by logger name rather than by message phrase: anything
+        # either watched name (or a child of it) emits during the call is an
+        # untimed fork announcing itself. Name-scoping is what makes this the
+        # case's real claim -- a reworded discard message would dodge a phrase
+        # filter, and an unrelated DEBUG record would trip one by accident.
+        def _watched(name: str) -> bool:
+            return any(name == w or name.startswith(w + ".") for w in watched)
+
+        from_guard = [r for r in caplog.records[call_start:] if _watched(r.name)]
+        assert not from_guard, (
+            "the untimed path logged through a watched logger: "
+            f"{[(r.name, r.levelno, r.getMessage()) for r in from_guard]!r}"
+        )
+        # The phrase check stays as the wider net for a discard complaint that
+        # arrives under some other name, still bounded to the call's window.
+        # Renaming the guard's message would need this line updated in step.
+        warned = [r for r in caplog.records[call_start:] if "not a duration" in r.getMessage()]
+        assert not warned, (
+            "an untimed fork had discard(s) logged: "
+            f"{[(r.name, r.levelno, r.getMessage()) for r in warned]!r}"
+        )
     finally:
         await close_log(log)
 
