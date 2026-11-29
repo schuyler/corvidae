@@ -178,14 +178,22 @@ async def test_failure_cooldown_ends_within_budget(rig_factory):
     rig.compaction._view_summary.assert_not_awaited()
 
 
-async def test_too_soon_since_last_compaction_ends_within_budget(rig_factory):
+async def test_too_soon_since_last_compaction_ends_within_budget(rig_factory, caplog):
     """10: too soon since the last compaction: still within budget."""
+    caplog.set_level(logging.DEBUG)
     rig = await rig_factory()
     await rig.seed([100] * 10)
     rig.compaction._last_compaction_msg_count[rig.channel.id] = 8
     await rig.send()
     assert rig.seen["estimate"] <= MAX_TOKENS
     rig.compaction._view_summary.assert_not_awaited()
+    # The skip has to name where its baseline came from, and derive it: the
+    # companion test pins the "rebased" side, so pinning this side is what stops
+    # a literal `"rebased"` in the log call from passing for provenance.
+    skips = [r for r in caplog.records if "too soon since the cadence baseline" in r.getMessage()]
+    assert skips, "the guard logs why it skipped"
+    assert skips[-1].baseline_source == "compaction"
+    assert skips[-1].baseline_msg_count == 8
 
 
 async def test_empty_summary_ends_within_budget(rig_factory):
@@ -342,3 +350,164 @@ async def test_newest_row_not_fitting_warns_with_exact_numbers(
         "tokens, budget 100"
     ) in text
     assert "system prompt alone" not in text
+
+
+async def test_shrunk_window_does_not_suppress_compaction_forever(rig_factory, caplog):
+    """#333 gap 3: a window shortened by a fallback drop must not stay under
+    the too-soon guard's threshold for good.
+
+    `_last_compaction_msg_count` is written only after a compaction, so when
+    the over-budget fallback drops rows the recorded count can exceed the
+    window's length: `messages_since` goes negative, and every later
+    over-budget turn is skipped until the window re-grows past the old count.
+    Here the recorded count is 12 and the window holds 10 seeded rows plus the
+    incoming one, so the guard compares against -1.
+    """
+    caplog.set_level(logging.INFO)
+    rig = await rig_factory()
+    await rig.seed([100] * 10)
+    rig.compaction._last_compaction_msg_count[rig.channel.id] = 12
+    await rig.send()
+    rig.compaction._view_summary.assert_awaited()
+    # The discard is logged at info on purpose: the skip itself is at debug and
+    # invisible at the daemon's log level, so the shrink was unobservable.
+    assert "too-soon record rebased" in caplog.text
+    # The compaction that ran then rewrites the record with its own post-hoc
+    # window length, so what must be true is that the stale 12 is gone.
+    assert rig.compaction._last_compaction_msg_count[rig.channel.id] < 12
+
+
+async def test_rebased_record_keeps_the_guard_armed_after_a_failed_attempt(rig_factory, caplog):
+    """#333 gap 3, the case the pop-on-shrink version got wrong.
+
+    A stale record must not simply vanish: if the compaction this turn enables
+    then fails (an empty summary records a failure and leaves the record
+    untouched), the next over-budget turn needs a guard to skip on. Re-basing
+    the record to the live window is what provides it. Dropping the record
+    instead of re-basing leaves the channel unguarded on the next turn.
+    """
+    caplog.set_level(logging.INFO)
+    rig = await rig_factory()
+    rig.compaction._view_summary = AsyncMock(return_value="")  # empty summary: abort, no rewrite
+    await rig.seed([100] * 10)
+    rig.compaction._last_compaction_msg_count[rig.channel.id] = 12
+    await rig.send()
+    assert rig.compaction._view_summary.await_count == 1, "the stale record must enable this attempt"
+    await rig.seed([100] * 8)  # re-grow past the rebased record, but by less than the minimum
+    await rig.send()
+    assert rig.compaction._view_summary.await_count == 1, (
+        "the next over-budget turn must be skipped by the rebased record")
+
+
+async def test_window_equal_to_the_record_is_not_a_shrink(rig_factory, caplog):
+    """The strict `>` boundary: an unchanged window is 'too soon', not stale."""
+    caplog.set_level(logging.INFO)
+    rig = await rig_factory()
+    await rig.seed([100] * 10)
+    rig.compaction._last_compaction_msg_count[rig.channel.id] = 11  # 10 seeded + the incoming row
+    await rig.send()
+    rig.compaction._view_summary.assert_not_awaited()
+    assert "too-soon record rebased" not in caplog.text
+
+
+async def test_a_window_grown_past_the_record_compacts_without_rebasing(rig_factory, caplog):
+    """The ordinary case the guard exists for must keep working untouched."""
+    caplog.set_level(logging.INFO)
+    rig = await rig_factory()
+    await rig.seed([100] * 10)
+    rig.compaction._last_compaction_msg_count[rig.channel.id] = 5  # grown well past it
+    await rig.send()
+    rig.compaction._view_summary.assert_awaited()
+    assert "too-soon record rebased" not in caplog.text
+
+
+async def test_a_rebase_leaves_the_compaction_record_alone(rig_factory, caplog):
+    """#333 gap 3, provenance: a re-base is not a compaction.
+
+    The guard needs *something* to skip on after a failed attempt, but writing
+    the shrink's window length into `_last_compaction_msg_count` makes the next
+    skip claim a compaction that never happened, and no consumer can tell the
+    two apart -- both are one int in one dict. So the re-base has its own field,
+    the re-base log names the baseline it replaces, and the skip names the one it
+    used. The retry cooldown is set to 0 so the second turn is the cadence guard
+    skipping, not the failure cooldown.
+    """
+    caplog.set_level(logging.DEBUG)
+    rig = await rig_factory()
+    rig.compaction._view_summary = AsyncMock(return_value="")  # empty summary: fails, rewrites nothing
+    rig.compaction._failed_compaction_cooldown = 0
+    await rig.seed([100] * 10)
+    rig.compaction._last_compaction_msg_count[rig.channel.id] = 12
+    await rig.send()
+    assert rig.compaction._view_summary.await_count == 1, "the stale record must enable this attempt"
+    assert rig.compaction._last_compaction_msg_count[rig.channel.id] == 12, (
+        "a turn that compacted nothing must not rewrite the compaction record")
+    assert rig.compaction._rebased_msg_count[rig.channel.id] < 12, (
+        "the shrink's window length belongs in the re-base field")
+    rebases = [r for r in caplog.records if "too-soon record rebased" in r.getMessage()]
+    assert len(rebases) == 1, "the re-base is logged once per shrink"
+    assert rebases[0].recorded_msg_count == 12
+    assert rebases[0].recorded_baseline_source == "compaction", (
+        "the re-base must say which baseline it is replacing")
+    # Grow the window rather than letting the next over-budget turn drop rows:
+    # a further drop is a new shrink, and a new shrink is a new attempt. This
+    # turn must be skipped by the cadence guard alone.
+    await rig.seed([100] * 8)
+    await rig.send()
+    assert rig.compaction._view_summary.await_count == 1, "the re-base must arm the guard again"
+    skips = [r for r in caplog.records if "too soon since the cadence baseline" in r.getMessage()]
+    assert skips, "the guard must log its skip"
+    assert skips[-1].baseline_source == "rebased", (
+        "the skip names the baseline it actually used, not a compaction it did not have")
+
+
+async def test_a_successful_compaction_clears_the_rebase(rig_factory, caplog):
+    """#333 gap 3, the other half of provenance: a compaction supersedes a re-base.
+
+    A re-base means "a shrink left me nothing meaningful to compare against". Once
+    a compaction actually runs it rewrites the cadence record with its own window
+    length, so a stale re-base must not linger and outrank the fresh record -- that
+    would make the guard skip on an old shrink rather than on the compaction that
+    just happened.
+    """
+    caplog.set_level(logging.DEBUG)
+    rig = await rig_factory()
+    rig.compaction._view_summary = AsyncMock(return_value="")  # fail: no record rewrite
+    rig.compaction._failed_compaction_cooldown = 0
+    await rig.seed([100] * 10)
+    rig.compaction._last_compaction_msg_count[rig.channel.id] = 12
+    await rig.send()
+    assert rig.compaction._rebased_msg_count.get(rig.channel.id) is not None, (
+        "the failed attempt leaves a re-base behind")
+    rig.compaction._view_summary = AsyncMock(return_value="a real summary")
+    # Grow past `_min_messages_between_compactions` (6) so this turn reaches the
+    # compaction instead of being skipped by the cadence guard.
+    await rig.seed([100] * 14)
+    await rig.send()
+    assert rig.compaction._view_summary.await_count == 1, (
+        "past the cadence threshold the working summary must be allowed to run")
+    assert rig.compaction._rebased_msg_count.get(rig.channel.id) is None, (
+        "a compaction supersedes the re-base, so the guard compares against the fresh record")
+
+
+async def test_a_rebase_names_the_rebase_it_replaces(rig_factory, caplog):
+    """The re-base log's baseline tag is derived, not a literal.
+
+    Two shrinks in a row leave the live baseline itself a re-base, so the next
+    re-base must report `recorded_baseline_source="rebased"` and the count it is
+    discarding. A hard-coded `"compaction"` in that log call passes every other
+    case here and dies on this one.
+    """
+    caplog.set_level(logging.DEBUG)
+    rig = await rig_factory()
+    rig.compaction._view_summary = AsyncMock(return_value="")
+    rig.compaction._failed_compaction_cooldown = 0
+    await rig.seed([100] * 10)
+    rig.compaction._last_compaction_msg_count[rig.channel.id] = 12
+    rig.compaction._rebased_msg_count[rig.channel.id] = 15  # the live baseline is itself a re-base
+    await rig.send()
+    rebases = [r for r in caplog.records if "too-soon record rebased" in r.getMessage()]
+    assert rebases, "a baseline above the window must be re-based"
+    assert rebases[-1].recorded_msg_count == 15, "it discards the live baseline, not the older record"
+    assert rebases[-1].recorded_baseline_source == "rebased"
+    assert rig.compaction._rebased_msg_count[rig.channel.id] < 15
