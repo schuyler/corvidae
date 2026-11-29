@@ -6,6 +6,7 @@ and deadline) and R6 (startup refuses a non-serialized SQLite build).
 """
 
 import asyncio
+import contextlib
 import logging
 import sqlite3
 import threading
@@ -1103,3 +1104,158 @@ async def test_close_sees_a_stale_worker_hidden_by_a_later_write(
         release.set()
         await asyncio.sleep(0.1)
         writer._conn.close()
+
+
+async def test_close_closes_the_connection_after_a_real_in_flight_statement(
+    tmp_path: Path,
+) -> None:
+    """#1365: `close()` during a write still ends by closing the connection.
+
+    The worker is inside `fn`, past its SQL and waiting on the test, when
+    `close()` is called; the test releases it 50 ms later, inside the budget.
+    What is observed at that head is the outcome of the path — `_closed` set,
+    `_live` empty, connection gone — measured 5 runs in 5. Why the wait is empty
+    (`_live` holding nothing by the time `close()` gets that far) is not asserted
+    here: nothing in this test can see the ordering of the route release against
+    the worker's `discard`.
+
+    It does not pin `unit.finished.set()`: that is pinned by
+    `test_a_finished_unit_signals_that_its_worker_left`.
+    """
+    writer = SessionWriter.open(tmp_path / "sessions.db", graceful_s=5.0)
+    in_fn = threading.Event()
+    release = threading.Event()
+
+    def hold(cursor: WriteCursor) -> None:
+        cursor.execute("SELECT 1")
+        in_fn.set()
+        # Alive and inside `fn`, past its SQL: the state `close()` must wait
+        # through before it closes the connection.
+        release.wait(10.0)
+
+    unit_write = asyncio.create_task(
+        writer.write(hold, owner="hold-owner", deadline_s=25.0)
+    )
+    try:
+        assert await asyncio.to_thread(in_fn.wait, 5.0)
+        closing = asyncio.create_task(writer.close())
+        # Give `close()` time to take the route lock and start waiting for the
+        # worker. This is a delay, not a guarantee about what it has reached:
+        # nothing here can observe that, so the test claims nothing about it.
+        await asyncio.sleep(0.05)
+        release.set()
+        await asyncio.wait_for(closing, timeout=10.0)
+        assert writer._closed is True
+        assert writer._live == set(), [u.owner for u in writer._live]
+        with pytest.raises(sqlite3.ProgrammingError):
+            writer._conn.execute("SELECT 1")
+        await asyncio.wait_for(unit_write, timeout=5.0)
+    finally:
+        release.set()
+        unit_write.cancel()
+        with contextlib.suppress(BaseException):
+            await unit_write
+
+
+async def test_a_cancelled_task_holding_the_route_makes_close_refuse(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#1365: a cancelled task whose shield still holds the route lock.
+
+    The awaiting task is cancelled while its worker sits in `fn`, so the
+    shielded revoke task keeps the route lock: `close()` spends its budget on
+    the route wait and refuses with the route-lock line, naming the owner. That
+    is the branch this pins — the worker wait never runs here (round 4 measured
+    the resolution at 0.501 s on the route line), so the assertion says so
+    instead of accepting any message that happens to contain the owner.
+    """
+    writer = SessionWriter.open(tmp_path / "sessions.db", graceful_s=1.0)
+    release = threading.Event()
+
+    def stuck(cursor: WriteCursor) -> None:
+        release.wait(5.0)
+
+    task = asyncio.create_task(writer.write(stuck, owner="cancelled", deadline_s=25.0))
+    await asyncio.sleep(0.1)
+    task.cancel()
+    with contextlib.suppress(BaseException):
+        await task
+    try:
+        with caplog.at_level(logging.ERROR):
+            await asyncio.wait_for(writer.close(), timeout=6.0)
+        errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+        assert any(
+            "write route was still held" in message and "cancelled" in message
+            for message in errors
+        ), errors
+        assert not any("had not returned" in message for message in errors), errors
+        # Refused, so the connection is still usable.
+        assert (
+            await asyncio.to_thread(
+                lambda: writer._conn.execute("SELECT 1").fetchone()
+            )
+        ) == (1,)
+    finally:
+        release.set()
+        await asyncio.sleep(0.1)
+        writer._conn.close()
+
+
+async def test_the_refusal_reports_elapsed_time_not_the_bound(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#1365 (verdict M2): the printed number must be the time spent.
+
+    With the old code the bound and the elapsed time are the same string on
+    every path that returns inside the budget, so only an overrun tells them
+    apart: an `_end_transaction` that returns after its allowance.
+    """
+    import re
+
+    import corvidae.session_writer as sw
+
+    writer = SessionWriter.open(tmp_path / "sessions.db", graceful_s=1.0)
+    bound = writer._revoke_bound_s
+    unit = sw._Unit("slow-revoke", 0.2)
+    writer._last_unit = unit
+    writer._live.add(unit)
+
+    def end_transaction(_unit, *, bound_s=None):
+        time.sleep(bound_s + 0.2)  # overrun the allowance, then "succeed"
+        return True
+
+    writer._end_transaction = end_transaction  # type: ignore[method-assign]
+    try:
+        with caplog.at_level(logging.ERROR):
+            await asyncio.wait_for(writer.close(), timeout=bound + 5.0)
+        message = next(
+            r.getMessage()
+            for r in caplog.records
+            if r.levelno == logging.ERROR and "left open for process exit" in r.getMessage()
+        )
+        printed = float(re.search(r"returned ([\d.]+) s", message).group(1))
+        assert printed > bound, (printed, bound)
+        assert printed != pytest.approx(bound, abs=0.001), message
+    finally:
+        writer._conn.close()
+
+
+async def test_a_finished_unit_signals_that_its_worker_left(tmp_path: Path) -> None:
+    """#1365 (verdict M3): the worker's own signal, asserted directly.
+
+    The closing test can only catch a missing `unit.finished.set()` when its
+    snapshot of `_live` lands before the worker's `discard` — a race the round
+    measured at 3 runs in 4. This pins the contract without a race: after a
+    write returns, that unit's worker has left, and its event says so.
+    """
+    from corvidae.session_writer import SessionWriter as Writer
+
+    writer = Writer.open(tmp_path / "sessions.db", graceful_s=1.0)
+    try:
+        await writer.write(lambda cur: cur.execute("SELECT 1"), owner="done", deadline_s=5.0)
+        unit = writer._last_unit
+        assert unit is not None
+        assert unit.finished.is_set(), "a worker that returned must set `finished`"
+        assert writer._live == set(), [u.owner for u in writer._live]
+    finally:
+        await writer.close()
