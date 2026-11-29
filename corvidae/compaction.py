@@ -244,26 +244,36 @@ class CompactionPlugin(CorvidaePlugin):
 
         # Minimum messages between compactions: don't re-compact too aggressively.
         last_msg_count = self._last_compaction_msg_count.get(channel_id, 0)
-        if last_msg_count > len(conversation.messages):
-            # The window is shorter than the length recorded at the last
-            # compaction, so something shrank it since -- the over-budget
-            # fallback dropping oldest rows is the usual cause. The recorded
-            # count measures growth from a window that no longer exists, and
-            # subtracting it would go negative and suppress compaction until
-            # the window re-grew past the old length. Forget the stale record
-            # and judge this window on its own length.
+        record_is_stale = last_msg_count > len(conversation.messages)
+        if record_is_stale:
+            # The record is the window's length at the last successful
+            # compaction, so a window shorter than that has been shortened
+            # since -- the over-budget fallback dropping oldest rows is the
+            # usual cause, but any shrink reads the same way. Subtracting the
+            # record would go negative and suppress compaction until the
+            # window re-grew past a length that no longer exists, which is a
+            # permanent skip, not a delay. Re-base it on the window that
+            # actually exists.
             logger.info(
-                "compaction too-soon record discarded (window shrank since the last compaction)",
+                "compaction too-soon record rebased (record exceeds the current window)",
                 extra={
                     "channel_id": channel_id,
                     "recorded_msg_count": last_msg_count,
                     "window_msg_count": len(conversation.messages),
+                    "min_messages_between_compactions": self._min_messages_between_compactions,
                 },
             )
-            self._last_compaction_msg_count.pop(channel_id, None)
-            last_msg_count = 0
+            last_msg_count = len(conversation.messages)
+            self._last_compaction_msg_count[channel_id] = last_msg_count
         messages_since = len(conversation.messages) - last_msg_count
-        if last_msg_count > 0 and messages_since < self._min_messages_between_compactions:
+        # `record_is_stale` bypasses the guard for this turn only: the window
+        # is over budget and its cadence record was meaningless, so it gets
+        # one attempt. The re-based record above is what arms the guard again,
+        # so a channel whose attempt fails (an empty summary records a failure
+        # and does not rewrite the record) is throttled by the next turn
+        # instead of being left with no guard at all.
+        if (last_msg_count > 0 and not record_is_stale
+                and messages_since < self._min_messages_between_compactions):
             logger.debug(
                 "compaction skipped (too soon since last compaction)",
                 extra={"channel_id": channel_id, "messages_since": messages_since},

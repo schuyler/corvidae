@@ -363,7 +363,51 @@ async def test_shrunk_window_does_not_suppress_compaction_forever(rig_factory, c
     rig.compaction._view_summary.assert_awaited()
     # The discard is logged at info on purpose: the skip itself is at debug and
     # invisible at the daemon's log level, so the shrink was unobservable.
-    assert "too-soon record discarded" in caplog.text
+    assert "too-soon record rebased" in caplog.text
     # The compaction that ran then rewrites the record with its own post-hoc
     # window length, so what must be true is that the stale 12 is gone.
     assert rig.compaction._last_compaction_msg_count[rig.channel.id] < 12
+
+
+async def test_rebased_record_keeps_the_guard_armed_after_a_failed_attempt(rig_factory, caplog):
+    """#333 gap 3, the case the pop-on-shrink version got wrong.
+
+    A stale record must not simply vanish: if the compaction this turn enables
+    then fails (an empty summary records a failure and leaves the record
+    untouched), the next over-budget turn needs a guard to skip on. Re-basing
+    the record to the live window is what provides it. Dropping the record
+    instead of re-basing leaves the channel unguarded on the next turn.
+    """
+    caplog.set_level(logging.INFO)
+    rig = await rig_factory()
+    rig.compaction._view_summary = AsyncMock(return_value="")  # empty summary: abort, no rewrite
+    await rig.seed([100] * 10)
+    rig.compaction._last_compaction_msg_count[rig.channel.id] = 12
+    await rig.send()
+    assert rig.compaction._view_summary.await_count == 1, "the stale record must enable this attempt"
+    await rig.seed([100] * 8)  # re-grow past the rebased record, but by less than the minimum
+    await rig.send()
+    assert rig.compaction._view_summary.await_count == 1, (
+        "the next over-budget turn must be skipped by the rebased record")
+
+
+async def test_window_equal_to_the_record_is_not_a_shrink(rig_factory, caplog):
+    """The strict `>` boundary: an unchanged window is 'too soon', not stale."""
+    caplog.set_level(logging.INFO)
+    rig = await rig_factory()
+    await rig.seed([100] * 10)
+    rig.compaction._last_compaction_msg_count[rig.channel.id] = 11  # 10 seeded + the incoming row
+    await rig.send()
+    rig.compaction._view_summary.assert_not_awaited()
+    assert "too-soon record rebased" not in caplog.text
+
+
+async def test_a_window_grown_past_the_record_compacts_without_rebasing(rig_factory, caplog):
+    """The ordinary case the guard exists for must keep working untouched."""
+    caplog.set_level(logging.INFO)
+    rig = await rig_factory()
+    await rig.seed([100] * 10)
+    rig.compaction._last_compaction_msg_count[rig.channel.id] = 5  # grown well past it
+    await rig.send()
+    rig.compaction._view_summary.assert_awaited()
+    assert "too-soon record rebased" not in caplog.text
