@@ -159,6 +159,15 @@ def make_sync_envelope(*, text: str = "hi", destination: str = AUTH_NUMBER, time
     }
 
 
+def _drop_lines(caplog, *, debug: bool = False) -> list[logging.LogRecord]:
+    """Records from the inbound drop path. Every drop branch shares the
+    "signal: dropping inbound" prefix; the debug-only ones mark themselves
+    "(debug)" so a grep at any level sees them all and the level tells you
+    which ones the shipped config can actually see (#1378)."""
+    needle = "signal: dropping inbound (debug)" if debug else "signal: dropping inbound:"
+    return [r for r in caplog.records if needle in r.getMessage()]
+
+
 def _record_text(record: logging.LogRecord) -> str:
     """A log record's message plus any exception text, for substring checks."""
     text = record.getMessage()
@@ -2584,5 +2593,104 @@ class TestResolveChannelBeforeConnect:
                 OTHER_NUMBER in r.getMessage() and channel.id in r.getMessage()
                 for r in caplog.records if r.levelno == logging.WARNING
             )
+        finally:
+            await _stop_plugin(h)
+
+
+class TestDropVisibility:
+    """#1378: the drop branches that can consume a DM must log at INFO.
+
+    The daemon runs at INFO, so a drop that logs at debug leaves neither a
+    `message_log` row nor a line anywhere, and "did my message reach you?"
+    cannot be answered from the daemon's own stores. The two branches that
+    cannot fire on a DM (own-account echo, group message) stay at debug on
+    purpose: promoting them would log on every own-device sync echo and
+    every group post.
+    """
+
+    async def test_non_message_envelopes_stay_quiet(self, tmp_path, caplog):
+        """A sync echo carries no dataMessage, so it is dropped by Rule 1 —
+        and a text DM never arrives without a dataMessage, which is exactly
+        why that branch stays at debug: it would otherwise log on every read
+        receipt. The real message pushed last proves it was processed."""
+        h = await _start_plugin(tmp_path, signal_overrides={"allow": [AUTH_ACI]})
+        try:
+            with caplog.at_level(logging.DEBUG, logger="corvidae.signal_plugin"):
+                await h.server.push_notification(
+                    "receive", make_sync_envelope(text="mirrored from another device")
+                )
+                # Captured at DEBUG so the assertion below proves the branch
+                # ran and is level-suppressed, not that it never fired.
+                await _wait_until(lambda: bool(_drop_lines(caplog, debug=True)), timeout=5)
+                debug_drops = _drop_lines(caplog, debug=True)
+                await h.server.push_notification(
+                    "receive",
+                    make_data_envelope(source_uuid=AUTH_ACI, source_number=AUTH_NUMBER, text="real"),
+                )
+                await _wait_until(lambda: h.pm.ahook.on_message.await_count >= 1, timeout=5)
+            assert h.pm.ahook.on_message.await_count == 1
+            assert debug_drops and all(r.levelno == logging.DEBUG for r in debug_drops)
+            assert any("no dataMessage" in r.getMessage() for r in debug_drops)
+            assert not _drop_lines(caplog)  # nothing at INFO or above
+        finally:
+            await _stop_plugin(h)
+
+    async def test_no_content_drop_logs_info_with_the_sender(self, tmp_path, caplog):
+        """A DM whose dataMessage carries neither text nor an attachment — a
+        quote, edit or remote-delete envelope — is the branch that ate a real
+        message, so it names the sender."""
+        h = await _start_plugin(tmp_path, signal_overrides={"allow": [AUTH_ACI]})
+        try:
+            with caplog.at_level(logging.INFO, logger="corvidae.signal_plugin"):
+                await h.server.push_notification(
+                    "receive",
+                    make_data_envelope(source_uuid=AUTH_ACI, source_number=AUTH_NUMBER, text=None),
+                )
+                await _wait_until(lambda: bool(_drop_lines(caplog)), timeout=5)
+            drops = _drop_lines(caplog)
+            assert any("no text and no attachments" in r.getMessage() for r in drops)
+            assert any(AUTH_NUMBER[-4:] in r.getMessage() for r in drops)
+            assert not any(AUTH_NUMBER in r.getMessage() for r in caplog.records)
+            assert all(r.levelno == logging.INFO for r in drops)
+            assert h.pm.ahook.on_message.await_count == 0
+        finally:
+            await _stop_plugin(h)
+
+    def test_mask_number_keeps_last_four(self):
+        """The drop line identifies a sender without publishing an E.164."""
+        from corvidae.channels.signal import _mask_number
+
+        assert _mask_number("+15551234567") == "***4567"
+        assert _mask_number(None) == "unknown sender"
+        assert _mask_number("+12") == "***"
+
+    async def test_branches_that_cannot_drop_a_dm_stay_debug(self, tmp_path, caplog):
+        """An own-account echo and a group message are dropped quietly. A real
+        message pushed after them proves both were already processed, so the
+        silence is the branch and not a lag."""
+        h = await _start_plugin(tmp_path, signal_overrides={"allow": [AUTH_ACI]})
+        try:
+            with caplog.at_level(logging.DEBUG, logger="corvidae.signal_plugin"):
+                await h.server.push_notification(
+                    "receive",
+                    make_data_envelope(source_uuid=OTHER_ACI, source_number=BOT_NUMBER, text="echo"),
+                )
+                await h.server.push_notification(
+                    "receive",
+                    make_data_envelope(source_uuid=OTHER_ACI, group_info={"groupId": "Zg=="}, text="group"),
+                )
+                await _wait_until(
+                    lambda: len(_drop_lines(caplog, debug=True)) >= 2
+                    and any("this account" in r.getMessage() for r in _drop_lines(caplog, debug=True))
+                    and any("group message" in r.getMessage() for r in _drop_lines(caplog, debug=True)),
+                    timeout=5,
+                )
+                await h.server.push_notification(
+                    "receive",
+                    make_data_envelope(source_uuid=AUTH_ACI, source_number=AUTH_NUMBER, text="real"),
+                )
+                await _wait_until(lambda: h.pm.ahook.on_message.await_count >= 1, timeout=5)
+            assert h.pm.ahook.on_message.await_count == 1
+            assert not _drop_lines(caplog)
         finally:
             await _stop_plugin(h)

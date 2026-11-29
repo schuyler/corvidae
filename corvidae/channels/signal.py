@@ -100,6 +100,15 @@ def _file_data_uri(path: Path) -> str:
     return f"data:{mime};filename={path.name};base64,{payload}"
 
 
+def _mask_number(source_number: str | None) -> str:
+    """An E.164 rendered for logs: last four digits only. Channel ids carry
+    the ACI and never the number, and a drop line should not be the place
+    that changes."""
+    if not source_number:
+        return "unknown sender"
+    return f"***{source_number[-4:]}" if len(source_number) > 4 else "***"
+
+
 def _mime_base(content_type: str) -> str:
     """Strip MIME parameters: 'application/json; charset=utf-8' -> 'application/json'."""
     return content_type.split(";", 1)[0].strip().lower()
@@ -668,20 +677,25 @@ class SignalPlugin(TransportPlugin):
         # avoid.
         data_message = envelope.get("dataMessage")
         if data_message is None:
-            logger.debug("signal: envelope carries no dataMessage, ignoring")
+            # Stays at debug (#1378): a text DM always arrives inside a
+            # dataMessage, so this branch only ever sees sync echoes, read
+            # receipts, typing indicators and profile-key updates — promoting
+            # it would log on every read receipt.
+            logger.debug("signal: dropping inbound (debug): no dataMessage")
             return
 
         # Rule 2: not from the bot's own account. The bot's own identity is
         # known to this transport only as its configured E.164 number, so
-        # this matches on sourceNumber.
+        # this matches on sourceNumber. Stays at debug on purpose: neither
+        # this nor Rule 3 can consume a DM addressed to the bot (#1378).
         source_number = envelope.get("sourceNumber")
         if source_number is not None and source_number == self._account:
-            logger.debug("signal: ignoring message from the bot's own account")
+            logger.debug("signal: dropping inbound (debug): from this account")
             return
 
         # Rule 3: group conversations are out of scope.
         if data_message.get("groupInfo") is not None:
-            logger.debug("signal: ignoring group message")
+            logger.debug("signal: dropping inbound (debug): group message")
             return
 
         # Reaction events (R8) are handled and end here; a null or absent
@@ -697,12 +711,19 @@ class SignalPlugin(TransportPlugin):
         text = data_message.get("message") or ""
 
         if not text and not attachments:
-            logger.debug("signal: ignoring envelope with no content")
+            # The only branch a text DM can fall out of, so it logs at INFO:
+            # without it a message that never reached persistence leaves
+            # nothing behind to grep (#1378). The number is masked because
+            # channel ids deliberately carry the ACI, never the E.164.
+            logger.info(
+                "signal: dropping inbound: no text and no attachments from %s",
+                _mask_number(source_number),
+            )
             return
 
         source_uuid = envelope.get("sourceUuid")
         if not source_uuid:
-            logger.warning("signal: envelope has no sourceUuid, cannot scope a channel, dropping")
+            logger.warning("signal: dropping inbound: no sourceUuid, cannot scope a channel")
             return
 
         timestamp = envelope.get("timestamp", data_message.get("timestamp"))
