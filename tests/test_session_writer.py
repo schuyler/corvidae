@@ -1109,14 +1109,17 @@ async def test_close_sees_a_stale_worker_hidden_by_a_later_write(
 async def test_close_closes_the_connection_after_a_real_in_flight_statement(
     tmp_path: Path,
 ) -> None:
-    """#1365 (verdict M3, made deterministic): `close()` must actually close.
+    """#1365: `close()` with a worker present still ends by closing.
 
     The worker is alive and inside `fn` when `close()` starts — it has taken its
     SQL and is waiting on the test — and the test releases it 50 ms later, well
-    inside the budget. So the closing path runs with a worker present, and
-    `finished` is what `close()` waits on: deleting the worker's
-    `unit.finished.set()` makes it refuse instead of closing, which the earlier
-    version of this test only caught on some runs.
+    inside the budget, so the closing path always runs with a worker registered.
+
+    What this asserts is the outcome, not the signal: `_live` empty, `_closed`
+    set, connection gone. It does not pin `unit.finished.set()` — deleting that
+    makes `close()` refuse only when its snapshot of `_live` lands before the
+    worker's `discard`, which is a race the full file does not hit. The signal
+    is pinned by `test_a_finished_unit_signals_that_its_worker_left` instead.
     """
     writer = SessionWriter.open(tmp_path / "sessions.db", graceful_s=5.0)
     in_fn = threading.Event()
