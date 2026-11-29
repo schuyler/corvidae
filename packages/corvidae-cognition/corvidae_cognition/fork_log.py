@@ -680,6 +680,41 @@ class ForkLog:
         return len(row[1])
 
 
+def _as_ms(value, *, where: str = "fork") -> float | None:
+    """The one number the latency column may hold, or None for untimed.
+
+    A type guard, not a unit guard: a float of seconds passes and is stored as
+    if it were milliseconds, because nothing here can tell 0.042 s from 0.042 ms.
+    What it does reject is anything sqlite3 could not bind or could not average —
+    a Mock from a stub result, a timedelta, ``bool`` (an ``int`` subclass, so
+    True would store as 1 ms), and non-finite or negative spans, which are not
+    durations. Rejection becomes NULL, the column's honest "no timing here",
+    rather than a wrong number or a dropped row; and because NULL is also what
+    an untimed result means, a discarded non-None value logs a warning so a
+    broken producer does not hide behind the same NULL as an honest one.
+    """
+    if value is None:
+        return None
+    rejected = (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or value != value  # NaN: SQLite has no NaN and stores it as NULL
+        or value in (float("inf"), float("-inf"))
+        or value < 0
+        # A count above the rowid width is an OverflowError at bind time, which
+        # would cost the whole row — the outcome this guard exists to prevent.
+        or value > 2**63 - 1
+    )
+    if rejected:
+        logger.warning(
+            "fork_log: %s produced a latency that is not a duration (%s: %r); "
+            "storing NULL and keeping the row",
+            where, type(value).__name__, value,
+        )
+        return None
+    return value
+
+
 class ForkRecorder:
     """A plugin's view of the fork log: per-channel chains.
 
@@ -751,6 +786,14 @@ class ForkRecorder:
                 trace_id=trace_id,
                 prompt_tokens=getattr(result, "prompt_tokens", None),
                 completion_tokens=getattr(result, "completion_tokens", None),
+                # Cost of the fork rides in from Agent.fork's own measurement
+                # (#1204). Only a number is accepted: a stub whose attributes
+                # are all Mocks would otherwise reach sqlite3 and lose the
+                # whole row — verdict and prompt included — for one bad field.
+                latency_ms=_as_ms(
+                    getattr(result, "latency_ms", None),
+                    where=f"{stage}/{point}",
+                ),
                 system_prompt=getattr(conv, "system_prompt", None),
             )
             self._last[channel.id] = (fork_id, own)

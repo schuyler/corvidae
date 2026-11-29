@@ -7,6 +7,7 @@ These tests drive the real ``Agent.fork`` with a scripted fake LLM client.
 """
 
 import json
+import asyncio
 import logging
 from unittest.mock import AsyncMock
 
@@ -34,14 +35,19 @@ def _install_tools(plugin, **fns) -> dict[str, list]:
     return {n: [] for n in fns}
 
 
-def _make_tools(log_attr: list):
+def _make_tools(log_attr: list, delay: float = 0.0):
     """A read-only tool ``lookup`` and an undeclared tool ``writer``.
 
     Each records the attribution seen inside its body in ``log_attr``.
+    ``delay`` parks ``lookup`` for that many seconds, for a test that needs the
+    dispatch between two rounds to cost something a millisecond-resolution clock
+    cannot round away.
     """
 
     async def lookup() -> str:
         """Read something."""
+        if delay:
+            await asyncio.sleep(delay)
         log_attr.append(("lookup", dict(get_attribution())))
         return "RAW-LOOKUP-CONTENT"
 
@@ -442,3 +448,37 @@ async def test_exception_from_yield_to_caller_propagates_out_of_fork(keyed_agent
     assert len(seen) == 1
     [done] = [r for r in caplog.records if r.getMessage() == "stage done"]
     assert done.ok is False
+
+
+async def test_latency_spans_every_tool_round(keyed_agent, caplog):
+    """#1204: the result's latency is the whole fork, not the last round.
+
+    The docstring's promise (tool-call rounds and the dispatch between them)
+    and the stage-done equality both hinge on `started` being bound once,
+    before the request loop.
+    This drives two scripted rounds (tool call, then text) and asserts the
+    equality holds after the second; the invariant itself is that single
+    binding, which this file's own done-line count and round-boundary tests
+    also pin from their side.
+    """
+    plugin, channel, client = keyed_agent
+    # The floor is the point: with an instant mock both readings round to 0,
+    # and 0 == 0 cannot tell "spans the rounds" from "rebound per round".
+    lookup, writer = _make_tools([], delay=0.03)
+    _install_tools(plugin, lookup=lookup, writer=writer)
+    seen = _script(client, [
+        _call_reply(_make_tool_call("c1", "lookup", {})),
+        _make_text_response("done"),
+    ])
+
+    with caplog.at_level(logging.INFO, logger="corvidae.agent"):
+        result = await plugin.fork(
+            channel, INSTRUCTION, stage="consolidation", max_tool_calls=2)
+
+    assert len(seen) == 2  # a real multi-round fork
+    [done] = [r for r in caplog.records if r.getMessage() == "stage done"]
+    assert result.latency_ms == done.duration_ms
+    assert isinstance(result.latency_ms, int) and 25 <= result.latency_ms < 2000, (
+        f"the fork parked 30ms in one tool body and measured {result.latency_ms}ms: "
+        "the window no longer covers dispatch, or it is counting more than the fork"
+    )

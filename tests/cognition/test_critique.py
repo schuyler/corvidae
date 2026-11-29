@@ -660,6 +660,37 @@ class TestRetentionRootFromRecall:
         ), rows
         await _teardown(env)
 
+    async def test_the_lens_fork_row_carries_the_forks_wall_time(self, tmp_path):
+        """#1204: the `critique|lens` row's latency survives the plugin leg.
+
+        Compositional, not end-to-end: test_fork.py pins the kernel leg
+        (measurement -> result); this pins result -> row across critique,
+        with a distinctive number because the fake carries the value.
+
+        The unit-level recorder test hands `record()` a result with a latency
+        already on it; that proves the adapter, not the chain. goal #260 reads cost
+        per lens out of exactly these rows, and critique never mentions
+        latency in its own source — it forwards `result` and relies on the
+        kernel having measured. So the value has to survive the whole trip:
+        Agent.fork's shape -> critique's kwargs -> the recorder -> the column.
+        """
+        env = await self._env(tmp_path, {"root": "values/"})
+        env.fork_agent.latency_ms = 4211
+        try:
+            await _fire(env, "klat", origin="user", vector={"retention": 1.0})
+            await _run_next_task(env.task)
+            # The predicate goal #260 actually reads, not just the point: a row from
+            # another stage would make this pass on the wrong population.
+            async with env.db.execute(
+                "SELECT latency_ms FROM fork_log"
+                " WHERE stage = 'critique' AND point = 'lens'"
+            ) as cur:
+                latencies = [r[0] for r in await cur.fetchall()]
+            assert latencies, "no critique|lens row"
+            assert all(ms == 4211 for ms in latencies), latencies
+        finally:
+            await _teardown(env)
+
     async def test_two_lenses_in_one_fork_are_named_in_lens_id(self, tmp_path):
         """#1226 shape: one fork carries every lens; the row names them all."""
         env = await self._env(tmp_path, {"root": "values/"})

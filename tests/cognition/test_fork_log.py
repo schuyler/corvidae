@@ -1,8 +1,11 @@
-"""fork_log: the content record of a fork (#1204)."""
+"""fork_log: the content record of a fork (corvidae#1204)."""
 
 from __future__ import annotations
 
+import logging
+
 import pytest
+from datetime import timedelta
 
 from tests.cognition.fork_log_store import close_log, open_log
 from corvidae_cognition.fork_log import (
@@ -382,7 +385,7 @@ async def test_a_wrong_length_says_length_not_content(log):
 
 
 async def test_a_table_from_an_older_build_gains_the_new_columns(tmp_path):
-    """CREATE TABLE IF NOT EXISTS does nothing to an existing table (#1204)."""
+    """CREATE TABLE IF NOT EXISTS does nothing to an existing table (corvidae#1204)."""
     import aiosqlite
 
     path = str(tmp_path / "old.db")
@@ -516,5 +519,235 @@ async def test_a_failed_block_count_repair_does_not_fail_open(tmp_path, caplog, 
         )
         # The log is usable: the schema unit had already committed.
         assert await _fork(log, B[:2])
+    finally:
+        await close_log(log)
+
+
+@pytest.mark.parametrize(
+    "bad", [float("nan"), -5, timedelta(milliseconds=4), 2**63]
+)
+async def test_a_span_that_is_not_a_duration_stores_null(tmp_path, bad, caplog):
+    """corvidae#1204: NULL for a value no reader can average, and say so in the log.
+
+    NaN has no SQLite representation and lands as NULL anyway, so the silent
+    version of this bug is a fork that measured 30ms and reads back untimed.
+    A negative span is worse than NULL: it survives into goal #260's per-lens mean.
+    An int above the rowid width never gets that far — sqlite3 raises at bind
+    time and takes the row with it — so it is refused here instead.
+    Both must keep the row, and both must be loud — NULL already means "no
+    timing here", so a discarded value has to announce itself or a broken
+    producer hides behind an honest NULL.
+    """
+    from types import SimpleNamespace
+
+    from corvidae_cognition.fork_log import ForkRecorder
+
+    log = await open_log(tmp_path / "sessions.db")
+    try:
+        recorder = ForkRecorder(log._persistence)
+        channel = SimpleNamespace(id="c-bad", conversation=None)
+        result = SimpleNamespace(
+            text="VERDICT", prompt_tokens=1, completion_tokens=1, latency_ms=bad
+        )
+        fork_id = await recorder.record(
+            channel=channel, stage="critique", point="lens",
+            blocks=[{"role": "user", "content": "go"}], instruction="i",
+            result=result, lens_id="retention",
+        )
+        assert fork_id is not None, "a bad latency lost the whole fork row"
+        cur = await log.seed_db.execute(
+            "SELECT latency_ms IS NULL AS is_null, verdict FROM fork_log WHERE id = ?",
+            (fork_id,),
+        )
+        row = await cur.fetchone()
+        assert row["verdict"] == "VERDICT"
+        assert row["is_null"] == 1, f"{bad!r} was stored as a duration"
+        warned = [r for r in caplog.records
+                if "not a duration" in r.getMessage()
+                and r.levelno >= logging.WARNING and "fork_log" in r.name]
+        assert warned, f"{bad!r} became NULL silently"
+    finally:
+        await close_log(log)
+
+
+async def test_a_mock_latency_does_not_lose_the_row(tmp_path, caplog):
+    """corvidae#1204: a stub result's Mock latency must not lose the row.
+
+    The recorder exists so a corpus hole never changes what a fork returned, and
+    the subtler version of that hole is losing the *row* over one bad field:
+    sqlite3 rejects a Mock, so an unguarded pass-through drops the verdict, the
+    prompt digest and the chain with it. NULL latency plus a kept row is the
+    honest outcome — the corpus says "no timing here", not "no fork happened".
+    """
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from corvidae_cognition.fork_log import ForkRecorder
+
+    log = await open_log(tmp_path / "sessions.db")
+    try:
+        recorder = ForkRecorder(log._persistence)
+        channel = SimpleNamespace(id="c-mock", conversation=None)
+        # The other fields are real: the point is one bad field, which is what
+        # a stub that only scripts `latency_ms` hands the recorder.
+        result = SimpleNamespace(
+            text="VERDICT-TEXT", prompt_tokens=3, completion_tokens=2,
+            latency_ms=MagicMock(),
+        )
+        fork_id = await recorder.record(
+            channel=channel, stage="critique", point="lens",
+            blocks=[{"role": "user", "content": "go"}], instruction="i",
+            result=result, lens_id="predictive",
+        )
+        assert fork_id is not None, "a Mock latency lost the whole fork row"
+        cur = await log.seed_db.execute(
+            "SELECT latency_ms IS NULL AS is_null, verdict FROM fork_log WHERE id = ?",
+            (fork_id,),
+        )
+        row = await cur.fetchone()
+        assert row["verdict"] == "VERDICT-TEXT", "the row survived but not its content"
+        assert row["is_null"] == 1
+        # The bullet this case exists for: a discarded value is loud, so a broken
+        # producer cannot hide behind the same NULL an untimed fork writes.
+        warned = [r for r in caplog.records
+                if "not a duration" in r.getMessage()
+                and r.levelno >= logging.WARNING and "fork_log" in r.name]
+        assert warned, "a Mock latency became NULL silently"
+    finally:
+        await close_log(log)
+
+
+async def test_an_untimed_fork_is_null_and_silent(tmp_path, caplog):
+    """corvidae#1204: no timing at all is the quiet NULL, and stays quiet.
+
+    The guard logs when it discards a value, because NULL otherwise means two
+    things: "this fork was never timed" and "a producer handed me junk". The
+    second is loud and the first must not be — a suite that only ever checked
+    the loud half would pass a guard that warned on every NULL, which is how a
+    warning turns into noise nobody reads.
+    """
+    from types import SimpleNamespace
+
+    from corvidae_cognition.fork_log import ForkRecorder
+
+    log = await open_log(tmp_path / "sessions.db")
+    try:
+        recorder = ForkRecorder(log._persistence)
+        channel = SimpleNamespace(id="c-untimed", conversation=None)
+        fork_id = await recorder.record(
+            channel=channel, stage="critique", point="lens",
+            blocks=[{"role": "user", "content": "go"}], instruction="i",
+            result=SimpleNamespace(text="VERDICT", prompt_tokens=1, completion_tokens=1),
+            lens_id="alignment",
+        )
+        assert fork_id is not None, "an untimed fork lost its row"
+        cur = await log.seed_db.execute(
+            "SELECT latency_ms IS NULL AS is_null FROM fork_log WHERE id = ?", (fork_id,)
+        )
+        row = await cur.fetchone()
+        assert row["is_null"] == 1, "a result with no latency wrote something else"
+        # DEBUG and up, whatever logger emitted it: "stays quiet" means nothing in
+        # the capture says the guard threw this value away. The match is on the
+        # guard's phrase, so renaming that message would need this line updated.
+        caplog.set_level(logging.DEBUG)
+        warned = [r for r in caplog.records if "not a duration" in r.getMessage()]
+        assert not warned, f"an untimed fork warned: {warned[0].getMessage()!r}"
+    finally:
+        await close_log(log)
+
+
+async def test_a_measured_zero_stays_a_zero(tmp_path):
+    """corvidae#1204: a sub-millisecond fork writes 0, and 0 is not NULL.
+
+    The column is nullable, so a coalesce anywhere in the write path — a
+    well-meaning `latency_ms or None` — would fold "measured, faster than the
+    clock resolves" into "never measured", and goal #260's average would quietly
+    drop the cheapest forks, which is the population whose cost matters most.
+    """
+    from types import SimpleNamespace
+
+    from corvidae_cognition.fork_log import ForkRecorder
+
+    log = await open_log(tmp_path / "sessions.db")
+    try:
+        recorder = ForkRecorder(log._persistence)
+        channel = SimpleNamespace(id="c-zero", conversation=None)
+        fork_id = await recorder.record(
+            channel=channel, stage="consolidation", point=None,
+            blocks=[{"role": "user", "content": "go"}], instruction="i",
+            result=SimpleNamespace(text="t", latency_ms=0),
+        )
+        assert fork_id is not None
+        cur = await log.seed_db.execute(
+            "SELECT latency_ms IS NULL AS is_null, latency_ms FROM fork_log WHERE id = ?",
+            (fork_id,),
+        )
+        row = await cur.fetchone()
+        assert row["is_null"] == 0, "a measured 0 was stored as NULL"
+        assert row["latency_ms"] == 0
+    finally:
+        await close_log(log)
+
+
+async def test_the_recorder_stores_the_results_latency(tmp_path):
+    """corvidae#1204: result.latency_ms lands in the row — the adapter must not drop it.
+
+    Completed forks now carry latency on the result; this corpus is the only
+    durable home anyone reads for per-stage cost, so pass-through is the whole
+    meaning of the field — a row with NULL latency is a lost measurement.
+    """
+    from types import SimpleNamespace
+
+    from corvidae_cognition.fork_log import ForkRecorder
+
+    log = await open_log(tmp_path / "sessions.db")
+    try:
+        recorder = ForkRecorder(log._persistence)
+        channel = SimpleNamespace(id="c-lat", conversation=None)
+        fork_id = await recorder.record(
+            channel=channel, stage="critique", point="lens",
+            blocks=[{"role": "user", "content": "check"}],
+            instruction="i",
+            result=SimpleNamespace(
+                text="t", latency_ms=42, prompt_tokens=3, completion_tokens=2
+            ),
+        )
+        assert fork_id is not None
+        cur = await log.seed_db.execute(
+            "SELECT latency_ms FROM fork_log WHERE id = ?", (fork_id,)
+        )
+        row = await cur.fetchone()
+        assert row["latency_ms"] == 42
+    finally:
+        await close_log(log)
+
+
+async def test_a_result_without_latency_leaves_the_column_null(tmp_path):
+    """The contract the adapter comment states, pinned: absent field, not a crash.
+
+    Older fakes and any future result shape without latency must record
+    normally with an honest NULL — a TypeError here would take the corpus
+    down with it.
+    """
+    from types import SimpleNamespace
+
+    from corvidae_cognition.fork_log import ForkRecorder
+
+    log = await open_log(tmp_path / "sessions.db")
+    try:
+        recorder = ForkRecorder(log._persistence)
+        channel = SimpleNamespace(id="c-null", conversation=None)
+        fork_id = await recorder.record(
+            channel=channel, stage="critique", point="lens",
+            blocks=[{"role": "user", "content": "check"}],
+            instruction="i",
+            result=SimpleNamespace(text="t"),
+        )
+        assert fork_id is not None
+        cur = await log.seed_db.execute(
+            "SELECT latency_ms FROM fork_log WHERE id = ?", (fork_id,)
+        )
+        row = await cur.fetchone()
+        assert row["latency_ms"] is None
     finally:
         await close_log(log)

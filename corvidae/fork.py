@@ -78,12 +78,31 @@ class ForkResult:
         usage: The response's usage envelope, or None.
         model: The model name the fork request was sent with (after any
             ``extra_body`` override), or None when the client can't say.
+        latency_ms: Milliseconds of monotonic time for the whole fork, the same
+            integer the stage-done line logs. It is ``time.monotonic()`` elapsed
+            inside ``Agent.fork``, so it is not anchored to the epoch: do not
+            subtract it from a row's ``ts`` or compare it across hosts.
+            ``started`` is bound once, after the prompt is built and before the
+            request loop, so the window covers every tool-call round, the tool
+            dispatch between rounds, the per-channel lease wait and any
+            ``yield_to_caller`` wait — the cost of the fork as the caller
+            experienced it, not provider time. A fork under half a millisecond
+            rounds to 0 (``round``, so 0.6 ms is 1 and 0.4 ms is 0); None means
+            the result was built without timing at all (``view_call`` builds one,
+            and older fakes do). 0 and NULL are different claims, and the
+            recorder logs when it turns a non-None value into NULL, so that
+            third route to NULL is visible rather than silent.
+            The tests pin the dispatch inclusion, the equality with the log line
+            and the 0/NULL distinction; they do not pin the exact binding point
+            or that the clock is read once, so read the two lines of `Agent.fork`
+            before treating this as measured.
     """
 
     text: str
     message: dict
     usage: dict | None = None
     model: str | None = None
+    latency_ms: int | None = None
 
 
 @dataclass(frozen=True)

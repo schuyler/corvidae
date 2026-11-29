@@ -7,6 +7,7 @@ persists, fires and dispatches nothing.
 
 from unittest.mock import AsyncMock, MagicMock
 
+import asyncio
 import logging
 
 import pytest
@@ -706,6 +707,35 @@ class TestStageLogLines:
         assert dones[0].seq == starts[0].seq
         assert dones[1].seq == starts[1].seq
         assert dones[0].seq != dones[1].seq
+
+    async def test_the_result_carries_the_same_measurement_as_the_done_line(
+        self, forking_agent, caplog
+    ):
+        """#1204: the row's latency is the fork's one measurement, not a second one.
+
+        fork_log rows learned to store latency_ms, but only if Agent.fork hands
+        it out: the corpus and the log line must agree without any reader
+        joining timestamps, so the same integer goes to both consumers.
+        """
+        plugin, channel, client = forking_agent
+
+        async def slow_chat(messages, **kwargs):
+            # A floor of 30ms is what makes the equality below mean something:
+            # an instant mock rounds both readings to 0, and 0 == 0 is true for
+            # a fork that measured nothing.
+            await asyncio.sleep(0.03)
+            return _make_text_response("fork says hi")
+
+        client.chat = slow_chat
+        with caplog.at_level(logging.INFO, logger="corvidae.agent"):
+            result = await plugin.fork(channel, INSTRUCTION, stage="consolidation")
+        _, done = self._records(caplog, channel.id)
+        assert result.latency_ms == done.duration_ms
+        # Bounded both ways: a floor the park must clear, and a ceiling that a
+        # double-counted span or a per-request accumulation would break through.
+        assert isinstance(result.latency_ms, int) and 25 <= result.latency_ms < 2000, (
+            f"the request slept 30ms and the fork measured {result.latency_ms}ms"
+        )
 
     async def test_a_refused_fork_still_logs_its_done_line(
         self, forking_agent, caplog
