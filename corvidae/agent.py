@@ -1723,6 +1723,11 @@ class Agent(CorvidaePlugin):
         # shallow-copies, so the local dict would not update the window).
         _t_persist_start = time.monotonic()
         conv.append(conversation_message)
+        # Hold the window row itself (append stores a shallow copy) before the
+        # await below: anything appended to the window while the row persists
+        # would otherwise be what `messages[-1]` names when the id comes back,
+        # and this message's log id would land on its neighbour (#517).
+        window_row = conv.messages[-1]
         rowid = None
         try:
             results = await self.pm.ahook.persist_message(
@@ -1732,7 +1737,7 @@ class Agent(CorvidaePlugin):
             )
             rowid = resolve_single_result(results, "persist_message")
             if rowid is not None:
-                conv.messages[-1]["_db_id"] = rowid
+                window_row["_db_id"] = rowid
         except Exception:
             logger.warning(
                 "persist_message hook failed for a message on channel %s "

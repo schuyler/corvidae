@@ -807,6 +807,48 @@ class TestReasoningReopened:
         assert any(long_reasoning in t for t in texts), texts
 
 
+class TestMessageRowIdAcrossAwait:
+    async def test_a_row_appended_during_persist_does_not_steal_the_id(self, env):
+        """#1270: a row appended between this message's append and its rowid
+        write must not receive the message's id (#517 shape, third site)."""
+        from types import SimpleNamespace
+
+        from corvidae.agent import QueueItem, QueueItemRole
+        from corvidae.context import ContextWindow
+
+        plugin, channel, _db = env
+        conv = channel.conversation = ContextWindow(channel.id)
+        item = QueueItem(
+            role=QueueItemRole.USER,
+            content="hello",
+            channel=channel,
+            trace_id=mint_trace_id(),
+            originating=True,
+        )
+
+        async def persist(channel, message, message_type):
+            # Anything can append to the window while the row is being written.
+            conv.append({"role": "user", "content": "racer"}, MessageType.MESSAGE)
+            return [4242]
+
+        async def persisted(**kwargs):
+            return None
+
+        real_pm, plugin.pm = plugin.pm, SimpleNamespace(
+            ahook=SimpleNamespace(persist_message=persist, on_message_persisted=persisted),
+        )
+        try:
+            await plugin._append_and_persist_message(
+                channel, conv, item, {"role": "user", "content": "hello"}, "hello",
+            )
+        finally:
+            plugin.pm = real_pm
+
+        message = next(m for m in conv.messages if m.get("content") == "hello")
+        racer = next(m for m in conv.messages if m.get("content") == "racer")
+        assert message.get("_db_id") == 4242 and "_db_id" not in racer
+
+
 class TestMarkerRowIdAcrossAwait:
     async def test_a_row_appended_during_persist_does_not_steal_the_id(self, env):
         """#517: a row appended between the marker's append and its rowid write
