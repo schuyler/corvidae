@@ -282,8 +282,10 @@ class CompactionPlugin(CorvidaePlugin):
                     "min_messages_between_compactions": self._min_messages_between_compactions,
                 },
             )
+            # The re-base carries no age: this records a length, not when the
+            # window was measured, so a reader persisting or reporting on it
+            # must add a timestamp rather than infer one from the turn index.
             baseline = window_len
-            baseline_source = "rebased"
             self._rebased_msg_count[channel_id] = baseline
         messages_since = window_len - baseline
         # `record_is_stale` bypasses the guard for this turn only: the window
