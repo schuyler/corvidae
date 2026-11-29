@@ -810,7 +810,8 @@ class TestReasoningReopened:
 class TestMessageRowIdAcrossAwait:
     async def test_a_row_appended_during_persist_does_not_steal_the_id(self, env):
         """#1270: a row appended between this message's append and its rowid
-        write must not receive the message's id (#517 shape, third site)."""
+        write must not receive the message's id (the #517 shape, at the turn
+        message's site)."""
         from types import SimpleNamespace
 
         from corvidae.agent import QueueItem, QueueItemRole

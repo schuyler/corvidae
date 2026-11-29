@@ -1719,14 +1719,16 @@ class Agent(CorvidaePlugin):
         Returns the seconds spent persisting, for the turn's phase timing.
         """
         # 4. Append message to conversation log and fire persistence event.
-        # The resolved rowid attaches to the WINDOW copy (conv.append
-        # shallow-copies, so the local dict would not update the window).
+        # The resolved rowid attaches to the WINDOW copy: `conv.append` stores a
+        # shallow copy, so the local dict would not update the window. Hold that
+        # row before the await below, because anything appended while it
+        # persists would otherwise be what `messages[-1]` names when the id
+        # comes back, and this message's log id would land on its neighbour
+        # (#517). The hold survives summary replacement but not a window rebuild
+        # in place (`fit_to_budget`), which no caller does between here and the
+        # stamp.
         _t_persist_start = time.monotonic()
         conv.append(conversation_message)
-        # Hold the window row itself (append stores a shallow copy) before the
-        # await below: anything appended to the window while the row persists
-        # would otherwise be what `messages[-1]` names when the id comes back,
-        # and this message's log id would land on its neighbour (#517).
         window_row = conv.messages[-1]
         rowid = None
         try:
