@@ -214,7 +214,7 @@ class TestReconcileCli:
         from click.testing import CliRunner
         import json as _json
 
-        from corvidae.commands.reconcile import reconcile_command
+        from corvidae.commands.reconcile import EXIT_MISSING, reconcile_command
 
         results = _results_file(tmp_path, [_completion("call-with-an-id")])
         db = _session_db_raw(tmp_path, [(_tool_row(), BASE + 3.0)])
@@ -227,15 +227,17 @@ class TestReconcileCli:
         assert "MISSING: 1" in text.output, (
             "the gap stays listed: counting the row must not silence it"
         )
-        assert text.exit_code == 1, (
-            "and the exit code must still say a gap was found"
-        )
+        assert "MISSING call-with-an-id task=t1" in text.output, text.output
+        assert text.exit_code == EXIT_MISSING, text.output
 
         as_json = CliRunner().invoke(
             reconcile_command,
             ["tool-results", "--results", results, "--db", db, "--json"],
         )
-        assert _json.loads(as_json.output)["unpairable_deliveries"] == 1
+        payload = _json.loads(as_json.output)
+        assert payload["unpairable_deliveries"] == 1
+        assert [m["tool_call_id"] for m in payload["missing"]] == ["call-with-an-id"]
+        assert payload["exit_code"] == EXIT_MISSING
 
     def test_a_stalled_delivery_exits_nonzero_even_with_no_gap(self, tmp_path):
         """A monitor keyed on the exit code has to learn about a stall; only
