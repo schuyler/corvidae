@@ -546,25 +546,22 @@ The retention score formula is `importance × (1 + 0.5 × log1p(retrieval_count)
 
 ## `fork_log` — the cognition fork log (#1204, #1229)
 
-Requires the cognition extra (`--extra cognition`). The fork log is the record of
-every fork the cognition stages run — which window it read, the instruction and
-question it was given, its findings and verdict, and its cost in latency and
-tokens. Its tables (`fork_log`, `fork_digest`, `fork_block`) live in the session
-database persistence opens, next to `message_log`; see
-[cognition.md](cognition.md#the-fork-log-1204-1229) for what a row holds and how
-rendered text is stored by hash.
+Requires the cognition extra (`--extra cognition`). The fork log records every
+fork the cognition stages run, in the session database persistence opens
+(`fork_log`, `fork_digest`, `fork_block`); see
+[cognition.md](cognition.md#the-fork-log-1204-1229) for what a row holds, which
+columns are unfilled today, and where text is stored.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `fork_log.sample_every` | integer | `50` | Every Nth fork keeps its whole rendered prompt, compressed, in `fork_block` (`snapshot_sha256` on the row); the rest keep only the digests, which is why a fork costs its deltas rather than a copy of the prompt. `1` keeps every prompt, which is the setting an operator wants while auditing forks and the most expensive one on disk. Floored at `1`: `0` and negatives are read as `1` rather than rejected. Read at plugin init, so restart to apply. |
+| `fork_log.sample_every` | integer | `50` | Every Nth fork **of that plugin's own recorder** keeps its window blocks, compressed, in `fork_block` (`snapshot_sha256`); the counter is per recorder, so appraisal, critique and memory each sample their own forks (each plugin builds its own recorder in `on_init`). `1` keeps every window, which is what an operator auditing forks wants and the most expensive on disk. `0` and negatives are read as `1`, not rejected. A value `int()` cannot take (`every`, `null`) raises during plugin init instead of producing a `Config error` line, and `true` reads as `1`. Restart to apply. |
 
-The block reads no `.max_bytes` key. `ForkLog.evict(max_bytes)` exists and takes
-the budget as an argument, but nothing in the tree calls it, so a `fork_log:`
-block with `max_bytes` in it is ignored and **the log is not bounded by config**:
-it grows until the operator prunes it. `ForkLog.set_label` is unread for the same
-reason, so no finding carries a label and the census reports age rather than a
-resolution rate. Both are library calls today; wiring a timer to either is a
-change, not a key.
+Sampling is not the only text in the log, and an operator sizing disk should not
+treat it as one: every row stores its `instruction`, which for appraisal's and
+critique's forks carries quoted conversation text. `evict` would drop only
+`fork_block` text and never a row, but nothing calls it, so there is no
+`.max_bytes` key and the log is bounded only by what the operator deletes.
+`set_label` is uncalled too, so no row carries a label.
 
 ---
 

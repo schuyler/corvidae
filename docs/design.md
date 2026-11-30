@@ -2897,7 +2897,9 @@ profile's `extra_body` is dropped for its forks while still applying to the
 channel's main turns.
 
 **Invariants.** A fork mutates nothing, persists nothing and fires no
-hooks. With `max_tool_calls=0` (the default) it never dispatches tools: a
+hooks. (A cognition stage that runs a fork may record it afterwards — the fork
+log — but that write belongs to the plugin's recorder, not to `Agent.fork`; see
+[cognition.md](cognition.md#the-fork-log-1204-1229).) With `max_tool_calls=0` (the default) it never dispatches tools: a
 reply carrying `tool_calls`, or a tool call written out as text
 (`<tool_call>`, a `<function…>` tag, a bare `{"name", "arguments"}`
 object), raises `ForkRefused`.
