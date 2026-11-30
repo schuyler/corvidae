@@ -2383,7 +2383,7 @@ opens (`sessions.db`), in three tables: `fork_log` (one row per recorded fork:
 stage, point, channel, trace, lens, the window's sha256, verdict, latency, and
 the chain), `fork_digest` (a blake2b digest per window block, per row) and
 `fork_block` (whole rendered strings, zlib-compressed, keyed by sha256). Text
-gets in three ways:
+gets in four ways:
 
 - **The fork's `instruction`, on every row, in plaintext.** This is the column
   that matters: appraisal's before-send fork quotes the complete draft reply,
@@ -2391,6 +2391,8 @@ gets in three ways:
   provenance fork quotes each claim with up to five candidate messages excerpted
   at 500 characters each, and those candidates come from a keyword search over the
   whole `message_log`, not just the turn's channel.
+- **The model's reply (`verdict`), on every row, in plaintext.** For appraisal
+  and critique it restates part of the material it was given.
 - **A sampled window**, one fork in every `fork_log.sample_every` forks (default
   50) *per recorder*: a JSON dump of the window blocks the fork read. It holds
   every sender's text and no system prompt, instruction or tool schema.
@@ -2415,10 +2417,19 @@ auditability, recorded rather than mitigated.
 
 **What an operator can do.** Turn the cognition extra off, or list `appraisal`,
 `critique` and `memory` under `plugins.disabled`, and no fork log is written at
-all. Delete rows to reclaim space: `fork_log` rows and their `fork_digest` rows
-go, and a `fork_block` row can be dropped once no `snapshot_sha256` or
-`system_sha256` names it — pruning against `fork_digest` would delete every block,
-because those are per-block digests, not pointers.
+all. Delete rows to reclaim space with three statements: the schema has no
+foreign keys, so nothing cascades.
+
+```sql
+DELETE FROM fork_log;
+DELETE FROM fork_digest WHERE fork_id NOT IN (SELECT id FROM fork_log);
+DELETE FROM fork_block WHERE sha256 NOT IN (
+  SELECT snapshot_sha256 FROM fork_log WHERE snapshot_sha256 IS NOT NULL
+  UNION SELECT system_sha256 FROM fork_log WHERE system_sha256 IS NOT NULL);
+```
+
+Pruning `fork_block` against `fork_digest` would delete every block: those are
+per-block digests, not pointers into the block store.
 
 ## Privilege separation
 

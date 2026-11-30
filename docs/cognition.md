@@ -1082,7 +1082,7 @@ result, and a `ForkResult` carries a `usage` envelope instead (`corvidae/fork.py
 `latency_ms` is the only populated cost column. So the row does not record which
 window bounds a fork read — `prompt_sha256` and the chain are what identify it.
 
-**Where text goes.** Three places, and only the first is per row:
+**Where text goes.** Four places, and two of them are per row:
 
 - `instruction`, on every row: the text the fork was asked to work on. For
   appraisal's before-send fork that is the whole draft reply
@@ -1090,6 +1090,8 @@ window bounds a fork read — `prompt_sha256` and the chain are what identify it
   is the originating message and the response; for critique's provenance fork it
   is each claim plus the candidate messages, excerpted at
   `PROVENANCE_EXCERPT_CHARS` (500) characters each.
+- `verdict`, on every row: the model's reply (`getattr(result, "text", …)`), which
+  for appraisal and critique restates part of what it was given.
 - `fork_block`, sampled: every `fork_log.sample_every`-th fork of that recorder
   keeps `snapshot_sha256` — a JSON dump of the window blocks it read. That is the
   window, not the request: no system prompt, no fork instruction, no tool
