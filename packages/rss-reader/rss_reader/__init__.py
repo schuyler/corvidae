@@ -14,6 +14,7 @@ Config (agent.yaml)::
       targets:
         - signal:+15551234567
       max_items_per_poll: 10
+      max_age: 7d
       state_file: state/rss/seen.json
       prompt: "Summarise each item in two sentences."
 
@@ -29,6 +30,18 @@ the next save. Feeds that publish no publication date fall back to
 therefore advance the watermark past its own publication date — acceptable for
 archive-replay suppression, lossy for backlog delivery on rarely-edited feeds. A brand-new feed has no watermark: its first poll delivers
 normally, capped by max_items_per_poll.
+
+Freshness bound: ``max_age`` (optional duration, e.g. ``7d``) is a hard ceiling
+on an item's age. Anything published earlier than now minus the bound is never
+delivered, and neither is an item whose date cannot be read — it cannot be shown
+to sit inside the bound. Omitted by default, which is the historical behaviour:
+deliver whatever the watermark and the seen list allow, so a newly added feed
+drains its whole archive at ``max_items_per_poll`` items per cycle (measured on
+a 547-entry feed: 10 per cycle, watermark marching forward one decade at a
+time — corvidae#1280).
+
+Skipped items are not recorded as seen and the watermark does not pass them, so
+lowering or removing the bound re-offers them one cycle's worth at a time.
 
 prompt (optional string) is prepended to each item's notification text,
 followed by a blank line. The prompt is cut against max_payload_chars
@@ -53,7 +66,7 @@ import json
 import logging
 import time
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
@@ -70,12 +83,13 @@ from corvidae.spill import NotificationSpill
 from corvidae.tuning import config_value
 
 
-def _parse_duration(text: str) -> float:
+def _parse_duration(text: str, key: str = "rss.poll_interval") -> float:
     """Parse a duration string like `30m`, `2h`, `1h30m` to seconds.
 
     Uses fullmatch to reject trailing junk. Rejects non-positive results.
     Follows the AGENTS.md error form: names the key, the value, and the
-    accepted form.
+    accepted form — `key` is the config key being parsed, so a bad
+    `rss.max_age` is reported as `rss.max_age` and not as the interval.
     """
     import re
     cleaned = str(text).strip().lower()
@@ -84,7 +98,7 @@ def _parse_duration(text: str) -> float:
         seconds = float(cleaned)
         if seconds <= 0:
             raise ValueError(
-                f"Config error: rss.poll_interval is {text!r}; "
+                f"Config error: {key} is {text!r}; "
                 "must be a positive duration (e.g. 30m, 2h, 1h30m) — check agent.yaml"
             )
         return seconds
@@ -102,12 +116,12 @@ def _parse_duration(text: str) -> float:
         pos = match.end()
     if pos != len(cleaned):
         raise ValueError(
-            f"Config error: rss.poll_interval is {text!r}; "
+            f"Config error: {key} is {text!r}; "
             "use a duration string like 30m, 2h, 1h30m — check agent.yaml"
         )
     if total <= 0:
         raise ValueError(
-            f"Config error: rss.poll_interval is {text!r}; "
+            f"Config error: {key} is {text!r}; "
             "must be a positive duration (e.g. 30m, 2h, 1h30m) — check agent.yaml"
         )
     return total
@@ -223,6 +237,8 @@ class RSSPlugin(CorvidaePlugin):
             self._poll_secs: float = 0
             self._targets: tuple[str, ...] = ()
             self._max_items: int = DEFAULT_MAX_ITEMS
+            self._max_age_secs: float | None = None
+            self._max_age_text: str = ""
             self._state_path: Path = Path(DEFAULT_STATE_FILE)
             self._max_chars: int = DEFAULT_MAX_CHARS
             self._prompt: str = ""
@@ -260,6 +276,19 @@ class RSSPlugin(CorvidaePlugin):
         self._max_items = block.get("max_items_per_poll", DEFAULT_MAX_ITEMS)
         if not isinstance(self._max_items, int) or self._max_items < 1:
             raise _bad("rss.max_items_per_poll", self._max_items, "use a positive integer")
+
+        # Freshness bound. Unset keeps the historical behaviour (deliver
+        # everything the watermark and the seen list allow); set, it is a hard
+        # ceiling on an item's age. Omitted rather than defaulted: a surprise
+        # 7-day window on someone's feed reader is a silent content filter.
+        max_age = block.get("max_age")
+        self._max_age_secs = None
+        self._max_age_text = ""
+        if max_age is not None:
+            if not isinstance(max_age, str):
+                raise _bad("rss.max_age", max_age, "use a duration string like 7d")
+            self._max_age_secs = _parse_duration(max_age, key="rss.max_age")
+            self._max_age_text = max_age
 
         self._state_path = Path(block.get("state_file", DEFAULT_STATE_FILE))
         self._max_chars = block.get("max_payload_chars", DEFAULT_MAX_CHARS)
@@ -303,6 +332,23 @@ class RSSPlugin(CorvidaePlugin):
     async def _poll_once(self) -> None:
         seen = self._load_seen()
         new_items: list[tuple[str, dict[str, str]]] = []
+        stale_skipped = 0
+        cutoff = (
+            None
+            if self._max_age_secs is None
+            else datetime.now(timezone.utc) - timedelta(seconds=self._max_age_secs)
+        )
+
+        def past_the_bound(item_dt: datetime | None) -> bool:
+            """True when this item must not be delivered under rss.max_age.
+
+            An item with no publication date cannot be shown to sit inside the
+            bound, and a bound with a hole in it is the hole the archive walked
+            through: undated items are the class that replayed forever once the
+            seen list trimmed them (corvidae#1280). So with a bound set, an
+            undated item is not eligible.
+            """
+            return cutoff is not None and (item_dt is None or item_dt < cutoff)
 
         async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
             for url in self._feeds:
@@ -322,7 +368,16 @@ class RSSPlugin(CorvidaePlugin):
                     item_dt = _parse_item_date(item.get("published", ""))
                     if item_dt and wm_dt and item_dt < wm_dt:
                         continue
+                    if past_the_bound(item_dt):
+                        stale_skipped += 1
+                        continue
                     new_items.append((url, item))
+
+        if stale_skipped:
+            logger.info(
+                "rss: skipped %d item(s) older than rss.max_age=%s",
+                stale_skipped, self._max_age_text,
+            )
 
         if not new_items:
             return
