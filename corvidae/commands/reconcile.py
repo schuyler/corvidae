@@ -28,11 +28,16 @@ destroyed might be the undelivered one this command exists to go looking for.
 the window answered no tool call — typically a store written before corvidae#1384.
 It does not mean the file could not be read; that is code 4, and the two are never
 the same answer.
+
+A record that names a ``tool_call_id`` but carries no usable ``ts`` is counted as
+``unplaced`` and answers code 4, ahead of vacuity and of gaps: the counts would be
+incomplete, and an incomplete count is not a verdict about anyone's delivery.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from dataclasses import asdict
 from datetime import datetime
@@ -55,12 +60,29 @@ EXIT_VACUOUS = 3
 EXIT_UNABLE = 4
 
 
+def _finite(_ctx, param, value):
+    """Refuse ``nan`` and ``inf`` on the float options.
+
+    ``click.FloatRange(min=0)`` lets both through, because ``0 > nan`` is False.
+    A non-finite threshold is not a loose threshold: a poisoned bound turns into
+    SQL NULL, ``timestamp >= NULL`` is never true, and every completion in the
+    file comes back MISSING.
+    """
+    if value is not None and not math.isfinite(value):
+        raise click.BadParameter(f"{param.name} must be finite, not {value!r}")
+    return value
+
+
 def _parse_time(value: str, *, name: str) -> float:
     """Accept epoch seconds or an ISO-8601 timestamp for a window bound."""
     try:
-        return float(value)
+        epoch = float(value)
     except ValueError:
-        pass
+        epoch = None
+    if epoch is not None:
+        if not math.isfinite(epoch):
+            raise click.BadParameter(f"{name} must be finite, not {value!r}")
+        return epoch
     try:
         return datetime.fromisoformat(value).timestamp()
     except ValueError as exc:
@@ -70,10 +92,22 @@ def _parse_time(value: str, *, name: str) -> float:
 
 
 def _format_epoch(seconds: float) -> str:
-    return f"{seconds:.3f} ({datetime.fromtimestamp(seconds).isoformat()})"
+    try:
+        iso = datetime.fromtimestamp(seconds).isoformat()
+    except (OverflowError, OSError, ValueError):
+        # A finite-but-absurd stamp (1e18) is still a completion that went
+        # undelivered, and the report has to say so. Crashing on the pretty-print
+        # would answer the gap exit code with a traceback instead of a gap.
+        return f"{seconds:.3f} (out-of-range)"
+    return f"{seconds:.3f} ({iso})"
 
 
 def _exit_code(report: PairingReport) -> int:
+    if report.unplaced:
+        # Ahead of vacuity and of gaps: records that name a call id this module
+        # could not place in time mean the counts below are incomplete, and an
+        # incomplete count is not a verdict about anyone's delivery.
+        return EXIT_UNABLE
     if report.is_vacuous:
         return EXIT_VACUOUS
     if report.missing:
@@ -93,6 +127,12 @@ def _print_report(report: PairingReport) -> None:
     )
     if report.malformed:
         click.echo(f"  malformed lines skipped: {report.malformed}")
+    if report.unplaced:
+        click.echo(
+            f"  UNPLACED: {report.unplaced} record(s) name a tool_call_id but "
+            "carry no usable ts, so they were not evaluated and are not counted "
+            "as gaps"
+        )
     click.echo(f"  delivered on time: {len(report.delivered)}")
     click.echo(f"  delivered late: {len(report.late)}")
     click.echo(f"  delivered beyond lookahead: {len(report.beyond_lookahead)}")
@@ -146,6 +186,7 @@ def reconcile_command(ctx) -> None:
     default=DEFAULT_LATE_AFTER_SECONDS,
     show_default=True,
     type=click.FloatRange(min=0),
+    callback=_finite,
     help="Seconds a delivery may take before it is reported late.",
 )
 @click.option(
@@ -153,6 +194,7 @@ def reconcile_command(ctx) -> None:
     default=DEFAULT_CLOCK_TOLERANCE_SECONDS,
     show_default=True,
     type=click.FloatRange(min=0),
+    callback=_finite,
     help="Seconds a delivery may predate the completion it answers.",
 )
 @click.option("--json", "as_json", is_flag=True, help="Emit the report as JSON.")
@@ -202,6 +244,13 @@ def tool_results(
         )
     except OSError as exc:
         return unable(f"cannot read {results_path}: {exc}")
+    except Exception as exc:  # noqa: BLE001
+        # The last resort has to be a refusal. Anything this command fails to
+        # catch would exit 1, and 1 is the code that means "a delivery did not
+        # happen" — a monitor cannot tell a traceback from a missing tool result.
+        return unable(
+            f"reconcile failed before it could answer: {type(exc).__name__}: {exc}"
+        )
 
     code = _exit_code(report)
     if as_json:

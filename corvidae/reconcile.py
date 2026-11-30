@@ -30,6 +30,10 @@ Four facts shape the design:
   ``unpairable``, ``malformed`` and ``is_vacuous``, and the CLI's exit code
   distinguishes "clean" from "nothing to check" from "refused to run".
 
+A completion that names a call id but carries no usable timestamp is counted in
+``unplaced``, not buried in ``malformed``: this module cannot evaluate it, so the
+run reports itself unable rather than printing a gap count that quietly omits it.
+
 What ``missing`` means, exactly: no ``role: tool`` row was left **unclaimed** for
 that call id. A second completion record for an id whose only delivery another
 record already took is ``missing`` even though a row exists — that is what
@@ -133,6 +137,7 @@ class PairingReport:
     scanned: int
     unpairable: int
     malformed: int
+    unplaced: int
     delivered: list[Delivered]
     late: list[Delivered]
     beyond_lookahead: list[Delivered]
@@ -203,12 +208,15 @@ def _delivery_timestamps(
     )
     by_id: dict[str, list[float]] = {}
     for tool_call_id, ts in cursor.fetchall():
+        # No None and no isfinite guard here, and not an oversight: this query
+        # constrains ``timestamp`` between two bounds, and in SQL a comparison
+        # with NULL is never true while ``inf`` fails the upper bound. A row whose
+        # stamp is NULL (which is how SQLite stores a NaN) or infinite therefore
+        # never reaches this loop. The past-horizon lookup cannot lean on that,
+        # because ``inf > upper`` is true, so it filters them itself.
         if tool_call_id is None:
             continue
-        stamp = float(ts)
-        if not math.isfinite(stamp):
-            continue
-        by_id.setdefault(str(tool_call_id), []).append(stamp)
+        by_id.setdefault(str(tool_call_id), []).append(float(ts))
     return by_id
 
 
@@ -288,6 +296,7 @@ def pair_completions(
     candidates: list[dict] = []
     unpairable = 0
     malformed = 0
+    unplaced = 0
 
     with open(results_path, encoding="utf-8") as fh:
         for index, record, error in _iter_records(fh):
@@ -299,10 +308,13 @@ def pair_completions(
                 continue
             if record is None:
                 continue  # blank line
+            has_call_id = bool(record.get("tool_call_id"))
             ts = record.get("ts")
             if isinstance(ts, bool) or ts is None:
                 # A completion with no stamp cannot be placed in a window;
                 # guessing 0.0 would date it 1970 and report it undelivered.
+                if has_call_id:
+                    unplaced += 1
                 malformed += 1
                 continue
             try:
@@ -312,11 +324,15 @@ def pair_completions(
                 # mixed into clean records into an exit 0 with its gap unreported.
                 ts = float(ts)
             except (TypeError, ValueError):
+                if has_call_id:
+                    unplaced += 1
                 malformed += 1
                 continue
             if not math.isfinite(ts):
                 # json.loads accepts the bare tokens NaN and Infinity, and
                 # datetime.fromtimestamp(nan) raises while formatting a gap.
+                if has_call_id:
+                    unplaced += 1
                 malformed += 1
                 continue
             if since is not None and ts < since:
@@ -325,7 +341,7 @@ def pair_completions(
                 continue
             tool_call_id = record.get("tool_call_id")
             if tool_call_id is None:
-                # Either absent (written before #1384) or null (the completion
+                # Either absent (written before corvidae#1384) or null (the completion
                 # answered no tool call). Both are read, neither is a gap.
                 unpairable += 1
                 continue
@@ -345,13 +361,15 @@ def pair_completions(
 
     # A pair is beyond the horizon only when it is past both the scan bound and
     # the caller's own tolerance. Using the scan bound alone would move a pair to
-    # `beyond_lookahead`, and the run to a non-zero exit, when `late_after` was
-    # set above the scan bound and the operator had said that long is acceptable.
+    # `beyond_lookahead`, and the run to a non-zero exit, when `late_after` was set
+    # above the scan bound and the operator had said that long is acceptable. The
+    # fetch window below deliberately ignores this number: an operator asking for a
+    # patient verdict must not thereby size an unbounded scan.
     scan_horizon = max(delivery_lookahead, late_after)
 
     if candidates:
         lower = min(c["completed_at"] for c in candidates) - clock_tolerance
-        upper = max(c["completed_at"] for c in candidates) + scan_horizon
+        upper = max(c["completed_at"] for c in candidates) + delivery_lookahead
         uri = f"file:{Path(session_db).as_posix()}?mode=ro"
         conn = sqlite3.connect(uri, uri=True)
         try:
@@ -415,6 +433,7 @@ def pair_completions(
                 # Classified by the pair, exactly as a row found in the bounded
                 # pass is. Where this lookup differs is only that it had to be
                 # asked for: the row sat outside the batch's fetch window.
+                claimed_by[(cand["tool_call_id"], stamp)] = cand["task_id"]
                 if stamp > cand["completed_at"] + scan_horizon:
                     beyond.append(pair)
                 elif pair.elapsed > late_after:
@@ -425,12 +444,14 @@ def pair_completions(
             # The nearest stamp at or after this completion, within the same
             # tolerance the matching pass used: if that row is already claimed,
             # this record is a duplicate of whoever took it.
-            window = [
-                s
-                for s in by_id.get(cand["tool_call_id"], [])
-                if s >= cand["completed_at"] - clock_tolerance
-            ]
-            nearest = window[0] if window else None
+            nearest = _first_stamp_after(
+                [
+                    s
+                    for (claimed_id, s) in claimed_by
+                    if claimed_id == cand["tool_call_id"]
+                ],
+                cand["completed_at"] - clock_tolerance,
+            )
             missing.append(
                 Missing(
                     tool_call_id=cand["tool_call_id"],
@@ -449,6 +470,7 @@ def pair_completions(
         scanned=len(candidates),
         unpairable=unpairable,
         malformed=malformed,
+        unplaced=unplaced,
         delivered=delivered,
         late=late,
         beyond_lookahead=beyond,

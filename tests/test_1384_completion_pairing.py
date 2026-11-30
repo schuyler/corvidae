@@ -853,3 +853,214 @@ class TestReviewRoundThree:
         assert result.exit_code == EXIT_UNABLE, result.output
         assert "is damaged: line 1" in result.output, result.output
         assert "MISSING" not in result.output
+
+
+class TestReviewRoundFour:
+    """Fourth pass of the review loop, on `b115fb32`. Every one of these is a way
+    the command could answer `1` — a delivery did not happen — when the real
+    problem was that it could not look."""
+
+    def test_a_null_delivery_timestamp_never_enters_the_candidate_set(
+        self, tmp_path
+    ):
+        """SQLite stores a NaN as NULL, so a writer that handed `timestamp` a NaN
+        leaves a NULL row. It never reaches the Python loop at all: the window
+        query compares `timestamp` against two bounds, and a comparison with NULL
+        is never true. Pinned at the behaviour level because the alternative — a
+        `float(None)` guard nobody can reach — is the kind of code that reads as
+        protection and protects nothing."""
+        path = tmp_path / "sessions.db"
+        conn = _sqlite3.connect(path)
+        conn.execute(
+            "CREATE TABLE message_log ("
+            " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " channel_id TEXT NOT NULL,"
+            " message TEXT NOT NULL,"
+            " timestamp REAL,"
+            " message_type TEXT NOT NULL DEFAULT 'message')"
+        )
+        conn.execute(
+            "INSERT INTO message_log (channel_id, message, timestamp) VALUES (?, ?, ?)",
+            ("test:scope1", json.dumps({"role": "tool", "tool_call_id": "call-null"}), None),
+        )
+        conn.commit()
+        conn.close()
+
+        rows = _sqlite3.connect(path).execute(
+            "SELECT count(*), typeof(timestamp) FROM message_log"
+        ).fetchone()
+        assert rows[0] == 1 and rows[1] == "null", (
+            "the fixture has to contain the NULL row, or this proves nothing"
+        )
+
+        results = _results_file(tmp_path, [_completion("call-null")])
+        report = pair_completions(results_path=results, session_db=str(path))
+
+        assert report.delivered == []
+        assert [m.tool_call_id for m in report.missing] == ["call-null"]
+
+    def test_an_absurd_but_finite_stamp_is_reported_as_a_gap_not_a_traceback(
+        self, tmp_path
+    ):
+        """`1e18` passes `isfinite`, so it reaches the report as a real gap. The
+        pretty-printer then asked `datetime.fromtimestamp` to render it, which
+        raises — and the exit code for an unrenderable gap was the gap code."""
+        from click.testing import CliRunner
+
+        from corvidae.commands.reconcile import EXIT_MISSING, reconcile_command
+
+        results = _results_file(
+            tmp_path, [_completion("call-far-future", ts=1e18)]
+        )
+        db = _session_db(tmp_path, [])
+
+        result = CliRunner().invoke(
+            reconcile_command, ["tool-results", "--results", results, "--db", db]
+        )
+
+        assert result.exit_code == EXIT_MISSING, result.output
+        assert "call-far-future" in result.output
+        assert "out-of-range" in result.output, result.output
+        assert result.exception is None or isinstance(result.exception, SystemExit)
+
+    def test_a_record_naming_a_call_it_cannot_place_is_announced(self, tmp_path):
+        """A completion with a real `tool_call_id` and an unusable `ts` is a record
+        this module cannot evaluate. Counting it only as `malformed` let a run exit
+        0 while a delivery for that id had genuinely not been checked."""
+        from click.testing import CliRunner
+
+        from corvidae.commands.reconcile import EXIT_UNABLE, reconcile_command
+
+        broken = _completion("call-unplaceable")
+        broken["ts"] = "2026-11-29T18:31:00"
+        results = _results_file(
+            tmp_path,
+            [broken, _completion("call-ok", task_id="t-ok", ts=BASE + 1.0)],
+        )
+        db = _session_db(tmp_path, [("call-ok", BASE + 2.0)])
+
+        result = CliRunner().invoke(
+            reconcile_command, ["tool-results", "--results", results, "--db", db]
+        )
+
+        assert result.exit_code == EXIT_UNABLE, result.output
+        assert "UNPLACED: 1" in result.output, result.output
+
+        json_result = CliRunner().invoke(
+            reconcile_command,
+            ["tool-results", "--results", results, "--db", db, "--json"],
+        )
+        payload = json.loads(json_result.output)
+        assert payload["unplaced"] == 1
+        assert payload["missing"] == [], "the unplaced record is not evidence of a gap"
+
+    def test_a_complete_line_that_is_not_an_object_is_refused_even_as_the_tail(
+        self, tmp_path
+    ):
+        """The tolerated tail is a line *cut off mid-write*. A whole line that
+        parses to `null` and ends with its newline is not truncation by an
+        append, it is damage, and there is no reason to trust the rest of the
+        file's counts."""
+        from click.testing import CliRunner
+
+        from corvidae.commands.reconcile import EXIT_UNABLE, reconcile_command
+
+        path = tmp_path / "task-results.jsonl"
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(_completion("call-a")) + "\n")
+            fh.write("null\n")
+        db = _session_db(tmp_path, [("call-a", BASE + 1.0)])
+
+        result = CliRunner().invoke(
+            reconcile_command, ["tool-results", "--results", str(path), "--db", db]
+        )
+
+        assert result.exit_code == EXIT_UNABLE, result.output
+        assert "is damaged: line 2" in result.output, result.output
+
+    def test_a_non_finite_option_is_refused_before_it_poisons_the_query(
+        self, tmp_path
+    ):
+        """`click.FloatRange(min=0)` accepts `nan` and `inf`, since `0 > nan` is
+        False. A NaN tolerance becomes SQL NULL, `timestamp >= NULL` is never true,
+        and a store with no gaps at all reported every completion MISSING."""
+        from click.testing import CliRunner
+
+        from corvidae.commands.reconcile import reconcile_command
+
+        results = _results_file(tmp_path, [_completion("call-a")])
+        db = _session_db(tmp_path, [("call-a", BASE + 1.0)])
+
+        for argv in (
+            ["--clock-tolerance", "nan"],
+            ["--clock-tolerance", "inf"],
+            ["--late-after", "nan"],
+            ["--late-after", "inf"],
+        ):
+            result = CliRunner().invoke(
+                reconcile_command,
+                ["tool-results", "--results", results, "--db", db, *argv],
+            )
+            assert result.exit_code != 0, f"{argv} was accepted: {result.output}"
+            assert "must be finite" in result.output, f"{argv}: {result.output}"
+            assert "MISSING" not in result.output, f"{argv}: {result.output}"
+
+        for argv in (["--since", "nan"], ["--until", "inf"]):
+            result = CliRunner().invoke(
+                reconcile_command,
+                ["tool-results", "--results", results, "--db", db, *argv],
+            )
+            assert result.exit_code != 0, f"{argv} was accepted: {result.output}"
+            assert "must be finite" in result.output, f"{argv}: {result.output}"
+
+    def test_a_duplicate_whose_only_delivery_lies_past_the_bound_names_its_claim(
+        self, tmp_path
+    ):
+        """`duplicate_of` is how a second completion for one call id stops looking
+        like a lost delivery. Filling the claims only from the bounded fetch meant
+        a late delivery proved the first record was delivered and left the second
+        reporting a bare gap."""
+        results = _results_file(
+            tmp_path,
+            [
+                _completion("call-dupe", task_id="t-first"),
+                _completion("call-dupe", task_id="t-second", ts=BASE + 1.0),
+            ],
+        )
+        db = _session_db(tmp_path, [("call-dupe", BASE + 90_000.0)])
+
+        report = pair_completions(results_path=results, session_db=db)
+
+        assert len(report.missing) == 1
+        assert report.missing[0].task_id == "t-second"
+        assert report.missing[0].duplicate_of == "t-first", (
+            "the gap has to name whose row it wanted, or an operator chases a "
+            "delivery that exists"
+        )
+
+    def test_an_unexpected_failure_refuses_rather_than_exiting_as_a_gap(
+        self, tmp_path, monkeypatch
+    ):
+        """The exit-code chain is a denylist, so anything it misses — a decode
+        error on a half-written multi-byte tail, a `TypeError` from a shape nobody
+        predicted — exits 1, which is what a monitor reads as 'the tool result
+        never reached the conversation'."""
+        from click.testing import CliRunner
+
+        from corvidae.commands import reconcile as cli_module
+        from corvidae.commands.reconcile import EXIT_UNABLE, reconcile_command
+
+        def boom(*args, **kwargs):
+            raise UnicodeDecodeError("utf-8", b"\xf0", 0, 1, "unexpected end of data")
+
+        monkeypatch.setattr(cli_module, "pair_completions", boom)
+        results = _results_file(tmp_path, [_completion("call-a")])
+        db = _session_db(tmp_path, [])
+
+        result = CliRunner().invoke(
+            reconcile_command, ["tool-results", "--results", results, "--db", db]
+        )
+
+        assert result.exit_code == EXIT_UNABLE, result.output
+        assert "reconcile failed before it could answer" in result.output
+        assert "MISSING" not in result.output
