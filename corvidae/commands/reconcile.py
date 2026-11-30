@@ -244,6 +244,11 @@ def tool_results(
         )
     except OSError as exc:
         return unable(f"cannot read {results_path}: {exc}")
+    except (click.exceptions.Exit, click.exceptions.Abort):
+        # Click's own control flow: `ctx.exit()` and an interrupted run. Both are
+        # RuntimeError subclasses, so the catch-all below would otherwise report
+        # someone pressing Ctrl-C as a failure to look, with the unable code.
+        raise
     except Exception as exc:  # noqa: BLE001
         # The last resort has to be a refusal. Anything this command fails to
         # catch would exit 1, and 1 is the code that means "a delivery did not

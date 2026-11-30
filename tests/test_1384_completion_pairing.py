@@ -1064,3 +1064,37 @@ class TestReviewRoundFour:
         assert result.exit_code == EXIT_UNABLE, result.output
         assert "reconcile failed before it could answer" in result.output
         assert "MISSING" not in result.output
+
+    def test_an_interrupted_run_is_not_reported_as_a_failure_to_look(self, tmp_path, monkeypatch):
+        """The catch-all that turned unexpected failures into refusals also catches
+        click's control flow, because `Exit` and `Abort` are `RuntimeError`
+        subclasses. Someone pressing Ctrl-C during a scan of a large file would get
+        "reconcile failed before it could answer: Abort" at the unable code."""
+        from click.exceptions import Abort
+
+        from click.testing import CliRunner
+
+        from corvidae.commands import reconcile as cli_module
+        from corvidae.commands.reconcile import EXIT_UNABLE, reconcile_command
+
+        def boom(*args, **kwargs):
+            raise Abort()
+
+        monkeypatch.setattr(cli_module, "pair_completions", boom)
+        results = _results_file(tmp_path, [_completion("call-a")])
+        db = _session_db(tmp_path, [])
+
+        result = CliRunner().invoke(
+            reconcile_command, ["tool-results", "--results", results, "--db", db]
+        )
+
+        assert "reconcile failed before it could answer" not in result.output
+        assert "Aborted!" in result.output, (
+            "click has to see its own interrupt: passing it to the catch-all made "
+            "Ctrl-C look like a refusal to answer, and letting the handler swallow "
+            "it fell through to code that never ran"
+        )
+        assert result.exit_code != EXIT_UNABLE, (
+            "an interrupt must not wear the code that means this command refused "
+            "to answer"
+        )
