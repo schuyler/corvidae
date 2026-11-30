@@ -96,6 +96,9 @@ does not reach and pointing here.
 - The `past_claims` of the turn that answered a coalesced burst, when an
   earlier message in the burst is redacted (#423).
 - Goal text (`goals` table).
+- The fork log's blocks (`fork_block`), which hold a sampled rendered prompt
+  per `fork_log.sample_every` forks — the whole window, so a redacted message's
+  text can survive there (threat model finding 32, #1229).
 - Any plugin table with no registered scrubber.
 
 [threat-model.md](threat-model.md) covers the same ground from the security

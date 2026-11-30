@@ -1055,6 +1055,55 @@ the recall sources (through `before_compose`), critique's findings and any plugi
 `ponder` tool. The held store is in memory by design: text still held at
 shutdown is dropped, with a WARNING. The reference below has the details.
 
+### The fork log (#1204, #1229)
+
+Every fork a cognition stage runs can be recorded, and the record is what makes a
+verdict auditable after the fact: which window it read, which instruction it was
+given, what it answered, and how long it took. The rows live in `sessions.db`, in
+the tables persistence opens (`fork_log`, `fork_digest`, `fork_block`), so a
+backup of the session database is a backup of the record.
+
+One row per fork (`ForkLog.record`, `packages/corvidae-cognition/corvidae_cognition/fork_log.py`):
+
+- identity and place: `stage` (`appraisal`, `critique`, `compaction`, …), `point`,
+  `channel_id`, `trace_id`, `lens_id`, `profile`, `model`;
+- the prompt: `prompt_sha256` over the rendered messages, `block_count`, the
+  window bounds the fork read (`window_first_rowid`, `window_last_rowid`,
+  `window_cut`) and `renderer_sha`;
+- the ask and the answer: `question_sha256` and `question_text`, `instruction`,
+  `findings_json`, `verdict`;
+- cost: `latency_ms` and the three token counts;
+- the chain: `chain_parent`, `chain_from`, `reconstructable` (below).
+
+Text is stored by hash, not per row. A block is a rendered message, keyed by
+`sha256` in `fork_block` with its byte count and zlib-compressed text; a row
+stores only the digests it adds (`fork_digest`, `ordinal` + `digest`), which is
+why a fork costs its deltas rather than a copy of the whole prompt. Two things
+bring text in: every `fork_log.sample_every`-th fork keeps its whole rendered
+prompt (`snapshot_sha256`), and a `system_prompt` is kept once per hash
+(`system_sha256`), because it is the one input with no durable home elsewhere.
+
+`reconstructable = 0` marks a row that cannot be rebuilt — the fork was recorded
+without digests, or its parent was later pruned — and
+`mark_unreconstructable` flips it. `resolve_chain` walks a row back through its
+parents and returns `None` rather than a partial chain when a parent is missing,
+a row says it is unreconstructable, the stored ordinals are not contiguous from
+`chain_from`, or the length does not match the row's `block_count`: a short list
+would describe a different prompt, so it is not returned.
+
+Two operations exist in the library and nothing calls them yet:
+
+- `ForkLog.evict(max_bytes)` drops text until the log fits a byte budget; no
+  timer, hook or command runs it, so `fork_log.max_bytes` is **not enforced**.
+  The log grows until the operator prunes it.
+- `ForkLog.set_label(fork_id, label, reason)` writes one of `LABELS`
+  (`accepted`, `declined`, `superseded`); nothing writes a label, so a finding
+  stays unlabeled and the census reports its age instead of a rate.
+
+Counting and reading cost nothing extra: `counts(since)` and `bytes_used()` are
+read-only queries over the same tables, and `read_block(sha)` is how a sampled
+prompt is recovered.
+
 ### Upgrade note: fork history location (#1211)
 
 `fork_log` (the content record of every fork, #1204) now writes through the

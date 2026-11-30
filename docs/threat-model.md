@@ -2371,6 +2371,49 @@ What this does not cover:
 - **Non-WAL journal modes.** With `daemon.sqlite_journal_mode` other than
   `wal`, an open reader cursor can block the writer's `COMMIT`.
 
+### 32. The fork log persists rendered prompts, untrusted conversation text included, and nothing prunes them yet (#1204, #1229)
+
+Cognition's forks used to leave no copy of what they read: the prompt was built,
+sent and dropped. The fork log keeps it, so a verdict can be audited later — and
+that means the text of a conversation, including whatever a stranger sent to a
+channel, now has a second durable home beside `message_log`.
+
+**What is stored, and where.** Rows land in the session database persistence
+opens (`sessions.db`), in three tables: `fork_log` (one row per fork: stage,
+channel, trace, the prompt's sha256, findings, verdict, latency and token
+counts), `fork_digest` (the content-addressed block list a row adds) and
+`fork_block` (rendered message text, zlib-compressed, keyed by sha256). Two
+things put text in `fork_block`:
+
+- **A sampled rendered prompt**, one in every `fork_log.sample_every` forks
+  (default 50). That prompt is the window as the model saw it, which is the
+  whole conversation including every sender's text and the frames around it.
+- **A system prompt**, once per distinct hash, because it has no durable home
+  elsewhere. It is the operator's prompt files, not conversation text.
+
+The rest of a fork costs only digests, so the log's growth is roughly one prompt
+in 50 plus one row per fork.
+
+**How it is bounded today: it is not.** `ForkLog.evict` exists and takes a byte
+budget, but no timer, hook or CLI command calls it, and no `.max_bytes` key is
+read (configuration.md, `fork_log`), so the log grows until an operator deletes
+rows by hand. It is plaintext-at-rest like the rest of `sessions.db`: whoever can
+read the session database can read sampled prompts, and `corvidae redact` reaches
+`message_log` and memory, not `fork_block`.
+
+**What it does not add.** No new tool, no new hook, no new egress: the same text
+already reaches the model endpoint (finding 12) as part of the prompt, and the
+fork log writes only where persistence already writes. It is a cost of
+auditability, recorded rather than mitigated.
+
+**What an operator can do.** Lower `fork_log.sample_every` only if the disk cost
+is acceptable — raising it reduces what is kept, not what is exposed while it is
+kept. Turn the cognition extra off, or list the stages' plugins under
+`plugins.disabled`, and no fork log is written at all. Delete rows to reclaim
+space; `DELETE FROM fork_log` does not shrink `fork_block` (blocks are
+content-addressed and shared), so prune `fork_log`, then `fork_block` rows with
+no reference from `fork_digest`.
+
 ## Privilege separation
 
 There isn't any. Transports, the LLM loop, tool execution, the SQLite
