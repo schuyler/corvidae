@@ -535,6 +535,10 @@ class TestReviewRoundTwo:
         assert report.scanned == 0
         assert report.missing == []
         assert report.malformed == 2
+        assert report.unplaced == 2, (
+            "both lines carry a tool_call_id, so an operator has to be told these "
+            "two completions were never evaluated against any delivery"
+        )
 
     def test_one_row_past_the_bound_still_answers_only_one_completion_record(
         self, tmp_path
@@ -736,6 +740,7 @@ class TestReviewRoundThree:
         report = pair_completions(results_path=path, session_db=db)
 
         assert report.malformed == 2
+        assert report.unplaced == 2
         assert report.scanned == 0
         assert report.missing == []
         assert report.delivered == [], (
@@ -1065,11 +1070,15 @@ class TestReviewRoundFour:
         assert "reconcile failed before it could answer" in result.output
         assert "MISSING" not in result.output
 
-    def test_an_interrupted_run_is_not_reported_as_a_failure_to_look(self, tmp_path, monkeypatch):
+    def test_click_control_flow_is_re_raised_not_reported_as_a_failure_to_look(
+        self, tmp_path, monkeypatch
+    ):
         """The catch-all that turned unexpected failures into refusals also catches
         click's control flow, because `Exit` and `Abort` are `RuntimeError`
-        subclasses. Someone pressing Ctrl-C during a scan of a large file would get
-        "reconcile failed before it could answer: Abort" at the unable code."""
+        subclasses. The trigger here is synthesized — nothing in the guarded block
+        calls `ctx.exit()`, and `pair_completions` does not import click — so this
+        pins the guard's shape rather than anyone's Ctrl-C experience: if a future
+        edit puts a `ctx.exit()` inside it, the interrupt must still reach click."""
         from click.exceptions import Abort
 
         from click.testing import CliRunner
@@ -1097,4 +1106,144 @@ class TestReviewRoundFour:
         assert result.exit_code != EXIT_UNABLE, (
             "an interrupt must not wear the code that means this command refused "
             "to answer"
+        )
+
+
+class TestReviewRoundFive:
+    """Fifth pass of the review loop, on `0a5182bd`. No wrong pairing and no wrong
+    partition; what it found was that two of my three new counters were pinned by
+    nothing, and that the report's own printing sat outside the guard the previous
+    round had built."""
+
+    def test_a_non_finite_stamp_still_refuses_when_a_clean_pair_is_present(
+        self, tmp_path
+    ):
+        """The `isfinite` site of the `unplaced` counter is the one whose removal
+        restores a clean exit over an uncounted delivery: the record is dropped,
+        the rest of the file pairs, and the run says 0. Pinned at the CLI because
+        the exit code is the thing a monitor reads."""
+        from click.testing import CliRunner
+
+        from corvidae.commands.reconcile import EXIT_UNABLE, reconcile_command
+
+        nan = _completion("call-nan", task_id="t-nan")
+        results = _results_file(
+            tmp_path,
+            [
+                nan,
+                _completion("call-ok", task_id="t-ok", ts=BASE + 1.0),
+            ],
+        )
+        # Force the non-finite path rather than the missing-key path.
+        with open(results, "r+", encoding="utf-8") as fh:
+            body = fh.read().replace(f'"ts": {BASE}', '"ts": NaN', 1)
+            fh.seek(0)
+            fh.write(body)
+            fh.truncate()
+        db = _session_db(tmp_path, [("call-ok", BASE + 2.0)])
+
+        result = CliRunner().invoke(
+            reconcile_command, ["tool-results", "--results", results, "--db", db]
+        )
+
+        assert result.exit_code == EXIT_UNABLE, result.output
+        assert "UNPLACED: 1 of 1" in result.output, result.output
+        assert "delivered on time: 1" in result.output, result.output
+
+    def test_an_unplaceable_record_is_not_reported_as_vacuous(self, tmp_path):
+        """`scanned == 0` has two causes, and the printed sentence named the wrong
+        one: a file whose only record carries a call id but no usable stamp did
+        carry a call id, and telling the operator otherwise sends them to look for
+        an old store instead of a damaged line."""
+        from click.testing import CliRunner
+
+        from corvidae.commands.reconcile import EXIT_UNABLE, reconcile_command
+
+        broken = _completion("call-unplaceable")
+        broken["ts"] = "2026-11-29T18:31:00"
+        results = _results_file(tmp_path, [broken])
+        db = _session_db(tmp_path, [])
+
+        result = CliRunner().invoke(
+            reconcile_command, ["tool-results", "--results", results, "--db", db]
+        )
+
+        assert result.exit_code == EXIT_UNABLE, result.output
+        assert "VACUOUS" not in result.output, result.output
+        assert "UNPLACED: 1 of 1" in result.output, result.output
+
+    def test_a_reader_that_walks_away_does_not_rewrite_the_verdict(self, tmp_path, monkeypatch):
+        """`corvidae reconcile tool-results ... | head -1` is a mundane way for an
+        operator to look at this output. The reader leaves, `click.echo` raises
+        `BrokenPipeError`, and that happened outside the guard — so the report said
+        MISSING and the process exited 1 for the wrong reason, or, after the
+        interpreter's own flush, exited 1 whatever the report said."""
+        from click.testing import CliRunner
+
+        from corvidae.commands import reconcile as cli_module
+        from corvidae.commands.reconcile import EXIT_CLEAN, reconcile_command
+
+        calls = {"n": 0}
+        real_echo = cli_module.click.echo
+
+        def flaky(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] > 1:
+                raise BrokenPipeError(32, "Broken pipe")
+            return real_echo(*args, **kwargs)
+
+        monkeypatch.setattr(cli_module.click, "echo", flaky)
+        # A store with nothing wrong in it, deliberately: click's own main() has an
+        # EPIPE path that exits 1, and 1 is this command's "there is a gap" code.
+        # With a gap in the fixture the click path and the correct verdict are both
+        # 1 and the test cannot tell them apart, which is how it passed once with
+        # the handler disabled.
+        results = _results_file(tmp_path, [_completion("call-ok")])
+        db = _session_db(tmp_path, [("call-ok", BASE + 1.0)])
+
+        result = CliRunner().invoke(
+            reconcile_command, ["tool-results", "--results", results, "--db", db]
+        )
+
+        assert result.exit_code == EXIT_CLEAN, (
+            "a clean store read through `| head -1` must not report a gap: "
+            f"{result.exit_code} {result.output!r}"
+        )
+        assert not isinstance(result.exception, BrokenPipeError), result.output
+
+    def test_the_past_horizon_lookup_is_fetched_within_the_scan_bound(
+        self, tmp_path, monkeypatch
+    ):
+        """`late_after` decides what counts as late; it must not decide how far the
+        query looks, or asking for a patient verdict asks for an unbounded scan. The
+        partition outcome is identical either way — that is what makes this worth
+        pinning directly — so the assertion is on the bound that was actually
+        handed to the second query."""
+        from corvidae import reconcile as reconcile_module
+
+        seen: list[float] = []
+        real_lookup = reconcile_module._lookup_beyond
+
+        def spy(conn, ids, after=None):
+            # The call site passes the bound positionally; mirror that or the spy
+            # is the only thing in the repo that knows the parameter name.
+            seen.append(after)
+            return real_lookup(conn, ids, after)
+
+        monkeypatch.setattr(reconcile_module, "_lookup_beyond", spy)
+        results = _results_file(
+            tmp_path, [_completion("call-a", ts=BASE), _completion("call-b", ts=BASE + 10.0)]
+        )
+        db = _session_db(tmp_path, [("call-a", BASE + 1.0)])
+
+        pair_completions(
+            results_path=results,
+            session_db=db,
+            late_after=90_000.0,
+            delivery_lookahead=30.0,
+        )
+
+        assert seen, "the past-horizon lookup never ran, so this proves nothing"
+        assert seen[0] <= BASE + 10.0 + 30.0 + 1e-6, (
+            f"the fetch horizon was sized by the tolerance: {seen[0]!r}"
         )

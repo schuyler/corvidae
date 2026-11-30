@@ -445,11 +445,11 @@ def pair_completions(
             # tolerance the matching pass used: if that row is already claimed,
             # this record is a duplicate of whoever took it.
             nearest = _first_stamp_after(
-                [
+                sorted(
                     s
                     for (claimed_id, s) in claimed_by
                     if claimed_id == cand["tool_call_id"]
-                ],
+                ),
                 cand["completed_at"] - clock_tolerance,
             )
             missing.append(

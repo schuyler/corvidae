@@ -38,7 +38,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sqlite3
+import sys
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -117,6 +119,29 @@ def _exit_code(report: PairingReport) -> int:
     return EXIT_CLEAN
 
 
+def _emit(
+    report: PairingReport, as_json: bool, code: int, unable
+) -> int | None:
+    """Print the report, or return the unable code if it cannot be serialized."""
+    if not as_json:
+        _print_report(report)
+        return None
+    payload = asdict(report)
+    # is_vacuous and is_stalled are properties, not fields: asdict() drops them,
+    # and a JSON consumer is exactly who needs the distinction.
+    payload["vacuous"] = report.is_vacuous
+    payload["stalled"] = report.is_stalled
+    payload["exit_code"] = code
+    try:
+        # allow_nan=False: a stray NaN in a report must not become the bare
+        # `Infinity` token that json.dumps would emit, because that is not valid
+        # JSON and a monitor parsing the stream would die on it.
+        click.echo(json.dumps(payload, indent=2, default=str, allow_nan=False))
+    except ValueError as exc:
+        return unable(f"report contains a non-finite value, refusing JSON: {exc}")
+    return None
+
+
 def _print_report(report: PairingReport) -> None:
     click.echo(f"completions paired: {report.scanned}")
     click.echo(f"  late_after: {report.late_after:g}s")
@@ -129,9 +154,11 @@ def _print_report(report: PairingReport) -> None:
         click.echo(f"  malformed lines skipped: {report.malformed}")
     if report.unplaced:
         click.echo(
-            f"  UNPLACED: {report.unplaced} record(s) name a tool_call_id but "
-            "carry no usable ts, so they were not evaluated and are not counted "
-            "as gaps"
+            f"  UNPLACED: {report.unplaced} of {report.malformed} unreadable "
+            "line(s) name a tool_call_id but carry no usable ts. They are not "
+            "evidence of a gap, and no window can exclude them: without a "
+            "timestamp there is nothing to scope to. Repair or rotate the "
+            "results file to clear this code."
         )
     click.echo(f"  delivered on time: {len(report.delivered)}")
     click.echo(f"  delivered late: {len(report.late)}")
@@ -154,7 +181,11 @@ def _print_report(report: PairingReport) -> None:
             f"  MISSING {gap.tool_call_id} task={gap.task_id} "
             f"completed={_format_epoch(gap.completed_at)} {gap.description!r}{suffix}"
         )
-    if report.is_vacuous:
+    if report.is_vacuous and not report.unplaced:
+        # `not unplaced` matters. With an unplaceable record in the file the
+        # reason nothing was scanned is not "no completion carried a call id", and
+        # this line would print over a file that did carry ids and could not be
+        # read as timed. The UNPLACED line and code 4 are that file's answer.
         click.echo(
             "VACUOUS: no completion in this window carried a tool_call_id, so a "
             "clean result here proves nothing about delivery."
@@ -258,22 +289,20 @@ def tool_results(
         )
 
     code = _exit_code(report)
-    if as_json:
-        payload = asdict(report)
-        # is_vacuous and is_stalled are properties, not fields: asdict() drops
-        # them, and a JSON consumer is exactly who needs the distinction.
-        payload["vacuous"] = report.is_vacuous
-        payload["stalled"] = report.is_stalled
-        payload["exit_code"] = code
+    try:
+        refused = _emit(report, as_json, code, unable)
+    except BrokenPipeError:
+        # The reader left, which is what `| head -1` does to a long report. The
+        # verdict was computed before anyone read it, so their leaving must not
+        # rewrite it. Redirecting stdout to devnull is what keeps the interpreter's
+        # own flush-at-exit from printing a second error, but it needs a real file
+        # descriptor: under a captured stdout there is nothing to redirect, and the
+        # attempt must not become a new failure on the way out.
         try:
-            # allow_nan=False: a stray NaN in a report must not become the bare
-            # `Infinity` token that json.dumps would emit, because that is not
-            # valid JSON and a monitor parsing the stream would die on it.
-            text = json.dumps(payload, indent=2, default=str, allow_nan=False)
-        except ValueError as exc:
-            return unable(f"report contains a non-finite value, refusing JSON: {exc}")
-        click.echo(text)
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        except OSError:
+            pass
     else:
-        _print_report(report)
-
+        if refused is not None:
+            return refused
     ctx.exit(code)
