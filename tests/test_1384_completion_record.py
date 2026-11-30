@@ -79,6 +79,36 @@ class TestCompletionRecordCarriesThePairingKey:
             f"record keys: {sorted(records[0])}"
         )
 
+    async def test_each_record_names_its_own_call_not_the_last_one_seen(
+        self, tmp_path
+    ):
+        """A writer that reads a shared 'current call' variable passes the
+        single-task test above. Two tasks with different ids, joined by their
+        distinct results, is what makes a mis-paired record fail here."""
+        results_file = tmp_path / "task-results.jsonl"
+        queue = TaskQueue(max_workers=1, results_path=results_file)
+        first = Task(
+            work=_const_result("result-of-first"),
+            channel=_channel(),
+            description="first call",
+            tool_call_id="call-alpha",
+        )
+        second = Task(
+            work=_const_result("result-of-second"),
+            channel=_channel(),
+            description="second call",
+            tool_call_id="call-beta",
+        )
+        await _drain(queue, [first, second])
+
+        records = _read_records(results_file)
+        assert len(records) == 2
+        by_result = {rec["result"]: rec.get("tool_call_id") for rec in records}
+        assert by_result == {"result-of-first": "call-alpha", "result-of-second": "call-beta"}, (
+            "each record must carry the id of the call it answers; got "
+            f"{by_result}"
+        )
+
     async def test_record_writes_an_explicit_null_when_there_is_no_call(self, tmp_path):
         """Absent vs null matters to the join: an unpaired completion is a fact,
         a pre-#1384 record is unknown. Write the key with null and let the
