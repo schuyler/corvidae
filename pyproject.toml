@@ -111,6 +111,7 @@ serve = "corvidae.commands.serve:serve_command"
 scaffold = "corvidae.scaffold:scaffold_command"
 redact = "corvidae.commands.redact:redact_command"
 acp = "corvidae.channels.acp:acp_command"
+reconcile = "corvidae.commands.reconcile:reconcile_command"
 
 [project.entry-points.corvidae]
 persistence = "corvidae.persistence:PersistencePlugin"

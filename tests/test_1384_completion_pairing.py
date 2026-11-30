@@ -1,0 +1,293 @@
+"""corvidae#1384, second half: pair completions to deliveries, so a gap is a query.
+
+``corvidae.reconcile.pair_completions`` reads the durable completion records
+(``state/task-results.jsonl``) against the ``role: tool`` rows in ``message_log``
+and answers the question I had been answering by inference: which finished calls
+never appeared in the conversation. The vacuity guard is the point of these tests
+— a reconciliation that returns nothing in both directions is indistinguishable
+from one that found nothing to check, so the report carries what it scanned, and
+an empty store says so out loud.
+"""
+
+import json
+import sqlite3
+
+from corvidae.reconcile import pair_completions
+
+
+def _session_db(tmp_path, rows: list[tuple[str, float]]) -> str:
+    """A minimal ``message_log`` holding one ``role: tool`` row per (id, ts)."""
+    path = tmp_path / "sessions.db"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE message_log ("
+        " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " channel_id TEXT NOT NULL,"
+        " message TEXT NOT NULL,"
+        " timestamp REAL NOT NULL,"
+        " message_type TEXT NOT NULL DEFAULT 'message')"
+    )
+    for tool_call_id, ts in rows:
+        conn.execute(
+            "INSERT INTO message_log (channel_id, message, timestamp) VALUES (?, ?, ?)",
+            (
+                "test:scope1",
+                json.dumps(
+                    {"role": "tool", "tool_call_id": tool_call_id, "content": "ok"}
+                ),
+                ts,
+            ),
+        )
+    conn.commit()
+    conn.close()
+    return str(path)
+
+
+def _results_file(tmp_path, records: list[dict]):
+    path = tmp_path / "task-results.jsonl"
+    with open(path, "w", encoding="utf-8") as fh:
+        for rec in records:
+            fh.write(json.dumps(rec) + "\n")
+    return path
+
+
+BASE = 1_800_000_000.0
+
+
+def _completion(tool_call_id, *, ts=BASE, task_id="t1", **extra):
+    record = {
+        "ts": ts,
+        "task_id": task_id,
+        "channel": "test:scope1",
+        "description": "shell",
+        "result": "did the thing",
+    }
+    if tool_call_id is not _NO_KEY:
+        record["tool_call_id"] = tool_call_id
+    record.update(extra)
+    return record
+
+
+class _NoKey:
+    """Sentinel: write the record with no ``tool_call_id`` key at all."""
+
+
+_NO_KEY = _NoKey()
+
+
+class TestReconcileCli:
+    """The command is what an operator (or a future me) actually runs."""
+
+    def _files(self, tmp_path, records, deliveries):
+        results = _results_file(tmp_path, records)
+        db = _session_db(tmp_path, deliveries)
+        return str(results), db
+
+    def test_a_gap_exits_nonzero_and_names_the_call(self, tmp_path):
+        from click.testing import CliRunner
+
+        from corvidae.commands.reconcile import reconcile_command
+
+        results, db = self._files(
+            tmp_path,
+            [_completion("call-lost", task_id="t-lost", description="shell")],
+            [],
+        )
+        result = CliRunner().invoke(
+            reconcile_command, ["tool-results", "--results", results, "--db", db]
+        )
+        assert result.exit_code == 1, result.output
+        assert "call-lost" in result.output
+        assert "MISSING: 1" in result.output
+
+    def test_a_paired_store_exits_zero_and_reports_what_it_saw(self, tmp_path):
+        from click.testing import CliRunner
+
+        from corvidae.commands.reconcile import reconcile_command
+
+        results, db = self._files(
+            tmp_path, [_completion("call-a")], [("call-a", BASE + 2.0)]
+        )
+        result = CliRunner().invoke(
+            reconcile_command, ["tool-results", "--results", results, "--db", db]
+        )
+        assert result.exit_code == 0, result.output
+        assert "completions paired: 1" in result.output
+        assert "MISSING: 0" in result.output
+        assert "VACUOUS" not in result.output
+
+    def test_an_empty_store_exits_zero_but_says_the_run_proved_nothing(
+        self, tmp_path
+    ):
+        from click.testing import CliRunner
+
+        from corvidae.commands.reconcile import reconcile_command
+
+        results, db = self._files(tmp_path, [], [])
+        result = CliRunner().invoke(
+            reconcile_command, ["tool-results", "--results", results, "--db", db]
+        )
+        assert result.exit_code == 0, result.output
+        assert "VACUOUS" in result.output, (
+            "a clean run over nothing must not read as a clean bill of health"
+        )
+
+    def test_a_bad_window_bound_is_rejected_with_a_clear_message(self, tmp_path):
+        from click.testing import CliRunner
+
+        from corvidae.commands.reconcile import reconcile_command
+
+        results, db = self._files(tmp_path, [], [])
+        result = CliRunner().invoke(
+            reconcile_command,
+            [
+                "tool-results",
+                "--results",
+                results,
+                "--db",
+                db,
+                "--since",
+                "yesterday",
+            ],
+        )
+        assert result.exit_code != 0
+        assert "--since" in result.output
+
+
+class TestPairCompletions:
+    def test_a_completion_with_no_delivery_row_is_reported(self, tmp_path):
+        """The vacuity guard the issue asks for: this must be able to say
+        'missing', not just return an empty list in every direction."""
+        results = _results_file(
+            tmp_path,
+            [
+                _completion("call-lost", task_id="t-lost"),
+                _completion("call-ok", task_id="t-ok", ts=BASE + 5),
+            ],
+        )
+        db = _session_db(tmp_path, [("call-ok", BASE + 6)])
+
+        report = pair_completions(results_path=results, session_db=db)
+
+        assert [m.tool_call_id for m in report.missing] == ["call-lost"], (
+            "exactly the unpaired completion should be reported; "
+            f"missing={[m.tool_call_id for m in report.missing]}"
+        )
+        assert [d.tool_call_id for d in report.delivered] == ["call-ok"]
+        assert report.scanned == 2, "both records carry a tool_call_id to pair"
+        # Partitions are mutually exclusive and together cover what was scanned.
+        assert report.scanned == len(report.missing) + len(report.delivered)
+
+    def test_a_paired_store_reports_nothing_missing_and_says_what_it_saw(
+        self, tmp_path
+    ):
+        results = _results_file(tmp_path, [_completion("call-a")])
+        db = _session_db(tmp_path, [("call-a", BASE + 1.5)])
+
+        report = pair_completions(results_path=results, session_db=db)
+
+        assert report.missing == []
+        assert [d.tool_call_id for d in report.delivered] == ["call-a"]
+        assert report.delivered[0].elapsed == 1.5
+        assert report.late == []
+        assert report.scanned == 1
+
+    def test_a_delivery_arriving_after_the_threshold_lands_in_late(self, tmp_path):
+        """A late handover is not missing, and it is not healthy either."""
+        results = _results_file(tmp_path, [_completion("call-slow")])
+        db = _session_db(tmp_path, [("call-slow", BASE + 90.0)])
+
+        report = pair_completions(results_path=results, session_db=db, late_after=30.0)
+
+        assert report.missing == []
+        assert [d.tool_call_id for d in report.late] == ["call-slow"]
+        assert report.delivered == []
+        assert report.scanned == 1
+
+    def test_records_without_the_key_are_counted_as_unpairable_not_missing(
+        self, tmp_path
+    ):
+        """Records written before #1384 have no key at all. Reporting them as
+        missing would manufacture a gap in old data."""
+        results = _results_file(tmp_path, [_completion(_NO_KEY)])
+        db = _session_db(tmp_path, [])
+
+        report = pair_completions(results_path=results, session_db=db)
+
+        assert report.missing == []
+        assert report.scanned == 0
+        assert report.unpairable == 1, (
+            "a record with no tool_call_id key is pre-#1384 data: counted, not gapped"
+        )
+
+    def test_a_null_key_is_unpairable_too(self, tmp_path):
+        """An explicit null means 'this completion answered no tool call' — a
+        fact, not a gap."""
+        results = _results_file(tmp_path, [_completion(None)])
+        db = _session_db(tmp_path, [])
+
+        report = pair_completions(results_path=results, session_db=db)
+
+        assert report.missing == []
+        assert report.unpairable == 1
+        assert report.scanned == 0
+
+    def test_an_empty_store_is_reported_as_empty_not_as_healthy(self, tmp_path):
+        """The other half of the vacuity guard: zero scanned must be visible."""
+        results = _results_file(tmp_path, [])
+        db = _session_db(tmp_path, [])
+
+        report = pair_completions(results_path=results, session_db=db)
+
+        assert report.scanned == 0
+        assert report.missing == []
+        assert report.delivered == []
+        assert report.is_vacuous is True, "no completions read means nothing was tested"
+
+    def test_a_truncated_line_is_counted_not_silently_skipped(self, tmp_path):
+        """A file that outlives a restart can be cut off mid-write; a reader that
+        drops it quietly makes the audit look shorter than it is."""
+        path = tmp_path / "task-results.jsonl"
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(_completion("call-a")) + "\n")
+            fh.write('{"ts": 1, "task_id": "cut", "desc')  # no newline, no close
+
+        db = _session_db(tmp_path, [("call-a", BASE + 1)])
+        report = pair_completions(results_path=path, session_db=db)
+
+        assert report.malformed == 1
+        assert report.scanned == 1
+
+    def test_the_window_excludes_completions_outside_it(self, tmp_path):
+        results = _results_file(
+            tmp_path,
+            [
+                _completion("call-in"),
+                _completion("call-before", task_id="t-before", ts=BASE - 500),
+            ],
+        )
+        db = _session_db(tmp_path, [])
+
+        report = pair_completions(
+            results_path=results, session_db=db, since=BASE - 10, until=BASE + 10
+        )
+
+        assert [m.tool_call_id for m in report.missing] == ["call-in"]
+        assert report.scanned == 1
+
+    def test_the_delivery_is_found_within_a_window_bounded_by_the_completion(self, tmp_path):
+        """Delivery is paired to the nearest ``role: tool`` row at or after the
+        completion, so a later call with the same id — which cannot happen, ids
+        are unique — or a stale row from before does not mask a real gap."""
+        results = _results_file(tmp_path, [_completion("call-x", ts=BASE)])
+        db = _session_db(
+            tmp_path,
+            [
+                ("call-x", BASE - 100),  # before the completion: not its delivery
+                ("call-y", BASE + 3),
+            ],
+        )
+
+        report = pair_completions(results_path=results, session_db=db)
+
+        assert [m.tool_call_id for m in report.missing] == ["call-x"]
