@@ -96,10 +96,10 @@ def _reason(module: str) -> str:
     The generic line below is the fallback for an unlisted module, and the only place in
     this module that emits the phrase "the plugin cannot be imported"; every table row is
     the generator's template, whose text names `uv sync --locked` and ends in the
-    parenthetical "(exact: unlisted extras are dropped)". Outside this module the same
-    opening — "optional <module> extra not installed;" — survives in a literal the
-    generator never sees, and its tail differs: `tests/_acp_extra.py` marks its skips with
-    "optional acp extra not installed; the ACP transport cannot be imported".
+    parenthetical "(exact: unlisted extras are dropped)". No other file writes that
+    opening any more: `tests/_acp_extra.py` used to, with its own tail, until #1348 moved
+    it into the table, and `test_no_skip_reason_is_written_outside_the_table` now fails on
+    a hand-written one.
 
     It is what the guard's own tests drive with a name deliberately absent from the table.
     """
