@@ -116,21 +116,77 @@ class TestReconcileCli:
         assert "MISSING: 0" in result.output
         assert "VACUOUS" not in result.output
 
-    def test_an_empty_store_exits_zero_but_says_the_run_proved_nothing(
+    def test_an_empty_store_exits_with_its_own_code_and_says_it_proved_nothing(
         self, tmp_path
     ):
         from click.testing import CliRunner
 
-        from corvidae.commands.reconcile import reconcile_command
+        from corvidae.commands.reconcile import EXIT_VACUOUS, reconcile_command
 
         results, db = self._files(tmp_path, [], [])
         result = CliRunner().invoke(
             reconcile_command, ["tool-results", "--results", results, "--db", db]
         )
-        assert result.exit_code == 0, result.output
         assert "VACUOUS" in result.output, (
             "a clean run over nothing must not read as a clean bill of health"
         )
+        assert result.exit_code == EXIT_VACUOUS, result.output
+
+    def test_a_missing_results_file_is_a_refusal_not_a_clean_run(self, tmp_path):
+        """The audit file being absent is not the same as it being empty, and the
+        old behaviour answered 'no gaps' with exit 0."""
+        from click.testing import CliRunner
+
+        from corvidae.commands.reconcile import EXIT_UNABLE, reconcile_command
+
+        db = _session_db(tmp_path, [])
+        result = CliRunner().invoke(
+            reconcile_command,
+            [
+                "tool-results",
+                "--results",
+                str(tmp_path / "never-written.jsonl"),
+                "--db",
+                db,
+            ],
+        )
+        assert result.exit_code == EXIT_UNABLE, result.output
+        assert "no task-results file" in (result.output + str(result.exception))
+
+    def test_json_carries_the_vacuity_flag_the_text_mode_prints(self, tmp_path):
+        """asdict() drops dataclass properties, and a JSON consumer is exactly who
+        would act on `if not report["missing"]`."""
+        from click.testing import CliRunner
+        import json as _json
+
+        from corvidae.commands.reconcile import EXIT_VACUOUS, reconcile_command
+
+        results, db = self._files(tmp_path, [], [])
+        result = CliRunner().invoke(
+            reconcile_command,
+            ["tool-results", "--results", results, "--db", db, "--json"],
+        )
+        assert result.exit_code == EXIT_VACUOUS, result.output
+        payload = _json.loads(result.output)
+        assert payload["vacuous"] is True
+        assert payload["exit_code"] == EXIT_VACUOUS
+        assert payload["missing"] == []
+
+    def test_a_stalled_delivery_exits_nonzero_even_with_no_gap(self, tmp_path):
+        """A monitor keyed on the exit code has to learn about a stall; only
+        `missing` used to move it."""
+        from click.testing import CliRunner
+
+        from corvidae.commands.reconcile import EXIT_STALLED, reconcile_command
+
+        results, db = self._files(
+            tmp_path, [_completion("call-slow")], [("call-slow", BASE + 400.0)]
+        )
+        result = CliRunner().invoke(
+            reconcile_command, ["tool-results", "--results", results, "--db", db]
+        )
+        assert result.exit_code == EXIT_STALLED, result.output
+        assert "LATE call-slow" in result.output
 
     def test_a_bad_window_bound_is_rejected_with_a_clear_message(self, tmp_path):
         from click.testing import CliRunner
@@ -291,3 +347,122 @@ class TestPairCompletions:
         report = pair_completions(results_path=results, session_db=db)
 
         assert [m.tool_call_id for m in report.missing] == ["call-x"]
+
+
+class TestReviewRoundOne:
+    """The pre-push review loop found these on the branch; each is a wrong answer
+    the instrument used to give, not a style preference."""
+
+    def test_a_delivery_past_the_scan_bound_is_late_not_missing(self, tmp_path):
+        """The bounded pass fetches a day of deliveries. One that lands 25 hours
+        later was outside that window and was reported as never delivered — the
+        wrong kind of certainty on the one number an operator acts on."""
+        results = _results_file(tmp_path, [_completion("call-very-late")])
+        db = _session_db(tmp_path, [("call-very-late", BASE + 90_000.0)])
+
+        report = pair_completions(results_path=results, session_db=db)
+
+        assert report.missing == [], (
+            "a delivery that exists is not a gap, however late: "
+            f"missing={[m.tool_call_id for m in report.missing]}"
+        )
+        assert [d.tool_call_id for d in report.beyond_lookahead] == ["call-very-late"]
+        assert report.beyond_lookahead[0].elapsed == 90_000.0
+        assert report.scanned == len(report.missing) + len(report.delivered) + len(
+            report.late
+        ) + len(report.beyond_lookahead)
+
+    def test_a_delivery_stamped_slightly_earlier_is_still_the_delivery(self, tmp_path):
+        """The two stores stamp with their own ``time()`` calls, and a clock step
+        can order them wrongly by a little. Demanding delivered_at >= completed_at
+        exactly turned that into a false gap."""
+        results = _results_file(tmp_path, [_completion("call-skew")])
+        db = _session_db(tmp_path, [("call-skew", BASE - 1.0)])
+
+        report = pair_completions(results_path=results, session_db=db)
+
+        assert report.missing == []
+        assert [d.tool_call_id for d in report.delivered] == ["call-skew"]
+        assert report.delivered[0].elapsed == -1.0, (
+            "the negative elapsed stays visible: it is a clock fact, not tidied away"
+        )
+
+    def test_one_delivery_row_answers_one_completion_record(self, tmp_path):
+        """A re-persisted completion (a retry, or a record written twice around a
+        restart) must not reuse the row that already satisfied one. Provider call
+        ids are unique; *records* are not."""
+        results = _results_file(
+            tmp_path,
+            [
+                _completion("call-dupe", task_id="t-first"),
+                _completion("call-dupe", task_id="t-second", ts=BASE + 1.0),
+            ],
+        )
+        db = _session_db(tmp_path, [("call-dupe", BASE + 2.0)])
+
+        report = pair_completions(results_path=results, session_db=db)
+
+        assert [d.task_id for d in report.delivered] == ["t-first"]
+        assert [m.task_id for m in report.missing] == ["t-second"]
+        assert report.missing[0].duplicate_of == "t-first", (
+            "the gap names whose row it would have taken, so the reader can tell "
+            "a duplicate record from a genuine loss"
+        )
+
+    def test_the_query_holds_against_the_schema_persistence_actually_creates(
+        self, tmp_path
+    ):
+        """Every mismatch between this module's idea of ``message_log`` and the
+        daemon's is misreported as 'no delivery', so the fixture uses the
+        production DDL rather than a copy of it written here."""
+        import sqlite3 as _sqlite3
+
+        from corvidae.persistence import MESSAGE_LOG_SCHEMA
+
+        path = tmp_path / "sessions.db"
+        conn = _sqlite3.connect(path)
+        for statement in MESSAGE_LOG_SCHEMA:
+            conn.execute(statement)
+        conn.execute(
+            "INSERT INTO message_log (channel_id, message, timestamp, message_type) "
+            "VALUES (?, ?, ?, ?)",
+            (
+                "test:scope1",
+                json.dumps(
+                    {
+                        "role": "tool",
+                        "tool_call_id": "call-real",
+                        "tool_call_name": "shell",
+                        "content": "ok",
+                    }
+                ),
+                BASE + 3.0,
+                "message",
+            ),
+        )
+        conn.commit()
+        conn.close()
+
+        results = _results_file(tmp_path, [_completion("call-real")])
+        report = pair_completions(results_path=results, session_db=str(path))
+
+        assert [d.tool_call_id for d in report.delivered] == ["call-real"], (
+            "the json_extract paths and column names must match "
+            "corvidae.persistence.MESSAGE_LOG_SCHEMA and the persisted row shape"
+        )
+        assert report.missing == []
+
+    def test_a_negative_late_after_threshold_is_refused(self, tmp_path):
+        """--late-after 0 makes every pair late, which reads as a stall storm."""
+        from click.testing import CliRunner
+
+        from corvidae.commands.reconcile import reconcile_command
+
+        results = _results_file(tmp_path, [])
+        db = _session_db(tmp_path, [])
+        result = CliRunner().invoke(
+            reconcile_command,
+            ["tool-results", "--results", results, "--db", db, "--late-after", "-5"],
+        )
+        assert result.exit_code != 0
+        assert "late-after" in result.output

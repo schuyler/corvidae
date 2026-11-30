@@ -2,17 +2,22 @@
 
 Second-process discipline follows ``corvidae/commands/redact.py``: its own
 read-only connection, ``PRAGMA busy_timeout``, no schema creation, and a clear
-notice instead of a traceback when a surface is missing.
+message instead of a traceback when a surface is missing.
 
 Forms:
     corvidae reconcile tool-results --results state/task-results.jsonl \\
         --db state/sessions.db [--since 2026-11-29T18:31:00] [--until ...] \\
-        [--late-after 30] [--json]
+        [--late-after 30] [--clock-tolerance 2] [--json]
 
-Exit codes: 0 with no missing completion, 1 with at least one. A run that found
-nothing to pair exits 0 as well and prints ``VACUOUS`` — a clean result over an
-empty store proves nothing, and the point of this command is that nobody has to
-read my narration to know whether a delivery happened (corvidae#1384).
+Exit codes are part of the contract, because the point of the command is that a
+monitor — not just my narration — can act on the answer:
+    0  nothing was paired into a gap or a stall
+    1  at least one completion has no delivery row
+    2  everything was delivered, but something late or beyond the lookahead
+    3  VACUOUS: no completion in the window carried a call id, so the run
+       proved nothing (a clean exit here would be a false reassurance)
+    4  the command could not run: a missing results file, or a session
+       database it cannot read
 """
 
 from __future__ import annotations
@@ -26,10 +31,17 @@ from pathlib import Path
 import click
 
 from corvidae.reconcile import (
+    DEFAULT_CLOCK_TOLERANCE_SECONDS,
     DEFAULT_LATE_AFTER_SECONDS,
     PairingReport,
     pair_completions,
 )
+
+EXIT_CLEAN = 0
+EXIT_MISSING = 1
+EXIT_STALLED = 2
+EXIT_VACUOUS = 3
+EXIT_UNABLE = 4
 
 
 def _parse_time(value: str, *, name: str) -> float:
@@ -52,9 +64,20 @@ def _format_epoch(seconds: float | None) -> str:
     return f"{seconds:.3f} ({datetime.fromtimestamp(seconds).isoformat()})"
 
 
+def _exit_code(report: PairingReport) -> int:
+    if report.is_vacuous:
+        return EXIT_VACUOUS
+    if report.missing:
+        return EXIT_MISSING
+    if report.is_stalled:
+        return EXIT_STALLED
+    return EXIT_CLEAN
+
+
 def _print_report(report: PairingReport) -> None:
     click.echo(f"completions paired: {report.scanned}")
     click.echo(f"  late_after: {report.late_after:g}s")
+    click.echo(f"  clock_tolerance: {report.clock_tolerance:g}s")
     click.echo(
         f"  unpairable (no tool_call_id, or written before corvidae#1384): "
         f"{report.unpairable}"
@@ -63,6 +86,7 @@ def _print_report(report: PairingReport) -> None:
         click.echo(f"  malformed lines skipped: {report.malformed}")
     click.echo(f"  delivered on time: {len(report.delivered)}")
     click.echo(f"  delivered late: {len(report.late)}")
+    click.echo(f"  delivered beyond lookahead: {len(report.beyond_lookahead)}")
     click.echo(f"  MISSING: {len(report.missing)}")
 
     for pair in report.late:
@@ -70,10 +94,16 @@ def _print_report(report: PairingReport) -> None:
             f"  LATE {pair.tool_call_id} task={pair.task_id} "
             f"elapsed={pair.elapsed:g}s"
         )
+    for pair in report.beyond_lookahead:
+        click.echo(
+            f"  BEYOND-LOOKAHEAD {pair.tool_call_id} task={pair.task_id} "
+            f"elapsed={pair.elapsed:g}s"
+        )
     for gap in report.missing:
+        suffix = f" duplicate_of={gap.duplicate_of}" if gap.duplicate_of else ""
         click.echo(
             f"  MISSING {gap.tool_call_id} task={gap.task_id} "
-            f"completed={_format_epoch(gap.completed_at)} {gap.description!r}"
+            f"completed={_format_epoch(gap.completed_at)} {gap.description!r}{suffix}"
         )
     if report.is_vacuous:
         click.echo(
@@ -106,18 +136,35 @@ def reconcile_command(ctx) -> None:
     "--late-after",
     default=DEFAULT_LATE_AFTER_SECONDS,
     show_default=True,
-    type=float,
+    type=click.FloatRange(min=0),
     help="Seconds a delivery may take before it is reported late.",
+)
+@click.option(
+    "--clock-tolerance",
+    default=DEFAULT_CLOCK_TOLERANCE_SECONDS,
+    show_default=True,
+    type=click.FloatRange(min=0),
+    help="Seconds a delivery may predate the completion it answers.",
 )
 @click.option("--json", "as_json", is_flag=True, help="Emit the report as JSON.")
 @click.pass_context
-def tool_results(ctx, results_path, db_path, since, until, late_after, as_json):
+def tool_results(
+    ctx, results_path, db_path, since, until, late_after, clock_tolerance, as_json
+):
     """Report tool completions with no matching ``role: tool`` delivery row."""
     since_ts = _parse_time(since, name="--since") if since is not None else None
     until_ts = _parse_time(until, name="--until") if until is not None else None
 
+    def unable(message: str):
+        click.echo(message, err=True)
+        return ctx.exit(EXIT_UNABLE)
+
     if not Path(db_path).exists():
-        raise click.ClickException(f"no session database at {db_path}")
+        return unable(f"no session database at {db_path}")
+    if not Path(results_path).exists():
+        # A missing audit file is not an empty one: answering "no gaps" for it
+        # would be the exact false reassurance this command exists to prevent.
+        return unable(f"no task-results file at {results_path}")
 
     try:
         report = pair_completions(
@@ -126,18 +173,26 @@ def tool_results(ctx, results_path, db_path, since, until, late_after, as_json):
             since=since_ts,
             until=until_ts,
             late_after=late_after,
+            clock_tolerance=clock_tolerance,
         )
     except sqlite3.OperationalError as exc:
-        # Most likely a database without message_log (a fresh or foreign file).
-        raise click.ClickException(
-            f"cannot read message_log from {db_path}: {exc}"
-        ) from exc
-    except FileNotFoundError as exc:
-        raise click.ClickException(f"cannot read {results_path}: {exc}") from exc
+        return unable(
+            f"cannot read message_log from {db_path}: {exc} "
+            "(is this a corvidae session database?)"
+        )
+    except OSError as exc:
+        return unable(f"cannot read {results_path}: {exc}")
 
+    code = _exit_code(report)
     if as_json:
-        click.echo(json.dumps(asdict(report), indent=2, default=str))
+        payload = asdict(report)
+        # is_vacuous and is_stalled are properties, not fields: asdict() drops
+        # them, and a JSON consumer is exactly who needs the distinction.
+        payload["vacuous"] = report.is_vacuous
+        payload["stalled"] = report.is_stalled
+        payload["exit_code"] = code
+        click.echo(json.dumps(payload, indent=2, default=str))
     else:
         _print_report(report)
 
-    ctx.exit(1 if report.missing else 0)
+    ctx.exit(code)

@@ -7,22 +7,36 @@ reach the conversation?" could only be answered by inference from my own context
 and measured twice on 2026-11-29, that inference said "lost" about calls whose
 result rows were sitting in the store. This module makes it a query.
 
-Two facts shape the design:
+Four facts shape the design:
 
 * A completion record may legitimately answer no tool call, and records written
-  before the ``tool_call_id`` key existed have no such field. Neither is a gap.
-  The first is reported as ``unpairable`` (the key is present and null), the
-  second as ``unpairable`` too, and the distinction is preserved for whoever
-  wants it: ``missing`` is only ever a completion with a real id and no delivery.
+  before the ``tool_call_id`` key existed have no such field. Neither is a gap:
+  both land in ``unpairable``. ``missing`` is only ever a completion with a real
+  id and no delivery, because reporting pre-#1384 data as missing would
+  manufacture the incident this instrument exists to detect.
+* One delivery row answers one completion. A re-persisted completion (a retry, a
+  record written twice around a restart) must not be satisfied by the same row
+  twice, so a matched timestamp is consumed and the duplicate falls through to
+  ``missing`` — the honest reading of "this record produced nothing in the loop".
+* The two stores keep separate clocks, so a delivery can be stamped very slightly
+  *before* the completion it answers. ``clock_tolerance`` absorbs that; a stamp
+  older than the tolerance belongs to somebody else and does not mask a gap.
 * A reconciliation that returns nothing in both directions is indistinguishable
-  from one that found nothing to look at, so the report carries ``scanned`` and
-  ``is_vacuous``; the CLI prints them, and an empty run says so out loud.
+  from one that found nothing to look at, so the report carries ``scanned``,
+  ``unpairable``, ``malformed`` and ``is_vacuous``, and the CLI's exit code
+  distinguishes "clean" from "nothing to check" from "refused to run".
 
 Both functions here are synchronous: they are meant for an operator CLI or a
 diagnostic, reading a second connection alongside the daemon (the second-process
 discipline ``corvidae/commands/redact.py`` follows). Nothing in the daemon's hot
 path calls into this module, so the ``json_extract`` scan over ``message_log`` —
 which is not index-backed — is a CLI cost, not a per-turn one.
+
+Not provided here, deliberately: corvidae#1384's third acceptance criterion asks
+for a log line emitted at stall time. The elapsed value computed here is
+recomputable after the fact from the two stores, but it is not emitted at stall
+time and it excludes any delay before ``_persist_result`` stamped the completion,
+because both stamps come from the same moment on the queue side. See the issue.
 """
 
 from __future__ import annotations
@@ -36,10 +50,19 @@ from pathlib import Path
 #: Seconds a delivery may take before it counts as late rather than healthy.
 DEFAULT_LATE_AFTER_SECONDS = 30.0
 
-#: How far past a completion to look for its delivery. A result that shows up a
-#: day later is a different story than one that shows up in the next turn, and a
-#: bounded scan is a scan I can reason about.
-_DELIVERY_LOOKAHEAD_SECONDS = 86_400.0
+#: How far past a completion to look for its delivery in the main scan. Past
+#: this, a delivery is still looked for (see ``beyond_lookahead``) — it is just
+#: not fetched in the bounded pass, so the memory cost stays bounded too.
+DELIVERY_LOOKAHEAD_SECONDS = 86_400.0
+
+#: The completion timestamp and the delivery timestamp come from two writes with
+#: their own ``time()`` calls, and a clock step can order them wrongly by a
+#: little. Absorb that rather than calling it a gap; anything older is treated as
+#: a different delivery.
+DEFAULT_CLOCK_TOLERANCE_SECONDS = 2.0
+
+#: Chunk size for the second query's IN-list, kept under SQLite's variable limit.
+_MAX_IDS_PER_QUERY = 400
 
 
 @dataclass(frozen=True)
@@ -55,21 +78,26 @@ class Delivered:
 
 @dataclass(frozen=True)
 class Missing:
-    """A completion carrying a real ``tool_call_id`` with no delivery row."""
+    """A completion carrying a real ``tool_call_id`` with no delivery row.
+
+    ``duplicate_of`` names the other task id that already claimed the delivery
+    when the same call id was recorded more than once; it is empty otherwise.
+    """
 
     tool_call_id: str
     task_id: str
     completed_at: float
     description: str
+    duplicate_of: str = ""
 
 
 @dataclass(frozen=True)
 class PairingReport:
     """What a reconciliation looked at and what it found.
 
-    ``delivered`` excludes the late ones; the three lists are mutually exclusive
-    and ``scanned`` is their total. ``unpairable`` and ``malformed`` sit outside
-    that total: they were read but could not be paired.
+    ``delivered``, ``late``, ``beyond_lookahead`` and ``missing`` are mutually
+    exclusive and together cover ``scanned``. ``unpairable`` and ``malformed``
+    sit outside that total: they were read but could not be paired.
     """
 
     scanned: int
@@ -77,8 +105,10 @@ class PairingReport:
     malformed: int
     delivered: list[Delivered]
     late: list[Delivered]
+    beyond_lookahead: list[Delivered]
     missing: list[Missing]
     late_after: float
+    clock_tolerance: float = DEFAULT_CLOCK_TOLERANCE_SECONDS
     window_start: float | None = None
     window_end: float | None = None
 
@@ -87,24 +117,28 @@ class PairingReport:
         """True when nothing could be paired, so a clean result proves nothing."""
         return self.scanned == 0
 
+    @property
+    def is_stalled(self) -> bool:
+        """True when something was delivered, but slowly or far too late."""
+        return bool(self.late or self.beyond_lookahead)
 
-def _iter_records(results_path: Path):
-    """Yield (index, record) for each parseable JSON line; count broken ones.
+
+def _iter_records(fh):
+    """Yield (index, record-or-None, error-or-None) for each non-empty line.
 
     A file that outlives a restart is a file that can be truncated mid-write, so
     an unparseable line is reported, never skipped in silence.
     """
-    with open(results_path, encoding="utf-8") as fh:
-        for index, line in enumerate(fh):
-            if not line.strip():
-                continue
-            try:
-                yield index, json.loads(line), None
-            except json.JSONDecodeError as exc:
-                yield index, None, str(exc)
+    for index, line in enumerate(fh):
+        if not line.strip():
+            continue
+        try:
+            yield index, json.loads(line), None
+        except json.JSONDecodeError as exc:
+            yield index, None, str(exc)
 
 
-def _delivery_index(
+def _delivery_timestamps(
     conn: sqlite3.Connection, lower: float, upper: float
 ) -> dict[str, list[float]]:
     """Every ``role: tool`` delivery timestamp in [lower, upper], by call id."""
@@ -124,6 +158,37 @@ def _delivery_index(
     return by_id
 
 
+def _first_stamp_after(stamps: list[float], boundary: float) -> float | None:
+    """The earliest stamp at or after ``boundary``, or None."""
+    position = bisect_left(stamps, boundary)
+    return stamps[position] if position < len(stamps) else None
+
+
+def _lookup_beyond(conn: sqlite3.Connection, ids: list[str], after: float) -> dict[str, float]:
+    """Earliest delivery strictly after ``after`` for each id, past the scan bound.
+
+    Without this, a result delivered 25 hours late would be indistinguishable
+    from one never delivered, which is the wrong kind of certainty for the one
+    number an operator acts on.
+    """
+    found: dict[str, float] = {}
+    for start in range(0, len(ids), _MAX_IDS_PER_QUERY):
+        chunk = ids[start : start + _MAX_IDS_PER_QUERY]
+        placeholders = ",".join("?" * len(chunk))
+        cursor = conn.execute(
+            "SELECT json_extract(message,'$.tool_call_id'), MIN(timestamp) "
+            "FROM message_log "
+            "WHERE json_extract(message,'$.role')='tool' "
+            f"AND json_extract(message,'$.tool_call_id') IN ({placeholders}) "
+            "AND timestamp > ? GROUP BY 1",
+            (*chunk, after),
+        )
+        for tool_call_id, ts in cursor.fetchall():
+            if tool_call_id is not None and ts is not None:
+                found[str(tool_call_id)] = float(ts)
+    return found
+
+
 def pair_completions(
     *,
     results_path: str | Path,
@@ -131,32 +196,42 @@ def pair_completions(
     since: float | None = None,
     until: float | None = None,
     late_after: float = DEFAULT_LATE_AFTER_SECONDS,
+    clock_tolerance: float = DEFAULT_CLOCK_TOLERANCE_SECONDS,
+    delivery_lookahead: float = DELIVERY_LOOKAHEAD_SECONDS,
 ) -> PairingReport:
     """Pair each completion in ``results_path`` to its delivery in ``session_db``.
 
     Args:
-        results_path: the ``daemon.task_results_path`` JSONL file.
+        results_path: the ``daemon.task_results_path`` JSONL file; must exist.
         session_db: the session database holding ``message_log``.
         since: epoch seconds; completions before this are not candidates.
         until: epoch seconds; completions after this are not candidates.
-        late_after: seconds a delivery may take before it is reported as late.
+        late_after: seconds a delivery may take before it is reported late.
+        clock_tolerance: seconds by which a delivery may predate the completion
+            it answers and still count as that delivery.
+        delivery_lookahead: how far past the latest completion to fetch delivery
+            rows in the bounded pass; later deliveries are still looked for, in
+            ``beyond_lookahead``.
 
     Returns:
         A :class:`PairingReport`. ``missing`` is the list that matters: a
-        completion whose call id appears nowhere in the delivered ``role: tool``
-        rows at or after the completion's own timestamp.
+        completion with a real call id and no ``role: tool`` row at or near (and
+        after) its own timestamp.
 
-    The delivery is the earliest ``role: tool`` row for that id at or after the
-    completion — a row from before the call finished is somebody else's delivery,
-    and counting it would hide a real gap.
+    Raises:
+        FileNotFoundError: ``results_path`` does not exist. A missing audit file
+            is not an empty one, and answering "no gaps" for it would be the
+            exact false reassurance this module exists to prevent.
+        sqlite3.OperationalError: the session database has no readable
+            ``message_log`` or refused the read.
     """
     results_path = Path(results_path)
     candidates: list[dict] = []
     unpairable = 0
     malformed = 0
 
-    if results_path.exists():
-        for _index, record, error in _iter_records(results_path):
+    with open(results_path, encoding="utf-8") as fh:
+        for _index, record, error in _iter_records(fh):
             if error is not None:
                 malformed += 1
                 continue
@@ -182,45 +257,89 @@ def pair_completions(
 
     delivered: list[Delivered] = []
     late: list[Delivered] = []
+    beyond: list[Delivered] = []
     missing: list[Missing] = []
 
     if candidates:
-        lower = min(c["completed_at"] for c in candidates) - 1.0
-        upper = max(c["completed_at"] for c in candidates) + _DELIVERY_LOOKAHEAD_SECONDS
+        lower = min(c["completed_at"] for c in candidates) - clock_tolerance
+        upper = max(c["completed_at"] for c in candidates) + delivery_lookahead
         uri = f"file:{Path(session_db).as_posix()}?mode=ro"
         conn = sqlite3.connect(uri, uri=True)
         try:
             conn.execute("PRAGMA busy_timeout = 5000")
-            by_id = _delivery_index(conn, lower, upper)
-        finally:
-            conn.close()
+            by_id = _delivery_timestamps(conn, lower, upper)
 
-        for cand in candidates:
-            stamps = by_id.get(cand["tool_call_id"], [])
-            # Earliest delivery at or after the completion, not merely any delivery.
-            position = bisect_left(stamps, cand["completed_at"])
-            if position >= len(stamps):
-                missing.append(
-                    Missing(
+            # One delivery row answers one completion: walk completions in
+            # timestamp order and consume the row, so a duplicated record
+            # reports as a gap rather than reusing a satisfied delivery.
+            pending: dict[str, list[float]] = {k: list(v) for k, v in by_id.items()}
+            claimed_by: dict[tuple[str, float], str] = {}
+            unresolved: list[dict] = []
+
+            for cand in sorted(candidates, key=lambda c: c["completed_at"]):
+                stamps = pending.setdefault(cand["tool_call_id"], [])
+                while stamps and stamps[0] < cand["completed_at"] - clock_tolerance:
+                    stamps.pop(0)
+                if stamps:
+                    delivered_at = stamps.pop(0)
+                    owner = claimed_by.get((cand["tool_call_id"], delivered_at))
+                    claimed_by[(cand["tool_call_id"], delivered_at)] = cand["task_id"]
+                    pair = Delivered(
                         tool_call_id=cand["tool_call_id"],
                         task_id=cand["task_id"],
                         completed_at=cand["completed_at"],
-                        description=cand["description"],
+                        delivered_at=delivered_at,
+                        elapsed=round(delivered_at - cand["completed_at"], 3),
+                    )
+                    if pair.elapsed > late_after:
+                        late.append(pair)
+                    else:
+                        delivered.append(pair)
+                    continue
+                unresolved.append(cand)
+
+            # Anything still unresolved may have been delivered past the bound.
+            beyond_lookup = _lookup_beyond(
+                conn, sorted({c["tool_call_id"] for c in unresolved}), upper
+            )
+        finally:
+            conn.close()
+
+        for cand in unresolved:
+            stamp = beyond_lookup.get(cand["tool_call_id"])
+            if stamp is not None:
+                beyond.append(
+                    Delivered(
+                        tool_call_id=cand["tool_call_id"],
+                        task_id=cand["task_id"],
+                        completed_at=cand["completed_at"],
+                        delivered_at=stamp,
+                        elapsed=round(stamp - cand["completed_at"], 3),
                     )
                 )
                 continue
-            delivered_at = stamps[position]
-            pair = Delivered(
-                tool_call_id=cand["tool_call_id"],
-                task_id=cand["task_id"],
-                completed_at=cand["completed_at"],
-                delivered_at=delivered_at,
-                elapsed=round(delivered_at - cand["completed_at"], 3),
+            # The nearest stamp at or after this completion, within the same
+            # tolerance the matching pass used: if that row is already claimed,
+            # this record is a duplicate of whoever took it.
+            window = [
+                s
+                for s in by_id.get(cand["tool_call_id"], [])
+                if s >= cand["completed_at"] - clock_tolerance
+            ]
+            nearest = window[0] if window else None
+            missing.append(
+                Missing(
+                    tool_call_id=cand["tool_call_id"],
+                    task_id=cand["task_id"],
+                    completed_at=cand["completed_at"],
+                    description=cand["description"],
+                    duplicate_of=(
+                        claimed_by.get((cand["tool_call_id"], nearest), "")
+                        if nearest is not None
+                        else ""
+                    ),
+                )
             )
-            if pair.elapsed > late_after:
-                late.append(pair)
-            else:
-                delivered.append(pair)
 
     return PairingReport(
         scanned=len(candidates),
@@ -228,8 +347,10 @@ def pair_completions(
         malformed=malformed,
         delivered=delivered,
         late=late,
+        beyond_lookahead=beyond,
         missing=missing,
         late_after=late_after,
+        clock_tolerance=clock_tolerance,
         window_start=since,
         window_end=until,
     )
