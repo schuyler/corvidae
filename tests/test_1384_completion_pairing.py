@@ -235,6 +235,7 @@ class TestReconcileCli:
             ["tool-results", "--results", results, "--db", db, "--json"],
         )
         payload = _json.loads(as_json.output)
+        assert as_json.exit_code == EXIT_MISSING, as_json.output
         assert payload["unpairable_deliveries"] == 1
         assert [m["tool_call_id"] for m in payload["missing"]] == ["call-with-an-id"]
         assert payload["exit_code"] == EXIT_MISSING
