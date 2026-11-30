@@ -119,17 +119,22 @@ def _exit_code(report: PairingReport) -> int:
     return EXIT_CLEAN
 
 
-def _emit(
-    report: PairingReport, as_json: bool, code: int, unable
-) -> int | None:
-    """Print the report, or return the unable code if it cannot be serialized."""
+def _emit(report: PairingReport, *, as_json: bool, code: int, unable) -> None:
+    """Print the report, or refuse it if it cannot be serialized.
+
+    The `unable` path does not return: it calls `ctx.exit()`, which raises click's
+    `Exit`. Declaring an int return here once implied the caller could see a refusal
+    coming back as a value, which it never can.
+    """
     if not as_json:
         _print_report(report)
-        return None
+        return
     payload = asdict(report)
     # is_vacuous and is_stalled are properties, not fields: asdict() drops them,
     # and a JSON consumer is exactly who needs the distinction.
-    payload["vacuous"] = report.is_vacuous
+    # Matches the printed line: with an unplaceable record present, `scanned == 0`
+    # has a different cause, and a monitor should not see "vacuous" for it.
+    payload["vacuous"] = report.is_vacuous and not report.unplaced
     payload["stalled"] = report.is_stalled
     payload["exit_code"] = code
     try:
@@ -138,8 +143,9 @@ def _emit(
         # JSON and a monitor parsing the stream would die on it.
         click.echo(json.dumps(payload, indent=2, default=str, allow_nan=False))
     except ValueError as exc:
-        return unable(f"report contains a non-finite value, refusing JSON: {exc}")
-    return None
+        # A non-finite value in the report means a stamp this module should have
+        # rejected, and emitting `Infinity` would hand a monitor invalid JSON.
+        unable(f"report contains a non-finite value, refusing JSON: {exc}")
 
 
 def _print_report(report: PairingReport) -> None:
@@ -238,7 +244,13 @@ def tool_results(
     until_ts = _parse_time(until, name="--until") if until is not None else None
 
     def unable(message: str):
-        click.echo(message, err=True)
+        # A refusal has to be emitted even when the channel it goes to is the thing
+        # that broke: a CLI that tracebacks while reporting a write failure would
+        # answer the gap code, which is the whole thing this handler exists to stop.
+        try:
+            click.echo(message, err=True)
+        except OSError:
+            pass
         return ctx.exit(EXIT_UNABLE)
 
     if not Path(db_path).exists():
@@ -290,7 +302,7 @@ def tool_results(
 
     code = _exit_code(report)
     try:
-        refused = _emit(report, as_json, code, unable)
+        _emit(report, as_json=as_json, code=code, unable=unable)
     except BrokenPipeError:
         # The reader left, which is what `| head -1` does to a long report. The
         # verdict was computed before anyone read it, so their leaving must not
@@ -302,7 +314,9 @@ def tool_results(
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         except OSError:
             pass
-    else:
-        if refused is not None:
-            return refused
+    except OSError as exc:
+        # Not a reader leaving: the write itself failed. `> file` on a full disk, a
+        # device error, a quota. That is not a verdict about anyone's delivery, and
+        # letting it escape would print a traceback and exit 1 — the gap code.
+        return unable(f"could not write the report: {type(exc).__name__}: {exc}")
     ctx.exit(code)

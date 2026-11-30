@@ -10,6 +10,7 @@ an empty store says so out loud.
 """
 
 import json
+import pytest
 import pathlib
 import sqlite3 as _sqlite3
 import sqlite3
@@ -1172,6 +1173,16 @@ class TestReviewRoundFive:
         assert "VACUOUS" not in result.output, result.output
         assert "UNPLACED: 1 of 1" in result.output, result.output
 
+        json_result = CliRunner().invoke(
+            reconcile_command, ["tool-results", "--results", results, "--db", db, "--json"]
+        )
+        payload = json.loads(json_result.output)
+        assert payload["scanned"] == 0
+        assert payload["vacuous"] is False, (
+            "`scanned == 0` here is caused by an unreadable stamp, not by a store "
+            "written before the field existed; the two must not share a flag"
+        )
+
     def test_a_reader_that_walks_away_does_not_rewrite_the_verdict(self, tmp_path, monkeypatch):
         """`corvidae reconcile tool-results ... | head -1` is a mundane way for an
         operator to look at this output. The reader leaves, `click.echo` raises
@@ -1181,7 +1192,7 @@ class TestReviewRoundFive:
         from click.testing import CliRunner
 
         from corvidae.commands import reconcile as cli_module
-        from corvidae.commands.reconcile import EXIT_CLEAN, reconcile_command
+        from corvidae.commands.reconcile import EXIT_STALLED, reconcile_command
 
         calls = {"n": 0}
         real_echo = cli_module.click.echo
@@ -1198,15 +1209,19 @@ class TestReviewRoundFive:
         # With a gap in the fixture the click path and the correct verdict are both
         # 1 and the test cannot tell them apart, which is how it passed once with
         # the handler disabled.
-        results = _results_file(tmp_path, [_completion("call-ok")])
-        db = _session_db(tmp_path, [("call-ok", BASE + 1.0)])
+        # The verdict is STALLED (2), not CLEAN (0): click exits 0 when a callback
+        # simply returns, so a 0 here would also be produced by a handler that
+        # swallowed the pipe error and never reached `ctx.exit(code)`. 2 is a code
+        # only the report's own verdict produces.
+        results = _results_file(tmp_path, [_completion("call-slow")])
+        db = _session_db(tmp_path, [("call-slow", BASE + 400.0)])
 
         result = CliRunner().invoke(
             reconcile_command, ["tool-results", "--results", results, "--db", db]
         )
 
-        assert result.exit_code == EXIT_CLEAN, (
-            "a clean store read through `| head -1` must not report a gap: "
+        assert result.exit_code == EXIT_STALLED, (
+            "a reader leaving must not change what was found: "
             f"{result.exit_code} {result.output!r}"
         )
         assert not isinstance(result.exception, BrokenPipeError), result.output
@@ -1244,6 +1259,62 @@ class TestReviewRoundFive:
         )
 
         assert seen, "the past-horizon lookup never ran, so this proves nothing"
-        assert seen[0] <= BASE + 10.0 + 30.0 + 1e-6, (
-            f"the fetch horizon was sized by the tolerance: {seen[0]!r}"
+        # Equality, not an upper bound: `<=` was satisfied by `_lookup_beyond(..., 0)`,
+        # which re-scans the whole table and is the very cost this asserts against.
+        assert seen[0] == pytest.approx(BASE + 10.0 + 30.0), (
+            f"the past-horizon query was handed a different bound: {seen[0]!r}"
         )
+
+    def test_a_write_failure_that_is_not_a_broken_pipe_refuses(self, tmp_path, monkeypatch):
+        """`| head -1` is one way a write fails. `> /var/log/reconcile.txt` on a full
+        filesystem is another, and there the reader never left: the write itself
+        failed. That must not answer the gap code either, or a disk problem is
+        reported as a tool result that never reached the conversation."""
+        import errno
+
+        from click.testing import CliRunner
+
+        from corvidae.commands import reconcile as cli_module
+        from corvidae.commands.reconcile import EXIT_UNABLE, reconcile_command
+
+        real_echo = cli_module.click.echo
+
+        def enospc(*args, **kwargs):
+            # stdout is the disk-full stream; stderr stays writable, otherwise the
+            # refusal this asserts on has nowhere to be printed.
+            if kwargs.get("err"):
+                return real_echo(*args, **kwargs)
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(cli_module.click, "echo", enospc)
+        results = _results_file(tmp_path, [_completion("call-a")])
+        db = _session_db(tmp_path, [("call-a", BASE + 1.0)])
+
+        result = CliRunner().invoke(
+            reconcile_command, ["tool-results", "--results", results, "--db", db]
+        )
+
+        # click 8.5 keeps the 2 streams apart in CliRunner (`result.output` is
+        # stdout only), and a refusal is written to stderr on purpose.
+        written = result.output + (getattr(result, "stderr", None) or "")
+        assert result.exit_code == EXIT_UNABLE, written
+        assert "could not write the report" in written, repr(written)
+
+    def test_an_empty_call_id_is_not_a_gap(self, tmp_path):
+        """The predicate that decides `unplaced` tested truthiness while the one that
+        decides candidacy tested `is None`. A writer that put `""` in the field was
+        therefore a candidate whose delivery could never match by construction, and
+        the report called that a missing tool result."""
+        rec = _completion("")
+        path = _results_file(tmp_path, [rec])
+        db = _session_db(tmp_path, [])
+
+        report = pair_completions(results_path=path, session_db=db)
+
+        assert report.missing == [], (
+            "an empty id cannot be paired with anything; reporting it as a gap "
+            "sends an operator to look for a delivery that never existed"
+        )
+        assert report.unpairable == 1
+        assert report.unplaced == 0
+        assert report.scanned == 0

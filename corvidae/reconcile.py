@@ -340,9 +340,12 @@ def pair_completions(
             if until is not None and ts > until:
                 continue
             tool_call_id = record.get("tool_call_id")
-            if tool_call_id is None:
-                # Either absent (written before corvidae#1384) or null (the completion
-                # answered no tool call). Both are read, neither is a gap.
+            if not tool_call_id:
+                # Absent (a record written before corvidae#1384), null (the completion
+                # answered no tool call), or empty (a writer that had nothing to put
+                # there). All three are read, and none of them is a gap: an id of ""
+                # could never match a delivery row, so calling it a candidate would
+                # manufacture a gap out of a writer's placeholder.
                 unpairable += 1
                 continue
             candidates.append(
