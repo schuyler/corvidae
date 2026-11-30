@@ -16,14 +16,20 @@ monitor — not just my narration — can act on the answer:
     2  everything was delivered, but something late or beyond the lookahead
     3  VACUOUS: no completion in the window carried a call id, so the run
        proved nothing (a clean exit here would be a false reassurance)
-    4  the command could not run: a missing results file, or a session
-       database it cannot read
+    4  the command could not look: a missing or unreadable results file, a
+       session database it cannot read, a damaged line outside the file's tail,
+       a record naming a call id it cannot time, or a report it cannot write
 
-Those are the codes this command chooses. 2 paths print a report-free failure and
-exit with click's own code, and an operator writing a monitor should know they
-collide: an interrupt (Ctrl-C) exits 1, which is also MISSING, and a usage error
-(`--late-after -5`, an unknown option) exits 2, which is also STALLED. Neither is
-a verdict about a delivery; distinguish them by the absence of a report line.
+Those are the codes this command chooses. 3 paths exit with click's own code, and
+an operator writing a monitor should know they collide with verdicts: an interrupt
+(Ctrl-C) exits 1, which is also MISSING; a usage error (`--late-after -5`, an
+unknown option) exits 2, which is also STALLED — `UsageError.exit_code` is 2, as of
+click 8.5.0; and a broken pipe that click's own `EPIPE` handler catches, which the
+redirect-to-devnull above exists to pre-empt but cannot cover everywhere, exits 1.
+None of the 3 is a verdict about a delivery, and an interrupt can leave a partial
+report on stdout, so the presence of report lines is not proof of a verdict. Read
+the codes above as trustworthy only for a run that finished: a 1 with no MISSING
+line, or a 2 with no LATE or beyond-lookahead line, is click speaking.
 
 A torn line is forgiven only at the unterminated tail of the results file, which
 is what a daemon mid-append looks like, and is printed as a counted malformed line.
