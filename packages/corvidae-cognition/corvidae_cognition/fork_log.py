@@ -680,6 +680,32 @@ class ForkLog:
         return len(row[1])
 
 
+def _as_count(value, *, where: str = "fork") -> int | None:
+    """A token count, or None for "the envelope did not give one we can read".
+
+    Same rule as ``_as_ms``: a value sqlite3 cannot bind costs the whole row —
+    verdict and prompt digest included — so a Mock, a string, a ``bool`` (an
+    ``int`` subclass: True would store as 1) or a count above the rowid width
+    becomes NULL instead. NULL is also what an envelope with no counts means, so
+    a rejected non-None value logs a warning rather than hiding behind it.
+    """
+    if value is None:
+        return None
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or value < 0
+        or value > 2**63 - 1
+    ):
+        logger.warning(
+            "fork_log: %s produced a token count that is not a number we can "
+            "store (%s: %r); storing NULL and keeping the row",
+            where, type(value).__name__, value,
+        )
+        return None
+    return value
+
+
 def _as_ms(value, *, where: str = "fork") -> float | None:
     """The one number the latency column may hold, or None for untimed.
 
@@ -770,6 +796,15 @@ class ForkRecorder:
                 shared += 1
             chained = bool(parent_blocks) and shared == len(parent_blocks)
             conv = getattr(channel, "conversation", None)
+            usage = getattr(result, "usage", None)
+            if usage is not None and not isinstance(usage, dict):
+                logger.warning(
+                    "fork_log: %s got a usage envelope that is not a mapping "
+                    "(%s); storing NULL counts and keeping the row",
+                    f"{stage}/{point}", type(usage).__name__,
+                )
+                usage = {}
+            usage = usage or {}
             fork_id = await self.log.record(
                 stage=stage,
                 point=point,
@@ -784,8 +819,20 @@ class ForkRecorder:
                 findings=findings,
                 verdict=getattr(result, "text", None),
                 trace_id=trace_id,
-                prompt_tokens=getattr(result, "prompt_tokens", None),
-                completion_tokens=getattr(result, "completion_tokens", None),
+                # The counts live in the response's usage envelope, not on the
+                # result (#1387). Only an int is accepted, for the same reason
+                # latency_ms is checked: a stub whose attributes are all Mocks
+                # would otherwise reach sqlite3 and lose the whole row.
+                prompt_tokens=_as_count(
+                    usage.get("prompt_tokens"), where=f"{stage}/{point}"),
+                completion_tokens=_as_count(
+                    usage.get("completion_tokens"), where=f"{stage}/{point}"),
+                # cached_tokens stays unset: providers spell it differently
+                # (`prompt_tokens_details.cached_tokens`,
+                # `cache_read_input_tokens`, `cached_tokens`), and `usage_log`
+                # already reads the first of those. Which key this table may
+                # read is unsettled for the fork log and is the owner's ruling,
+                # not this branch's.
                 # Cost of the fork rides in from Agent.fork's own measurement
                 # (#1204). Only a number is accepted: a stub whose attributes
                 # are all Mocks would otherwise reach sqlite3 and lose the
