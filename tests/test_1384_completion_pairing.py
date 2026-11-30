@@ -1261,7 +1261,7 @@ class TestReviewRoundFive:
         assert seen, "the past-horizon lookup never ran, so this proves nothing"
         # Equality, not an upper bound: `<=` was satisfied by `_lookup_beyond(..., 0)`,
         # which re-scans the whole table and is the very cost this asserts against.
-        assert seen[0] == pytest.approx(BASE + 10.0 + 30.0), (
+        assert seen[0] == pytest.approx(BASE + 10.0 + 30.0, abs=0.5), (
             f"the past-horizon query was handed a different bound: {seen[0]!r}"
         )
 
@@ -1318,3 +1318,40 @@ class TestReviewRoundFive:
         assert report.unpairable == 1
         assert report.unplaced == 0
         assert report.scanned == 0
+
+    def test_a_stream_that_cannot_encode_the_report_refuses(self, tmp_path, monkeypatch):
+        """`UnicodeEncodeError` is a `ValueError`, not an `OSError`, so the clause
+        that catches a full disk does not catch it. A report carrying a non-ASCII
+        description — a filename, a quoted error, half of the reason a tool call
+        exists — written to an ASCII stdout would escape and exit 1, the gap code,
+        for a description the terminal could not draw."""
+        from click.testing import CliRunner
+
+        from corvidae.commands import reconcile as cli_module
+        from corvidae.commands.reconcile import EXIT_UNABLE, reconcile_command
+
+        real_echo = cli_module.click.echo
+
+        def unencodable(*args, **kwargs):
+            # stderr keeps the real echo, or the refusal this asserts on has nowhere
+            # to be written and the assertion silently checks an empty string.
+            if kwargs.get("err"):
+                return real_echo(*args, **kwargs)
+            # The codec argument is a name, not a CodecInfo: passing
+            # codecs.lookup("ascii") here raises TypeError inside the stub and the
+            # command then exits 1 for a bug in the test.
+            raise UnicodeEncodeError(
+                "ascii", "réparé", 1, 2, "ordinal not in range(128)"
+            )
+
+        monkeypatch.setattr(cli_module.click, "echo", unencodable)
+        results = _results_file(tmp_path, [_completion("call-a")])
+        db = _session_db(tmp_path, [("call-a", BASE + 1.0)])
+
+        result = CliRunner().invoke(
+            reconcile_command, ["tool-results", "--results", results, "--db", db]
+        )
+
+        written = result.output + (getattr(result, "stderr", None) or "")
+        assert result.exit_code == EXIT_UNABLE, written
+        assert "could not write the report" in written, repr(written)

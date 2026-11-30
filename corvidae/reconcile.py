@@ -343,9 +343,11 @@ def pair_completions(
             if not tool_call_id:
                 # Absent (a record written before corvidae#1384), null (the completion
                 # answered no tool call), or empty (a writer that had nothing to put
-                # there). All three are read, and none of them is a gap: an id of ""
-                # could never match a delivery row, so calling it a candidate would
-                # manufacture a gap out of a writer's placeholder.
+                # there). All three read as "no call id answered here", and none of
+                # them is a gap: an id of "" could never match a delivery row, so
+                # calling it a candidate would manufacture a gap out of a writer's
+                # placeholder. An id written as the number 0 reads the same way;
+                # every provider in use here issues non-empty strings.
                 unpairable += 1
                 continue
             candidates.append(

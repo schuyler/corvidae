@@ -153,8 +153,8 @@ def _print_report(report: PairingReport) -> None:
     click.echo(f"  late_after: {report.late_after:g}s")
     click.echo(f"  clock_tolerance: {report.clock_tolerance:g}s")
     click.echo(
-        f"  unpairable (no tool_call_id, or written before corvidae#1384): "
-        f"{report.unpairable}"
+        "  unpairable (tool_call_id absent, null, or empty, which includes any "
+        f"record written before corvidae#1384): {report.unpairable}"
     )
     if report.malformed:
         click.echo(f"  malformed lines skipped: {report.malformed}")
@@ -314,9 +314,12 @@ def tool_results(
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         except OSError:
             pass
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         # Not a reader leaving: the write itself failed. `> file` on a full disk, a
-        # device error, a quota. That is not a verdict about anyone's delivery, and
-        # letting it escape would print a traceback and exit 1 — the gap code.
+        # device error, a quota — or a stream that cannot encode the report, since
+        # `UnicodeEncodeError` is a `ValueError` and not an `OSError`, so on its own
+        # clause it would escape here. None of it is a verdict about anyone's
+        # delivery, and escaping would print a traceback and exit 1, which in this
+        # contract means "a completion has no delivery row".
         return unable(f"could not write the report: {type(exc).__name__}: {exc}")
     ctx.exit(code)
