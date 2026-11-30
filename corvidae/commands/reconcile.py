@@ -16,20 +16,32 @@ monitor — not just my narration — can act on the answer:
     2  everything was delivered, but something late or beyond the lookahead
     3  VACUOUS: no completion in the window carried a call id, so the run
        proved nothing (a clean exit here would be a false reassurance)
-    4  the command could not look: a missing or unreadable results file, a
-       session database it cannot read, a damaged line outside the file's tail,
-       a record naming a call id it cannot time, or a report it cannot write
+    4  the command could not look. The causes an operator can act on: a missing or
+       unreadable results file, a session database it cannot read, a damaged line
+       outside the file's tail, a record naming a call id it cannot time, a report
+       it cannot write. Anything else that stops this module answering also exits 4,
+       including a bug inside it, and the message names the exception type.
 
-Those are the codes this command chooses. 3 paths exit with click's own code, and
-an operator writing a monitor should know they collide with verdicts: an interrupt
+Those are the codes this command *chooses*. Several of its failure paths exit with
+click's own code instead, and they collide with the verdicts above: an interrupt
 (Ctrl-C) exits 1, which is also MISSING; a usage error (`--late-after -5`, an
-unknown option) exits 2, which is also STALLED — `UsageError.exit_code` is 2, as of
-click 8.5.0; and a broken pipe that click's own `EPIPE` handler catches, which the
-redirect-to-devnull above exists to pre-empt but cannot cover everywhere, exits 1.
-None of the 3 is a verdict about a delivery, and an interrupt can leave a partial
-report on stdout, so the presence of report lines is not proof of a verdict. Read
-the codes above as trustworthy only for a run that finished: a 1 with no MISSING
-line, or a 2 with no LATE or beyond-lookahead line, is click speaking.
+unknown option) exits 2, which is also STALLED — `UsageError.exit_code` is 2 on
+click 8.5.0; `--help` exits 0, which is also CLEAN. None of them is a claim about a
+delivery.
+
+In text output, tell them apart by the *item* lines and not the count lines. The
+count lines are printed first and always: `  MISSING: 1` appears even when the run
+is refusing for an unrelated reason. The item lines appear only when there is
+something to report, per completion: `  MISSING <tool_call_id> task=`, and likewise
+`  LATE <id> task=` and `  BEYOND-LOOKAHEAD <id> task=` beside their
+`  delivered late:` / `  delivered beyond lookahead:` counts. So a verdict code is
+trustworthy with its item line beside it, and a truncated report still carries its
+counts — if the reader left and `head` closed the pipe, `  MISSING: 3` says the
+verdict is real even when no item line survived. In `--json` output there are no
+lines: read `exit_code` together with the `missing`, `late` and `beyond_lookahead`
+arrays. click's `main()` carries its own `errno.EPIPE` handler that exits 1; every
+write this command performs is already inside a handler for that, so it is named
+here as the shape of the hazard rather than as a live path.
 
 A torn line is forgiven only at the unterminated tail of the results file, which
 is what a daemon mid-append looks like, and is printed as a counted malformed line.
