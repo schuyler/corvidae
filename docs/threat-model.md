@@ -2371,6 +2371,66 @@ What this does not cover:
 - **Non-WAL journal modes.** With `daemon.sqlite_journal_mode` other than
   `wal`, an open reader cursor can block the writer's `COMMIT`.
 
+### 32. The fork log keeps conversation text on every row, and nothing prunes it (#1204, #1229)
+
+Cognition's forks used to leave no copy of what they read: the prompt was built,
+sent and dropped. The fork log keeps some of it, so a verdict can be audited
+later — and that means the text of a conversation, including whatever a stranger
+sent to a channel, now has a second durable home beside `message_log`.
+
+**What is stored, and where.** Rows land in the session database persistence
+opens (`sessions.db`), in three tables: `fork_log` (one row per recorded fork:
+stage, point, channel, trace, lens, the window's sha256, verdict, latency, and
+the chain), `fork_digest` (a blake2b digest per window block, per row) and
+`fork_block` (whole rendered strings, zlib-compressed, keyed by sha256). Text
+gets in four ways:
+
+- **The fork's `instruction`, on every row, in plaintext.** This is the column
+  that matters: appraisal's before-send fork quotes the complete draft reply,
+  after-send quotes the originating message and the response, and critique's
+  provenance fork quotes each claim with up to five candidate messages excerpted
+  at 500 characters each, and those candidates come from a keyword search over the
+  whole `message_log`, not just the turn's channel.
+- **The model's reply (`verdict`), on every row, in plaintext.** For appraisal
+  and critique it restates part of the material it was given.
+- **A sampled window**, one fork in every `fork_log.sample_every` forks (default
+  50) *per recorder*: a JSON dump of the window blocks the fork read. It holds
+  every sender's text and no system prompt, instruction or tool schema.
+- **The system prompt**, once per distinct hash: the operator's prompt files, not
+  conversation text.
+
+A fork's other cost is one row, not a copy of its prompt: the per-block digests
+are 16 bytes each and `fork_block` holds a window only when sampled.
+
+**How it is bounded today: it is not.** `ForkLog.evict` exists and takes a byte
+budget, but no timer, hook or command calls it, no `.max_bytes` key is read
+(configuration.md, `fork_log`), and it would drop only `fork_block` text — never
+a row, so the per-row `instruction` text is not what it shrinks. The log grows
+until an operator deletes rows by hand. It is plaintext-at-rest like the rest of
+`sessions.db`, and `corvidae redact` reaches neither the rows nor the blocks
+(redaction.md), because no scrubber is registered for either.
+
+**What it does not add.** No new tool, no new hook, no new egress: the same text
+already reaches the model endpoint (finding 12) as part of the prompt, and the
+fork log writes only where persistence already writes. It is the cost of
+auditability, recorded rather than mitigated.
+
+**What an operator can do.** Turn the cognition extra off, or list `appraisal`,
+`critique` and `memory` under `plugins.disabled`, and no fork log is written at
+all. Delete rows to reclaim space with three statements: the schema has no
+foreign keys, so nothing cascades.
+
+```sql
+DELETE FROM fork_log;
+DELETE FROM fork_digest WHERE fork_id NOT IN (SELECT id FROM fork_log);
+DELETE FROM fork_block WHERE sha256 NOT IN (
+  SELECT snapshot_sha256 FROM fork_log WHERE snapshot_sha256 IS NOT NULL
+  UNION SELECT system_sha256 FROM fork_log WHERE system_sha256 IS NOT NULL);
+```
+
+Pruning `fork_block` against `fork_digest` would delete every block: those are
+per-block digests, not pointers into the block store.
+
 ## Privilege separation
 
 There isn't any. Transports, the LLM loop, tool execution, the SQLite

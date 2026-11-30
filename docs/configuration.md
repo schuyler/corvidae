@@ -544,6 +544,27 @@ The retention score formula is `importance × (1 + 0.5 × log1p(retrieval_count)
 
 ---
 
+## `fork_log` — the cognition fork log (#1204, #1229)
+
+Requires the cognition extra (`--extra cognition`). The fork log records every
+fork the cognition stages run, in the session database persistence opens
+(`fork_log`, `fork_digest`, `fork_block`); see
+[cognition.md](cognition.md#the-fork-log-1204-1229) for what a row holds, which
+columns are unfilled today, and where text is stored.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `fork_log.sample_every` | integer | `50` | Every Nth fork **of that plugin's own recorder** keeps its window blocks, compressed, in `fork_block` (`snapshot_sha256`); the counter is per recorder, so appraisal, critique and memory each sample their own forks (each plugin builds its own recorder in `on_init`). `1` keeps every window, which is what an operator auditing forks wants and the most expensive on disk. `0` and negatives are read as `1`, not rejected. A value `int()` cannot take (`every`, `null`) raises during plugin init instead of producing a `Config error` line, and `true` reads as `1`. Restart to apply. |
+
+Sampling is not the only text in the log, and an operator sizing disk should not
+treat it as one: every row stores its `instruction`, which for appraisal's and
+critique's forks carries quoted conversation text. `evict` would drop only
+`fork_block` text and never a row, but nothing calls it, so there is no
+`.max_bytes` key and the log is bounded only by what the operator deletes.
+`set_label` is uncalled too, so no row carries a label.
+
+---
+
 ## `scheduler` — reminders and periodic jobs
 
 `SchedulerPlugin` fires due rows of its `schedule` table into their channels as notifications (see [design.md](design.md#schedulerplugin)). The agent creates one-shot reminders with the `remind_me` tool and recurring jobs with `add_job`, always on the channel it is talking on; the operator declares their own jobs here. The heartbeat is no longer a scheduler job: it is its own plugin, started on system idle (see [`heartbeat`](#heartbeat--a-turn-on-system-idle)). The block is optional: without it the tools still work, in UTC, with the defaults below.

@@ -163,6 +163,15 @@ agent:
 #   cooldown: 30                      # seconds between searches per channel (mixin default)
 #   timeout: 20                       # seconds a search may run before it is cancelled (mixin default)
 
+# The cognition fork log (#1204, #1229): one row per fork the cognition stages
+# run, in the session database. Each row keeps the fork's instruction text, which
+# quotes conversation; every sample_every-th fork of each plugin also keeps its
+# window, compressed.
+# fork_log:
+#   sample_every: 50                  # per plugin recorder; 1 = keep every window (most disk, best audit trail; floored at 1)
+# There is no max_bytes key: ForkLog.evict exists and nothing calls it, so the
+# log is not bounded by config. See docs/configuration.md "fork_log".
+
 # Fork instructions for appraisal and critique (optional; agent.forks).
 # Static config: set_settings can't change these.
 # appraisal:

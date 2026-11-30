@@ -1055,6 +1055,80 @@ the recall sources (through `before_compose`), critique's findings and any plugi
 `ponder` tool. The held store is in memory by design: text still held at
 shutdown is dropped, with a WARNING. The reference below has the details.
 
+### The fork log (#1204, #1229)
+
+Every fork a cognition stage runs can be recorded, and the record is what makes a
+verdict auditable after the fact. The rows land in the session database
+persistence opens, in tables the fork log itself creates through its write route
+(`fork_log`, `fork_digest`, `fork_block`), so from #1211 forward a backup of
+`sessions.db` is a backup of the record (the earlier file is described in the
+upgrade note below).
+
+**What a row holds today.** One row per recorded fork, and this list is what
+`ForkRecorder.record` actually writes rather than everything the schema has:
+`ts`, `stage` (`appraisal`, `critique`, `consolidation`), `point`
+(`before-send`, `after-send`, `provenance`, `lens`, `consolidation`),
+`channel_id`, `trace_id`, `lens_id`, `prompt_sha256` over the window blocks,
+`block_count`, `instruction`, `verdict`, `latency_ms`, `snapshot_sha256`,
+`system_sha256`, `chain_parent`, `chain_from` and `reconstructable`.
+
+**Columns nothing fills yet.** The schema carries more than any caller supplies,
+and an auditor should know which half they are reading: `window_first_rowid`,
+`window_last_rowid`, `window_cut`, `renderer_sha`, `profile`, `model`,
+`question_sha256`, `question_text`, `findings_json`, `label`, `label_reason` and
+the three token counts are NULL on every production row. The token columns are
+NULL because the recorder reads `prompt_tokens`/`completion_tokens` off the
+result, and a `ForkResult` carries a `usage` envelope instead (`corvidae/fork.py`);
+`latency_ms` is the only populated cost column. So the row does not record which
+window bounds a fork read — `prompt_sha256` and the chain are what identify it.
+
+**Where text goes.** Four places, and two of them are per row:
+
+- `instruction`, on every row: the text the fork was asked to work on. For
+  appraisal's before-send fork that is the whole draft reply
+  (`appraisal.py`, "the reply you are about to send, in full"); for after-send it
+  is the originating message and the response; for critique's provenance fork it
+  is each claim plus the candidate messages, excerpted at
+  `PROVENANCE_EXCERPT_CHARS` (500) characters each.
+- `verdict`, on every row: the model's reply (`getattr(result, "text", …)`), which
+  for appraisal and critique restates part of what it was given.
+- `fork_block`, sampled: every `fork_log.sample_every`-th fork of that recorder
+  keeps `snapshot_sha256` — a JSON dump of the window blocks it read. That is the
+  window, not the request: no system prompt, no fork instruction, no tool
+  schemas.
+- `fork_block`, once per distinct system prompt (`system_sha256`), because it has
+  no durable home elsewhere.
+
+Blocks are zlib-compressed and keyed by the sha256 of the whole stored string;
+`fork_digest` holds a per-block blake2b digest per row (`ordinal` + `digest`),
+which is what makes a chain cheap and is not a pointer into `fork_block`.
+
+Sampling is per recorder, not global: appraisal, critique and memory each build
+their own `ForkRecorder` with its own counter, so each keeps one fork in N of its
+own.
+
+**Chaining.** `chain_parent` is the recorder's last row for that channel and
+`chain_from` the offset where this row's digests begin, so a chain follows one
+recorder on one channel, and the first fork on a channel after a restart starts
+a new chain. `reconstructable = 0` marks a row recorded without digests;
+`resolve_chain` walks a row back and returns `None` rather than a partial chain
+when a parent is missing, a row says it is unreconstructable, the stored ordinals
+are not contiguous from `chain_from`, or the length disagrees with `block_count`.
+
+**Nothing in the tree calls the writers or readers besides `record`.**
+`ForkLog.evict(max_bytes)`, `set_label` and `mark_unreconstructable` have no
+caller, and neither do `counts`, `bytes_used`, `read_block` or `resolve_chain`
+(the tests drive them). So:
+
+- `fork_log.max_bytes` is **not a key**: nothing is read and nothing is enforced.
+- `set_label` never runs, so no row carries `accepted`/`declined`/`superseded`.
+- `evict` would drop only `fork_block` text — sampled snapshots first, then the
+  remaining blocks — and never drops a row, so a byte budget it cannot meet from
+  per-row `instruction`/`verdict` text alone stays unmet.
+
+Today the record is read with `sqlite3` against `sessions.db`: `fork_block.text`
+is zlib-compressed, and `verdict`/`instruction` are plain text.
+
 ### Upgrade note: fork history location (#1211)
 
 `fork_log` (the content record of every fork, #1204) now writes through the
