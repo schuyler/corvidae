@@ -22,26 +22,27 @@ monitor — not just my narration — can act on the answer:
        it cannot write. Anything else that stops this module answering also exits 4,
        including a bug inside it, and the message names the exception type.
 
-Those are the codes this command *chooses*. Several of its failure paths exit with
-click's own code instead, and they collide with the verdicts above: an interrupt
-(Ctrl-C) exits 1, which is also MISSING; a usage error (`--late-after -5`, an
-unknown option) exits 2, which is also STALLED — `UsageError.exit_code` is 2 on
-click 8.5.0; `--help` exits 0, which is also CLEAN. None of them is a claim about a
-delivery.
+Those are the codes this command *chooses*. Some failure paths exit with click's own
+code instead, and those collide with the verdicts: an interrupt (Ctrl-C) exits 1,
+which is also MISSING; a usage error (`--late-after -5`, an unknown option) exits 2,
+which is also STALLED (`UsageError.exit_code` is 2 on click 8.5.0); `--help` exits 0,
+which is also CLEAN. None of them is a claim about a delivery.
 
-In text output, tell them apart by the *item* lines and not the count lines. The
-count lines are printed first and always: `  MISSING: 1` appears even when the run
-is refusing for an unrelated reason. The item lines appear only when there is
-something to report, per completion: `  MISSING <tool_call_id> task=`, and likewise
-`  LATE <id> task=` and `  BEYOND-LOOKAHEAD <id> task=` beside their
-`  delivered late:` / `  delivered beyond lookahead:` counts. So a verdict code is
-trustworthy with its item line beside it, and a truncated report still carries its
-counts — if the reader left and `head` closed the pipe, `  MISSING: 3` says the
-verdict is real even when no item line survived. In `--json` output there are no
-lines: read `exit_code` together with the `missing`, `late` and `beyond_lookahead`
-arrays. click's `main()` carries its own `errno.EPIPE` handler that exits 1; every
-write this command performs is already inside a handler for that, so it is named
-here as the shape of the hazard rather than as a live path.
+In text output the line shapes separate them. Every report this command prints begins
+with its count lines and then, only where there is something to report, one item line
+per completion: `  MISSING <tool_call_id> task=` against the count counterpart
+`  MISSING: <n>`, and `  LATE <id> task=` / `  BEYOND-LOOKAHEAD <id> task=` against
+`  delivered late:` / `  delivered beyond lookahead:`. So a 1 is a real gap when an
+item line follows the counts, or when a truncated report still shows `  MISSING: <n>`
+above zero — unless the same output shows `  UNPLACED:`, which is refused at 4 ahead
+of any gap. A 2 is a real stall on the strength of a `  LATE ` or `  BEYOND-LOOKAHEAD `
+line. Codes 0 and 3 print no item lines by construction, so CLEAN is told apart from
+`--help` by the report being there at all: `--help` never reaches this output. A
+reader who pipes to `head` closes the pipe early; the command catches that itself and
+still exits with the verdict it computed, so a truncated report is a short report, not
+a refusal. Read `--json` by `exit_code` beside the `missing`, `late` and
+`beyond_lookahead` arrays, where no line shape is involved. If this paragraph and the
+code ever disagree, the code wins and this is a bug.
 
 A torn line is forgiven only at the unterminated tail of the results file, which
 is what a daemon mid-append looks like, and is printed as a counted malformed line.
