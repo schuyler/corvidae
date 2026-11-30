@@ -115,6 +115,9 @@ def _make_plugin(config: dict) -> RSSPlugin:
     plugin._spill.notify = AsyncMock()
     plugin.pm = MagicMock()
     plugin._prompt = ""
+    # Set by on_init in real life; _poll_once reads it unconditionally.
+    plugin._max_age_secs = None
+    plugin._max_age_text = ""
     return plugin
 
 
@@ -1025,3 +1028,123 @@ async def test_seen_trim_preserves_watermark(tmp_path):
     assert st["seen"][0] == "old-1"        # oldest evicted from the front
     assert "https://example.com/9" in st["seen"]
     assert st["watermark"] == "2026-11-25T12:00:00+00:00"
+
+
+# --- rss.max_age: the freshness bound (corvidae#1280) ---
+
+def _feed_aged_by(days_ago: list[int]) -> bytes:
+    """RSS items whose pubDate is the given number of days before now."""
+    from datetime import datetime, timedelta, timezone
+    from email.utils import format_datetime
+
+    items = []
+    for i, days in enumerate(days_ago, start=1):
+        when = datetime.now(timezone.utc) - timedelta(days=days)
+        items.append(
+            "<item><title>Post %d</title><link>https://example.com/%d</link>"
+            "<guid>https://example.com/%d</guid><pubDate>%s</pubDate></item>"
+            % (i, i, i, format_datetime(when))
+        )
+    return (
+        "<?xml version='1.0'?><rss version='2.0'><channel><title>T</title>"
+        "<link>https://example.com</link>" + "".join(items) + "</channel></rss>"
+    ).encode()
+
+
+async def _poll_once_with(plugin, feed: bytes) -> None:
+    """Run one poll against a canned feed body."""
+    resp = MagicMock()
+    resp.content = feed
+    resp.raise_for_status = MagicMock()
+    client = AsyncMock()
+    client.get = AsyncMock(return_value=resp)
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.__aexit__ = AsyncMock(return_value=False)
+    with patch("rss_reader.resolve_persisted_channel", AsyncMock(return_value=MagicMock())):
+        with patch("httpx.AsyncClient", return_value=client):
+            await plugin._poll_once()
+
+
+def _age_plugin(tmp_path: Path, max_age_secs: float | None) -> RSSPlugin:
+    plugin = _make_plugin({})
+    plugin._feeds = ["https://example.com/feed"]
+    plugin._targets = ("signal:+1",)
+    plugin._max_items = 10
+    plugin._state_path = tmp_path / "seen.json"
+    plugin._max_chars = 2000
+    plugin._poll_secs = 1800
+    plugin._max_age_secs = max_age_secs
+    plugin._max_age_text = "7d" if max_age_secs else ""
+    return plugin
+
+
+@pytest.mark.asyncio
+async def test_max_age_skips_items_older_than_the_bound(tmp_path: Path):
+    """The bound is the reason this exists: a decade-old archive item is not
+    news, whatever the watermark and the seen list say."""
+    plugin = _age_plugin(tmp_path, 7 * 86400)
+    await _poll_once_with(plugin, _feed_aged_by([1, 30]))
+    seen = plugin._load_seen()["https://example.com/feed"]["seen"]
+    assert seen == ["https://example.com/1"], (
+        f"only the fresh item may be delivered; recorded {seen}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_max_age_absent_keeps_the_historical_behaviour(tmp_path: Path):
+    """Without the key nothing is filtered: the guard must not become a default
+    content window nobody asked for."""
+    plugin = _age_plugin(tmp_path, None)
+    await _poll_once_with(plugin, _feed_aged_by([1, 30]))
+    seen = plugin._load_seen()["https://example.com/feed"]["seen"]
+    assert len(seen) == 2, f"unset bound must deliver both; recorded {seen}"
+
+
+@pytest.mark.asyncio
+async def test_max_age_skips_undated_items(tmp_path: Path):
+    """An item with no date cannot be shown to sit inside the bound, and undated
+    items are exactly the class that replayed once the seen list trimmed them."""
+    plugin = _age_plugin(tmp_path, 7 * 86400)
+    await _poll_once_with(plugin, _sample_feed(2))
+    state = plugin._load_seen()
+    total = sum(len(v["seen"]) for v in state.values())
+    assert total == 0, f"undated items must not pass the bound; recorded {total}"
+
+
+@pytest.mark.asyncio
+async def test_on_init_reads_max_age_as_seconds():
+    plugin = _make_plugin_for_on_init()
+    with patch("rss_reader.get_dependency") as mock_getdep:
+        mock_getdep.side_effect = lambda pm, name, _type: {
+            "registry": plugin._registry,
+            "spill": plugin._spill,
+        }[name]
+        await plugin.on_init(
+            plugin.pm,
+            {"rss": {"feeds": ["https://example.com/feed"], "targets": ["signal:+1"],
+                     "max_age": "7d"}},
+        )
+    assert plugin._max_age_secs == 7 * 86400
+    assert plugin._max_age_text == "7d"
+
+
+@pytest.mark.asyncio
+async def test_on_init_rejects_a_bad_max_age_naming_that_key():
+    """The duration parser was shared with poll_interval; a bad max_age must not
+    be reported as a broken interval."""
+    plugin = _make_plugin_for_on_init()
+    with patch("rss_reader.get_dependency") as mock_getdep:
+        mock_getdep.side_effect = lambda pm, name, _type: {
+            "registry": plugin._registry,
+            "spill": plugin._spill,
+        }[name]
+        with pytest.raises(ValueError) as exc_info:
+            await plugin.on_init(
+                plugin.pm,
+                {"rss": {"feeds": ["https://example.com/feed"], "targets": ["signal:+1"],
+                         "max_age": "7x"}},
+            )
+    msg = str(exc_info.value)
+    assert "rss.max_age" in msg
+    assert "rss.poll_interval" not in msg
+    assert "7x" in msg
