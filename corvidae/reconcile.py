@@ -26,6 +26,14 @@ Four facts shape the design:
   ``unpairable``, ``malformed`` and ``is_vacuous``, and the CLI's exit code
   distinguishes "clean" from "nothing to check" from "refused to run".
 
+What ``missing`` means, exactly: no ``role: tool`` row was written for that call
+id. The query equates a row in ``message_log`` with the model having been shown
+it, because that row is what the session builder replays into the next turn; a
+row that was written but suppressed by a downstream filter is invisible here. The
+join is by call id with no channel predicate — provider ids are globally unique,
+and narrowing by ``channel_id`` would invent gaps wherever a delivery is written
+under a different surface than the completion was recorded.
+
 Both functions here are synchronous: they are meant for an operator CLI or a
 diagnostic, reading a second connection alongside the daemon (the second-process
 discipline ``corvidae/commands/redact.py`` follows). Nothing in the daemon's hot
@@ -133,9 +141,16 @@ def _iter_records(fh):
         if not line.strip():
             continue
         try:
-            yield index, json.loads(line), None
+            record = json.loads(line)
         except json.JSONDecodeError as exc:
-            yield index, None, str(exc)
+            yield index, None, f"invalid JSON: {exc}"
+            continue
+        if not isinstance(record, dict):
+            # Valid JSON, wrong shape: a bare `null` or `[]` from a truncated
+            # rotate. Calling it a gap would fabricate a 1970-dated incident.
+            yield index, None, f"line is a JSON {type(record).__name__}, not an object"
+            continue
+        yield index, record, None
 
 
 def _delivery_timestamps(
@@ -235,7 +250,14 @@ def pair_completions(
             if error is not None:
                 malformed += 1
                 continue
-            ts = float(record.get("ts", 0.0))
+            ts = record.get("ts")
+            if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+                # A completion whose stamp is missing or written as a string
+                # cannot be placed in a window; guessing 0.0 would date it 1970
+                # and report it as an undelivered call.
+                malformed += 1
+                continue
+            ts = float(ts)
             if since is not None and ts < since:
                 continue
             if until is not None and ts > until:
@@ -282,7 +304,8 @@ def pair_completions(
                     stamps.pop(0)
                 if stamps:
                     delivered_at = stamps.pop(0)
-                    owner = claimed_by.get((cand["tool_call_id"], delivered_at))
+                    # Recorded so a later duplicate of the same id can name who
+                    # already took this row, which is how `duplicate_of` is filled.
                     claimed_by[(cand["tool_call_id"], delivered_at)] = cand["task_id"]
                     pair = Delivered(
                         tool_call_id=cand["tool_call_id"],
@@ -291,7 +314,12 @@ def pair_completions(
                         delivered_at=delivered_at,
                         elapsed=round(delivered_at - cand["completed_at"], 3),
                     )
-                    if pair.elapsed > late_after:
+                    if delivered_at > cand["completed_at"] + delivery_lookahead:
+                        # Past this pair's own horizon. The fetch window is
+                        # bounded by the batch, so deciding on batch shape would
+                        # make the same pair land differently in different runs.
+                        beyond.append(pair)
+                    elif pair.elapsed > late_after:
                         late.append(pair)
                     else:
                         delivered.append(pair)
@@ -305,8 +333,10 @@ def pair_completions(
         finally:
             conn.close()
 
-        for cand in unresolved:
-            stamp = beyond_lookup.get(cand["tool_call_id"])
+        for cand in sorted(unresolved, key=lambda c: c["completed_at"]):
+            # One row answers one completion here too: a duplicated record must
+            # not both be satisfied by the same late delivery.
+            stamp = beyond_lookup.pop(cand["tool_call_id"], None)
             if stamp is not None:
                 beyond.append(
                     Delivered(

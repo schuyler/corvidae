@@ -15,9 +15,9 @@ import sqlite3
 from corvidae.reconcile import pair_completions
 
 
-def _session_db(tmp_path, rows: list[tuple[str, float]]) -> str:
+def _session_db(tmp_path, rows: list[tuple[str, float]], *, name: str = "sessions.db") -> str:
     """A minimal ``message_log`` holding one ``role: tool`` row per (id, ts)."""
-    path = tmp_path / "sessions.db"
+    path = tmp_path / name
     conn = sqlite3.connect(path)
     conn.execute(
         "CREATE TABLE message_log ("
@@ -331,10 +331,13 @@ class TestPairCompletions:
         assert [m.tool_call_id for m in report.missing] == ["call-in"]
         assert report.scanned == 1
 
-    def test_the_delivery_is_found_within_a_window_bounded_by_the_completion(self, tmp_path):
-        """Delivery is paired to the nearest ``role: tool`` row at or after the
-        completion, so a later call with the same id — which cannot happen, ids
-        are unique — or a stale row from before does not mask a real gap."""
+    def test_a_delivery_row_dated_long_before_the_completion_does_not_mask_the_gap(
+        self, tmp_path
+    ):
+        """A row older than the completion by more than the clock tolerance is
+        somebody else's delivery. It is also outside the fetched window (``lower``
+        reaches back only one tolerance), so this pins the gap being reported
+        rather than a stale row being consumed."""
         results = _results_file(tmp_path, [_completion("call-x", ts=BASE)])
         db = _session_db(
             tmp_path,
@@ -458,11 +461,223 @@ class TestReviewRoundOne:
 
         from corvidae.commands.reconcile import reconcile_command
 
-        results = _results_file(tmp_path, [])
-        db = _session_db(tmp_path, [])
+        # A paired store: with an empty one the assertion below would be
+        # satisfied by EXIT_VACUOUS whether or not the option was validated.
+        results = _results_file(tmp_path, [_completion("call-a")])
+        db = _session_db(tmp_path, [("call-a", BASE + 1.0)])
         result = CliRunner().invoke(
             reconcile_command,
             ["tool-results", "--results", results, "--db", db, "--late-after", "-5"],
         )
         assert result.exit_code != 0
         assert "late-after" in result.output
+        assert "completions paired" not in result.output, (
+            "the run refused to start; it did not pair anything with a nonsense threshold"
+        )
+
+
+class TestReviewRoundTwo:
+    """Second pass of the review loop on `dbf151cc`. Each of these is an input
+    where the instrument used to give a wrong answer: a fabricated gap, a crash
+    that exits with the gap code, or a clean result it had no right to claim."""
+
+    def test_a_line_that_is_valid_json_but_not_an_object_is_malformed(self, tmp_path):
+        """A truncated rotate can leave `null` or `[]`. Treating that as a record
+        raised AttributeError, which exits 1 — the contract's "there is a gap"."""
+        path = tmp_path / "task-results.jsonl"
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("null\n[]\n")
+            fh.write(json.dumps(_completion("call-good")) + "\n")
+        db = _session_db(tmp_path, [("call-good", BASE + 1.0)])
+
+        report = pair_completions(results_path=path, session_db=db)
+
+        assert report.malformed == 2
+        assert report.scanned == 1
+        assert report.delivered[0].tool_call_id == "call-good"
+
+    def test_a_record_without_a_numeric_ts_is_malformed_not_dated_1970(self, tmp_path):
+        """`ts` missing or written as an ISO string cannot be placed in a window.
+        Guessing 0.0 reported the call as undelivered with a 1970 timestamp."""
+        no_ts = _completion("call-no-ts")
+        del no_ts["ts"]
+        path = tmp_path / "task-results.jsonl"
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(no_ts) + "\n")
+            fh.write(json.dumps(_completion("call-str-ts", ts="2026-11-29T18:31:00")) + "\n")
+        db = _session_db(tmp_path, [])
+
+        report = pair_completions(results_path=path, session_db=db)
+
+        assert report.scanned == 0
+        assert report.missing == []
+        assert report.malformed == 2
+
+    def test_one_row_past_the_bound_still_answers_only_one_completion_record(
+        self, tmp_path
+    ):
+        """The bounded pass consumed its rows; the past-bound lookup handed the
+        same late row to every unresolved record, so a duplicate reported itself
+        delivered and the module's own invariant was false past the lookahead."""
+        results = _results_file(
+            tmp_path,
+            [
+                _completion("call-dupe", task_id="t-first"),
+                _completion("call-dupe", task_id="t-second", ts=BASE + 1.0),
+            ],
+        )
+        db = _session_db(tmp_path, [("call-dupe", BASE + 90_000.0)])
+
+        report = pair_completions(results_path=results, session_db=db)
+
+        assert [d.task_id for d in report.beyond_lookahead] == ["t-first"]
+        assert [m.task_id for m in report.missing] == ["t-second"]
+
+    def test_a_late_pair_partitions_the_same_way_whatever_else_is_in_the_batch(
+        self, tmp_path
+    ):
+        """The fetch window is bounded by the batch's latest completion. Deciding
+        `late` vs `beyond_lookahead` from that window made one pair land
+        differently depending on which other records happened to be in the file."""
+        db_alone = _session_db(tmp_path, [("call-x", BASE + 90_000.0)])
+        alone = pair_completions(
+            results_path=_results_file(tmp_path, [_completion("call-x")]),
+            session_db=db_alone,
+        )
+        assert [d.tool_call_id for d in alone.beyond_lookahead] == ["call-x"]
+
+        # Same pair, plus a completion a day later so the fetch window now
+        # reaches the row. The partition must not move.
+        path2 = tmp_path / "two.jsonl"
+        with open(path2, "w", encoding="utf-8") as fh:
+            for rec in (
+                _completion("call-x"),
+                _completion("call-later", task_id="t-later", ts=BASE + 120_000.0),
+            ):
+                fh.write(json.dumps(rec) + "\n")
+        db_two = _session_db(
+            tmp_path,
+            [("call-x", BASE + 90_000.0), ("call-later", BASE + 120_002.0)],
+            name="two.db",
+        )
+
+        together = pair_completions(results_path=path2, session_db=db_two)
+
+        assert [d.tool_call_id for d in together.beyond_lookahead] == ["call-x"], (
+            "the same completion and delivery must land in the same partition "
+            f"regardless of batch; got late={[d.tool_call_id for d in together.late]}"
+        )
+        assert [d.tool_call_id for d in together.delivered] == ["call-later"]
+
+    def test_a_corrupt_database_file_is_a_refusal_not_a_gap(self, tmp_path):
+        """The existence precheck passes for any regular file; the failure comes
+        from sqlite, and `sqlite3.DatabaseError` was not the class being caught."""
+        from click.testing import CliRunner
+
+        from corvidae.commands.reconcile import EXIT_UNABLE, reconcile_command
+
+        bogus = tmp_path / "sessions.db"
+        bogus.write_bytes(b"this is not a database at all, only bytes")
+        results = _results_file(tmp_path, [_completion("call-a")])
+
+        result = CliRunner().invoke(
+            reconcile_command, ["tool-results", "--results", results, "--db", str(bogus)]
+        )
+
+        assert result.exit_code == EXIT_UNABLE, result.output
+        assert "cannot read message_log" in (result.output + str(result.exception))
+
+    def test_a_database_without_message_log_is_a_refusal_not_a_mass_gap(self, tmp_path):
+        """An empty database with no `message_log` would otherwise answer every
+        completion with `MISSING` and exit 1."""
+        import sqlite3 as _sqlite3
+
+        from click.testing import CliRunner
+
+        from corvidae.commands.reconcile import EXIT_UNABLE, reconcile_command
+
+        path = tmp_path / "other.db"
+        conn = _sqlite3.connect(path)
+        conn.execute("CREATE TABLE unrelated (id INTEGER)")
+        conn.commit()
+        conn.close()
+        results = _results_file(tmp_path, [_completion("call-a")])
+
+        result = CliRunner().invoke(
+            reconcile_command, ["tool-results", "--results", results, "--db", str(path)]
+        )
+
+        assert result.exit_code == EXIT_UNABLE, result.output
+        assert "MISSING: 1" not in result.output
+
+    def test_json_reports_a_non_empty_report_with_every_partition(self, tmp_path):
+        """asdict() recurses into the frozen dataclasses; the vacuity test used
+        empty stores, so nothing pinned the shape a monitor actually reads."""
+        import json as _json
+
+        from click.testing import CliRunner
+
+        from corvidae.commands.reconcile import EXIT_MISSING, reconcile_command
+
+        results = _results_file(
+            tmp_path,
+            [
+                _completion("call-ok", task_id="t-ok"),
+                _completion("call-slow", task_id="t-slow", ts=BASE + 1.0),
+                _completion("call-gone", task_id="t-gone", ts=BASE + 2.0),
+            ],
+        )
+        db = _session_db(
+            tmp_path, [("call-ok", BASE + 2.0), ("call-slow", BASE + 400.0)]
+        )
+
+        result = CliRunner().invoke(
+            reconcile_command,
+            ["tool-results", "--results", results, "--db", db, "--json"],
+        )
+
+        assert result.exit_code == EXIT_MISSING, result.output
+        payload = _json.loads(result.output)
+        assert [d["tool_call_id"] for d in payload["delivered"]] == ["call-ok"]
+        assert [d["tool_call_id"] for d in payload["late"]] == ["call-slow"]
+        assert [m["tool_call_id"] for m in payload["missing"]] == ["call-gone"]
+        assert payload["vacuous"] is False
+        assert payload["stalled"] is True
+        assert payload["scanned"] == (
+            len(payload["delivered"])
+            + len(payload["late"])
+            + len(payload["beyond_lookahead"])
+            + len(payload["missing"])
+        )
+
+    def test_the_late_threshold_is_exclusive_at_the_boundary(self, tmp_path):
+        """`elapsed > late_after`: a delivery that lands exactly on the threshold
+        is on time. Pinned because the operator-visible meaning of the flag turns
+        on this comparison."""
+        results = _results_file(tmp_path, [_completion("call-edge")])
+        db = _session_db(tmp_path, [("call-edge", BASE + 30.0)])
+
+        report = pair_completions(results_path=results, session_db=db, late_after=30.0)
+
+        assert [d.tool_call_id for d in report.delivered] == ["call-edge"]
+        assert report.late == []
+
+    def test_until_accepts_the_same_iso_form_as_since(self, tmp_path):
+        """Only `--since` was pinned; an operator writing a window by hand passes
+        both, and a broken `--until` silently widens the scan."""
+        from datetime import datetime as _dt
+        from click.testing import CliRunner
+
+        from corvidae.commands.reconcile import EXIT_VACUOUS, reconcile_command
+
+        iso = _dt.fromtimestamp(BASE - 10).isoformat()
+        results = _results_file(tmp_path, [_completion("call-a")])
+        db = _session_db(tmp_path, [])
+
+        result = CliRunner().invoke(
+            reconcile_command,
+            ["tool-results", "--results", results, "--db", db, "--until", iso],
+        )
+
+        assert result.exit_code == EXIT_VACUOUS, result.output
+        assert "completions paired: 0" in result.output

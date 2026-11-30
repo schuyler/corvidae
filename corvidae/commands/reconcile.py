@@ -18,6 +18,12 @@ monitor — not just my narration — can act on the answer:
        proved nothing (a clean exit here would be a false reassurance)
     4  the command could not run: a missing results file, or a session
        database it cannot read
+
+A malformed line is counted and printed but never changes the exit code: while a
+daemon is writing, the final line of the results file is routinely mid-write, so
+treating one partial line as a failure would make every concurrent run noisy. A
+file where nothing could be read at all yields ``scanned == 0``, which is VACUOUS
+(code 3) — the run that proves nothing announces itself.
 """
 
 from __future__ import annotations
@@ -58,9 +64,7 @@ def _parse_time(value: str, *, name: str) -> float:
         ) from exc
 
 
-def _format_epoch(seconds: float | None) -> str:
-    if seconds is None:
-        return "unbounded"
+def _format_epoch(seconds: float) -> str:
     return f"{seconds:.3f} ({datetime.fromtimestamp(seconds).isoformat()})"
 
 
@@ -175,7 +179,10 @@ def tool_results(
             late_after=late_after,
             clock_tolerance=clock_tolerance,
         )
-    except sqlite3.OperationalError as exc:
+    except sqlite3.DatabaseError as exc:
+        # DatabaseError is sqlite3's base class: a file that is not a database,
+        # a corrupt page, or a missing message_log. Exiting 1 here would report
+        # the contract's "there is a gap" for what is really "could not look".
         return unable(
             f"cannot read message_log from {db_path}: {exc} "
             "(is this a corvidae session database?)"
