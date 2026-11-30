@@ -13,7 +13,12 @@ Four facts shape the design:
   before the ``tool_call_id`` key existed have no such field. Neither is a gap:
   both land in ``unpairable``. ``missing`` is only ever a completion with a real
   id and no delivery, because reporting pre-#1384 data as missing would
-  manufacture the incident this instrument exists to detect.
+  manufacture the incident this instrument exists to detect. The join has the
+  same failure on its delivery side, and a ``role: tool`` row with an absent,
+  null or blank id is counted as ``unpairable_deliveries`` rather than skipped:
+  a row dropped in silence makes the completion it probably answers read as a
+  clean gap, which is that same manufactured incident arriving from the other
+  direction.
 * One delivery row answers one completion. A re-persisted completion (a retry, a
   record written twice around a restart) must not be satisfied by the same row
   twice, so a matched timestamp is consumed and the duplicate falls through to
@@ -132,6 +137,14 @@ class PairingReport:
     ``delivered``, ``late``, ``beyond_lookahead`` and ``missing`` are mutually
     exclusive and together cover ``scanned``. ``unpairable`` and ``malformed``
     sit outside that total: they were read but could not be paired.
+
+    ``unpairable_deliveries`` is the same fact from the other side of the join:
+    ``role: tool`` rows inside the window whose ``tool_call_id`` is absent, null
+    or blank. They are not gaps and not deliveries — a delivery happened, but
+    nothing identifies which call it answers — so they cannot be paired. When
+    ``missing`` is non-zero and this counter is non-zero too, a listed gap may be
+    one of these rows rather than a lost delivery, which is the difference
+    between repairing a writer and hunting a phantom.
     """
 
     scanned: int
@@ -146,6 +159,7 @@ class PairingReport:
     clock_tolerance: float = DEFAULT_CLOCK_TOLERANCE_SECONDS
     window_start: float | None = None
     window_end: float | None = None
+    unpairable_deliveries: int = 0
 
     @property
     def is_vacuous(self) -> bool:
@@ -196,8 +210,14 @@ def _iter_records(fh):
 
 def _delivery_timestamps(
     conn: sqlite3.Connection, lower: float, upper: float
-) -> dict[str, list[float]]:
-    """Every ``role: tool`` delivery timestamp in [lower, upper], by call id."""
+) -> tuple[dict[str, list[float]], int]:
+    """Delivery timestamps in [lower, upper] by call id, and the rows that had no id.
+
+    The second value is the count of ``role: tool`` rows in the window whose
+    ``tool_call_id`` is absent, null or blank. They are returned as a number
+    rather than as keys: there is nothing to key them on, and a row that is
+    silently skipped is indistinguishable from a row that was never read.
+    """
     cursor = conn.execute(
         "SELECT json_extract(message,'$.tool_call_id'), timestamp "
         "FROM message_log "
@@ -207,6 +227,7 @@ def _delivery_timestamps(
         (lower, upper),
     )
     by_id: dict[str, list[float]] = {}
+    unpairable = 0
     for tool_call_id, ts in cursor.fetchall():
         # No None and no isfinite guard here, and not an oversight: this query
         # constrains ``timestamp`` between two bounds, and in SQL a comparison
@@ -214,10 +235,15 @@ def _delivery_timestamps(
         # stamp is NULL (which is how SQLite stores a NaN) or infinite therefore
         # never reaches this loop. The past-horizon lookup cannot lean on that,
         # because ``inf > upper`` is true, so it filters them itself.
-        if tool_call_id is None:
+        if tool_call_id is None or not str(tool_call_id).strip():
+            # Counted, not skipped. This row is evidence that a delivery landed in
+            # the window; dropping it left the completion it probably answers
+            # reading as a clean ``missing`` gap, which sends an operator hunting
+            # a lost delivery instead of at the writer that omitted the id.
+            unpairable += 1
             continue
         by_id.setdefault(str(tool_call_id), []).append(float(ts))
-    return by_id
+    return by_id, unpairable
 
 
 def _first_stamp_after(stamps: list[float], boundary: float) -> float | None:
@@ -295,6 +321,7 @@ def pair_completions(
     results_path = Path(results_path)
     candidates: list[dict] = []
     unpairable = 0
+    unpairable_deliveries = 0
     malformed = 0
     unplaced = 0
 
@@ -379,7 +406,7 @@ def pair_completions(
         conn = sqlite3.connect(uri, uri=True)
         try:
             conn.execute("PRAGMA busy_timeout = 5000")
-            by_id = _delivery_timestamps(conn, lower, upper)
+            by_id, unpairable_deliveries = _delivery_timestamps(conn, lower, upper)
 
             # One delivery row answers one completion: walk completions in
             # timestamp order and consume the row, so a duplicated record
@@ -474,6 +501,7 @@ def pair_completions(
     return PairingReport(
         scanned=len(candidates),
         unpairable=unpairable,
+        unpairable_deliveries=unpairable_deliveries,
         malformed=malformed,
         unplaced=unplaced,
         delivered=delivered,

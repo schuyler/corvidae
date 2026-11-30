@@ -195,6 +195,14 @@ def _print_report(report: PairingReport) -> None:
     click.echo(f"  delivered late: {len(report.late)}")
     click.echo(f"  delivered beyond lookahead: {len(report.beyond_lookahead)}")
     click.echo(f"  MISSING: {len(report.missing)}")
+    if report.unpairable_deliveries:
+        click.echo(
+            f"  UNPAIRABLE-DELIVERIES: {report.unpairable_deliveries} role:tool "
+            "row(s) in this window carry no usable tool_call_id. They are not "
+            "evidence of a lost delivery — a delivery landed, but nothing records "
+            "which call it answers — so a MISSING above may be one of these. "
+            "The thing to repair is the writer, not the transcript."
+        )
 
     for pair in report.late:
         click.echo(

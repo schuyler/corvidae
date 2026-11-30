@@ -46,6 +46,40 @@ def _session_db(tmp_path, rows: list[tuple[str, float]], *, name: str = "session
     return str(path)
 
 
+def _session_db_raw(tmp_path, rows: list[tuple[str, float]]) -> str:
+    """``message_log`` with one ``role: tool`` row per (message_json, ts).
+
+    ``_session_db`` always writes a ``tool_call_id``, which is the normal case.
+    This variant lets a row carry no key, a null, or an empty string, because
+    that is the delivery-side half of the join and it can fail on its own.
+    """
+    path = tmp_path / "sessions.db"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE message_log ("
+        " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " channel_id TEXT NOT NULL,"
+        " message TEXT NOT NULL,"
+        " timestamp REAL NOT NULL,"
+        " message_type TEXT NOT NULL DEFAULT 'message')"
+    )
+    for message, ts in rows:
+        conn.execute(
+            "INSERT INTO message_log (channel_id, message, timestamp) VALUES (?, ?, ?)",
+            ("test:scope1", message, ts),
+        )
+    conn.commit()
+    conn.close()
+    return str(path)
+
+
+def _tool_row(**fields) -> str:
+    """A ``role: tool`` message body; pass ``tool_call_id=`` to include the key."""
+    body = {"role": "tool", "content": "ok"}
+    body.update(fields)
+    return json.dumps(body)
+
+
 def _results_file(tmp_path, records: list[dict]):
     path = tmp_path / "task-results.jsonl"
     with open(path, "w", encoding="utf-8") as fh:
@@ -175,6 +209,28 @@ class TestReconcileCli:
         assert payload["exit_code"] == EXIT_VACUOUS
         assert payload["missing"] == []
 
+    def test_text_and_json_both_say_a_delivery_row_could_not_be_joined(self, tmp_path):
+        """A counter nobody prints is a counter nobody acts on."""
+        from click.testing import CliRunner
+        import json as _json
+
+        from corvidae.commands.reconcile import reconcile_command
+
+        results = _results_file(tmp_path, [_completion("call-keyless")])
+        db = _session_db_raw(tmp_path, [(_tool_row(), BASE + 3.0)])
+
+        text = CliRunner().invoke(
+            reconcile_command, ["tool-results", "--results", results, "--db", db]
+        )
+        assert "UNPAIRABLE-DELIVERIES: 1" in text.output, text.output
+        assert "not evidence of a lost delivery" in text.output, text.output
+
+        as_json = CliRunner().invoke(
+            reconcile_command,
+            ["tool-results", "--results", results, "--db", db, "--json"],
+        )
+        assert _json.loads(as_json.output)["unpairable_deliveries"] == 1
+
     def test_a_stalled_delivery_exits_nonzero_even_with_no_gap(self, tmp_path):
         """A monitor keyed on the exit code has to learn about a stall; only
         `missing` used to move it."""
@@ -290,6 +346,58 @@ class TestPairCompletions:
         assert report.missing == []
         assert report.unpairable == 1
         assert report.scanned == 0
+
+    def test_a_delivery_row_without_the_key_is_counted_not_vanished(self, tmp_path):
+        """The delivery side can lose its key too, and it used to disappear.
+
+        A ``role: tool`` row with no ``tool_call_id`` cannot be joined, but it is
+        not nothing: it says a delivery landed in this window. Dropping it quietly
+        let the completion above it read as a clean gap, so an operator trusting
+        this report over a transcript would chase a lost delivery that was in fact
+        recorded. It cannot be paired — there is no key to pair on — so the gap
+        stays; what changes is that the report now says why it cannot be closed.
+        """
+        results = _results_file(tmp_path, [_completion("call-delivered-but-keyless")])
+        db = _session_db_raw(tmp_path, [(_tool_row(), BASE + 3.0)])
+
+        report = pair_completions(results_path=results, session_db=db)
+
+        assert report.unpairable_deliveries == 1, (
+            "a delivery row with no tool_call_id is counted, not dropped"
+        )
+        assert len(report.missing) == 1, (
+            "still a gap by key: the report must not invent a pairing"
+        )
+
+    def test_null_and_empty_delivery_keys_join_the_delivery_count(self, tmp_path):
+        """Null, empty and blank are the same failure on this side as on that."""
+        results = _results_file(tmp_path, [_completion("call-nothing-to-pair")])
+        db = _session_db_raw(
+            tmp_path,
+            [
+                (_tool_row(tool_call_id=None), BASE + 1.0),
+                (_tool_row(tool_call_id=""), BASE + 2.0),
+                (_tool_row(tool_call_id="   "), BASE + 3.0),
+            ],
+        )
+
+        report = pair_completions(results_path=results, session_db=db)
+
+        assert report.unpairable_deliveries == 3
+        assert report.scanned == 1, "the completion side is intact: 1 record read"
+        assert report.unpairable == 0, "that completion has a real id to pair on"
+
+    def test_a_clean_pairing_counts_no_unpairable_deliveries(self, tmp_path):
+        """The counter must not fire on the ordinary path, or it is noise."""
+        results = _results_file(tmp_path, [_completion("call-good")])
+        db = _session_db_raw(
+            tmp_path, [(_tool_row(tool_call_id="call-good"), BASE + 2.0)]
+        )
+
+        report = pair_completions(results_path=results, session_db=db)
+
+        assert report.unpairable_deliveries == 0
+        assert report.delivered and report.missing == []
 
     def test_an_empty_store_is_reported_as_empty_not_as_healthy(self, tmp_path):
         """The other half of the vacuity guard: zero scanned must be visible."""
