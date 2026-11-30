@@ -351,7 +351,12 @@ class TaskQueue:
     def _persist_result(self, task: Task, result: str) -> None:
         """Append one JSONL record for a completed task (sync — see call site).
 
-        Record: {"ts", "task_id", "channel", "description", "result"}.
+        Record: {"ts", "task_id", "channel", "description", "result",
+        "tool_call_id"}. The last key is written even when the task answered no
+        tool call, as null: corvidae.reconcile pairs a completion to the
+        ``role: tool`` row that delivered it, and it has to tell "answered
+        nothing" (null, present) from "written before the key existed" (absent)
+        — the second is unknown and must not be reported as a gap (corvidae#1384).
         A disk failure is logged and swallowed: persistence is an audit
         side channel and must never break task completion or delivery.
         """
@@ -363,6 +368,7 @@ class TaskQueue:
             "channel": task.channel.id,
             "description": task.description,
             "result": result,
+            "tool_call_id": task.tool_call_id,
         }
         try:
             with open(self.results_path, "a", encoding="utf-8") as fh:
