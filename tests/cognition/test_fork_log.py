@@ -810,3 +810,71 @@ async def test_a_result_without_latency_leaves_the_column_null(tmp_path):
         assert row["latency_ms"] is None
     finally:
         await close_log(log)
+
+
+async def test_the_token_counts_come_from_the_usage_envelope(tmp_path):
+    """A real result carries `usage`; the attributes the old code read never existed (#1387).
+
+    `ForkResult` has `usage`, not `prompt_tokens`/`completion_tokens`, so the
+    columns were NULL on every production row while the suite's fakes defined
+    the attributes and kept it green. This drives the real class.
+    """
+    from types import SimpleNamespace
+
+    from corvidae.fork import ForkResult
+    from corvidae_cognition.fork_log import ForkRecorder
+
+    log = await open_log(tmp_path / "sessions.db")
+    try:
+        recorder = ForkRecorder(log._persistence)
+        channel = SimpleNamespace(id="c-tokens", conversation=None)
+        fork_id = await recorder.record(
+            channel=channel, stage="critique", point="lens",
+            blocks=[{"role": "user", "content": "check"}],
+            instruction="i",
+            result=ForkResult(
+                text="t", message={},
+                usage={"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18},
+            ),
+        )
+        assert fork_id is not None
+        cur = await log.seed_db.execute(
+            "SELECT prompt_tokens, completion_tokens, cached_tokens FROM fork_log WHERE id = ?",
+            (fork_id,),
+        )
+        row = await cur.fetchone()
+        assert (row["prompt_tokens"], row["completion_tokens"]) == (11, 7)
+        # Which key carries the cached count is the owner's ruling (#1387), so
+        # the column stays NULL rather than this branch picking one.
+        assert row["cached_tokens"] is None
+    finally:
+        await close_log(log)
+
+
+async def test_a_result_without_usage_leaves_the_token_columns_null(tmp_path):
+    """No envelope, no counts — and the row is still written."""
+    from types import SimpleNamespace
+
+    from corvidae.fork import ForkResult
+    from corvidae_cognition.fork_log import ForkRecorder
+
+    log = await open_log(tmp_path / "sessions.db")
+    try:
+        recorder = ForkRecorder(log._persistence)
+        channel = SimpleNamespace(id="c-nousage", conversation=None)
+        fork_id = await recorder.record(
+            channel=channel, stage="critique", point="lens",
+            blocks=[{"role": "user", "content": "check"}],
+            instruction="i",
+            result=ForkResult(text="t", message={}),
+        )
+        assert fork_id is not None
+        cur = await log.seed_db.execute(
+            "SELECT prompt_tokens IS NULL AS p, completion_tokens IS NULL AS c"
+            " FROM fork_log WHERE id = ?",
+            (fork_id,),
+        )
+        row = await cur.fetchone()
+        assert (row["p"], row["c"]) == (1, 1)
+    finally:
+        await close_log(log)

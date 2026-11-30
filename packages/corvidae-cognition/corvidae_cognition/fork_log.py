@@ -680,6 +680,13 @@ class ForkLog:
         return len(row[1])
 
 
+def _as_count(value) -> int | None:
+    """A usage count, or None: anything but an int is not a number we can trust."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
 def _as_ms(value, *, where: str = "fork") -> float | None:
     """The one number the latency column may hold, or None for untimed.
 
@@ -770,6 +777,9 @@ class ForkRecorder:
                 shared += 1
             chained = bool(parent_blocks) and shared == len(parent_blocks)
             conv = getattr(channel, "conversation", None)
+            usage = getattr(result, "usage", None)
+            if not isinstance(usage, dict):
+                usage = {}
             fork_id = await self.log.record(
                 stage=stage,
                 point=point,
@@ -784,8 +794,16 @@ class ForkRecorder:
                 findings=findings,
                 verdict=getattr(result, "text", None),
                 trace_id=trace_id,
-                prompt_tokens=getattr(result, "prompt_tokens", None),
-                completion_tokens=getattr(result, "completion_tokens", None),
+                # The counts live in the response's usage envelope, not on the
+                # result (#1387). Only an int is accepted, for the same reason
+                # latency_ms is checked: a stub whose attributes are all Mocks
+                # would otherwise reach sqlite3 and lose the whole row.
+                prompt_tokens=_as_count(usage.get("prompt_tokens")),
+                completion_tokens=_as_count(usage.get("completion_tokens")),
+                # cached_tokens stays unset: providers spell it differently
+                # (`prompt_tokens_details.cached_tokens`,
+                # `cache_read_input_tokens`, `cached_tokens`), so which key the
+                # log may read is the owner's ruling, not this branch's.
                 # Cost of the fork rides in from Agent.fork's own measurement
                 # (#1204). Only a number is accepted: a stub whose attributes
                 # are all Mocks would otherwise reach sqlite3 and lose the

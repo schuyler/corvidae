@@ -1075,12 +1075,13 @@ upgrade note below).
 **Columns nothing fills yet.** The schema carries more than any caller supplies,
 and an auditor should know which half they are reading: `window_first_rowid`,
 `window_last_rowid`, `window_cut`, `renderer_sha`, `profile`, `model`,
-`question_sha256`, `question_text`, `findings_json`, `label`, `label_reason` and
-the three token counts are NULL on every production row. The token columns are
-NULL because the recorder reads `prompt_tokens`/`completion_tokens` off the
-result, and a `ForkResult` carries a `usage` envelope instead (`corvidae/fork.py`);
-`latency_ms` is the only populated cost column. So the row does not record which
-window bounds a fork read — `prompt_sha256` and the chain are what identify it.
+`question_sha256`, `question_text`, `findings_json`, `label` and `label_reason`
+are NULL on every production row. `prompt_tokens` and `completion_tokens` are
+filled from the result's `usage` envelope (#1387) and are NULL only when the
+provider sent none; `cached_tokens` stays NULL, because the providers name that
+count differently and which key the log may read is undecided. So the row does
+not record which window bounds a fork read — `prompt_sha256` and the chain are
+what identify it.
 
 **Where text goes.** Four places, and two of them are per row:
 
