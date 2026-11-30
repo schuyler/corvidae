@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
+from unittest.mock import MagicMock
 
 import pytest
-from datetime import timedelta
-
-from tests.cognition.fork_log_store import close_log, open_log
 from corvidae_cognition.fork_log import (
-    ForkLog,
     LABELS,
+    ForkLog,
     prompt_sha256,
     question_sha256,
 )
+
+from tests.cognition.fork_log_store import close_log, open_log
 
 pytestmark = pytest.mark.timeout(30)
 
@@ -547,7 +548,8 @@ async def test_a_span_that_is_not_a_duration_stores_null(tmp_path, bad, caplog):
         recorder = ForkRecorder(log._persistence)
         channel = SimpleNamespace(id="c-bad", conversation=None)
         result = SimpleNamespace(
-            text="VERDICT", prompt_tokens=1, completion_tokens=1, latency_ms=bad
+            text="VERDICT", latency_ms=bad,
+            usage={"prompt_tokens": 1, "completion_tokens": 1},
         )
         fork_id = await recorder.record(
             channel=channel, stage="critique", point="lens",
@@ -589,10 +591,11 @@ async def test_a_mock_latency_does_not_lose_the_row(tmp_path, caplog):
         recorder = ForkRecorder(log._persistence)
         channel = SimpleNamespace(id="c-mock", conversation=None)
         # The other fields are real: the point is one bad field, which is what
-        # a stub that only scripts `latency_ms` hands the recorder.
+        # a stub that only scripts `latency_ms` hands the recorder. The counts
+        # ride in the usage envelope, where a real result keeps them (#1387).
         result = SimpleNamespace(
-            text="VERDICT-TEXT", prompt_tokens=3, completion_tokens=2,
-            latency_ms=MagicMock(),
+            text="VERDICT-TEXT", latency_ms=MagicMock(),
+            usage={"prompt_tokens": 3, "completion_tokens": 2},
         )
         fork_id = await recorder.record(
             channel=channel, stage="critique", point="lens",
@@ -662,7 +665,10 @@ async def test_an_untimed_fork_is_null_and_silent(tmp_path, caplog):
         fork_id = await recorder.record(
             channel=channel, stage="critique", point="lens",
             blocks=[{"role": "user", "content": "go"}], instruction="i",
-            result=SimpleNamespace(text="VERDICT", prompt_tokens=1, completion_tokens=1),
+            result=SimpleNamespace(
+                text="VERDICT",
+                usage={"prompt_tokens": 1, "completion_tokens": 1},
+            ),
             lens_id="alignment",
         )
         # Ask about the capture first: an unarmed capture is the finding, and it
@@ -768,7 +774,8 @@ async def test_the_recorder_stores_the_results_latency(tmp_path):
             blocks=[{"role": "user", "content": "check"}],
             instruction="i",
             result=SimpleNamespace(
-                text="t", latency_ms=42, prompt_tokens=3, completion_tokens=2
+                text="t", latency_ms=42,
+                usage={"prompt_tokens": 3, "completion_tokens": 2},
             ),
         )
         assert fork_id is not None
@@ -821,8 +828,9 @@ async def test_the_token_counts_come_from_the_usage_envelope(tmp_path):
     """
     from types import SimpleNamespace
 
-    from corvidae.fork import ForkResult
     from corvidae_cognition.fork_log import ForkRecorder
+
+    from corvidae.fork import ForkResult
 
     log = await open_log(tmp_path / "sessions.db")
     try:
@@ -855,8 +863,9 @@ async def test_a_result_without_usage_leaves_the_token_columns_null(tmp_path):
     """No envelope, no counts — and the row is still written."""
     from types import SimpleNamespace
 
-    from corvidae.fork import ForkResult
     from corvidae_cognition.fork_log import ForkRecorder
+
+    from corvidae.fork import ForkResult
 
     log = await open_log(tmp_path / "sessions.db")
     try:
@@ -876,5 +885,55 @@ async def test_a_result_without_usage_leaves_the_token_columns_null(tmp_path):
         )
         row = await cur.fetchone()
         assert (row["p"], row["c"]) == (1, 1)
+    finally:
+        await close_log(log)
+
+
+@pytest.mark.parametrize("bad", [MagicMock(), "11", 11.5, True, -1, 2**63])
+async def test_a_count_that_cannot_be_stored_becomes_null_not_a_lost_row(
+    tmp_path, bad, caplog
+):
+    """A broken producer must not cost the row (#1387).
+
+    The envelope is where a real result keeps its counts, so a Mock or a string
+    there is one bad field on an otherwise good fork — the same shape the
+    latency guard covers. NULL is what an absent count means, so the rejection
+    is loud.
+    """
+    from types import SimpleNamespace
+
+    from corvidae_cognition.fork_log import ForkRecorder
+
+    from corvidae.fork import ForkResult
+
+    log = await open_log(tmp_path / "sessions.db")
+    try:
+        recorder = ForkRecorder(log._persistence)
+        channel = SimpleNamespace(id="c-badcount", conversation=None)
+        with caplog.at_level(logging.WARNING, logger="corvidae.fork_log"):
+            fork_id = await recorder.record(
+                channel=channel, stage="critique", point="lens",
+                blocks=[{"role": "user", "content": "go"}],
+                instruction="i",
+                result=ForkResult(
+                    text="VERDICT-TEXT",
+                    message={},
+                    usage={"prompt_tokens": bad, "completion_tokens": 2},
+                ),
+            )
+        assert fork_id is not None, "one unusable count lost the whole fork row"
+        cur = await log.seed_db.execute(
+            "SELECT prompt_tokens IS NULL AS p, completion_tokens, verdict"
+            " FROM fork_log WHERE id = ?",
+            (fork_id,),
+        )
+        row = await cur.fetchone()
+        assert row["p"] == 1, f"{bad!r} was stored as a count"
+        assert row["completion_tokens"] == 2, "the good count went missing with it"
+        assert row["verdict"] == "VERDICT-TEXT"
+        assert any(
+            "token count" in r.getMessage() and r.levelno >= logging.WARNING
+            for r in caplog.records
+        ), "a rejected count became NULL silently"
     finally:
         await close_log(log)

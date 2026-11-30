@@ -1069,17 +1069,22 @@ upgrade note below).
 `ts`, `stage` (`appraisal`, `critique`, `consolidation`), `point`
 (`before-send`, `after-send`, `provenance`, `lens`, `consolidation`),
 `channel_id`, `trace_id`, `lens_id`, `prompt_sha256` over the window blocks,
-`block_count`, `instruction`, `verdict`, `latency_ms`, `snapshot_sha256`,
-`system_sha256`, `chain_parent`, `chain_from` and `reconstructable`.
+`block_count`, `instruction`, `verdict`, `latency_ms`, `prompt_tokens`,
+`completion_tokens`, `snapshot_sha256`, `system_sha256`, `chain_parent`,
+`chain_from` and `reconstructable`.
 
 **Columns nothing fills yet.** The schema carries more than any caller supplies,
 and an auditor should know which half they are reading: `window_first_rowid`,
 `window_last_rowid`, `window_cut`, `renderer_sha`, `profile`, `model`,
 `question_sha256`, `question_text`, `findings_json`, `label` and `label_reason`
 are NULL on every production row. `prompt_tokens` and `completion_tokens` are
-filled from the result's `usage` envelope (#1387) and are NULL only when the
-provider sent none; `cached_tokens` stays NULL, because the providers name that
-count differently and which key the log may read is undecided. So the row does
+filled from the result's `usage` envelope (#1387): NULL there means either that
+the provider sent no usage or that the value could not be read as a count, and
+the second case logs a warning. Both are the **last request's** envelope only, so
+a fork that took tool rounds under-reports its own cost. `cached_tokens` stays
+NULL: the providers name that count differently, `usage_log` reads
+`prompt_tokens_details.cached_tokens`, and which key this table may read is
+unsettled for the fork log rather than decided. So the row does
 not record which window bounds a fork read — `prompt_sha256` and the chain are
 what identify it.
 
