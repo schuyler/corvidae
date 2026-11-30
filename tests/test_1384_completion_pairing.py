@@ -216,14 +216,20 @@ class TestReconcileCli:
 
         from corvidae.commands.reconcile import reconcile_command
 
-        results = _results_file(tmp_path, [_completion("call-keyless")])
+        results = _results_file(tmp_path, [_completion("call-with-an-id")])
         db = _session_db_raw(tmp_path, [(_tool_row(), BASE + 3.0)])
 
         text = CliRunner().invoke(
             reconcile_command, ["tool-results", "--results", results, "--db", db]
         )
         assert "UNPAIRABLE-DELIVERIES: 1" in text.output, text.output
-        assert "not evidence of a lost delivery" in text.output, text.output
+        assert "not evidence that a delivery was lost" in text.output, text.output
+        assert "MISSING: 1" in text.output, (
+            "the gap stays listed: counting the row must not silence it"
+        )
+        assert text.exit_code == 1, (
+            "and the exit code must still say a gap was found"
+        )
 
         as_json = CliRunner().invoke(
             reconcile_command,
@@ -357,7 +363,7 @@ class TestPairCompletions:
         recorded. It cannot be paired — there is no key to pair on — so the gap
         stays; what changes is that the report now says why it cannot be closed.
         """
-        results = _results_file(tmp_path, [_completion("call-delivered-but-keyless")])
+        results = _results_file(tmp_path, [_completion("call-keyed")])
         db = _session_db_raw(tmp_path, [(_tool_row(), BASE + 3.0)])
 
         report = pair_completions(results_path=results, session_db=db)

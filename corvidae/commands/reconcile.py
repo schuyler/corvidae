@@ -198,10 +198,11 @@ def _print_report(report: PairingReport) -> None:
     if report.unpairable_deliveries:
         click.echo(
             f"  UNPAIRABLE-DELIVERIES: {report.unpairable_deliveries} role:tool "
-            "row(s) in this window carry no usable tool_call_id. They are not "
-            "evidence of a lost delivery — a delivery landed, but nothing records "
-            "which call it answers — so a MISSING above may be one of these. "
-            "The thing to repair is the writer, not the transcript."
+            "row(s) in this window carry no usable tool_call_id. The delivery "
+            "landed; what is missing is the record of which call it answers. So "
+            "this is not evidence that a delivery was lost, and a MISSING above "
+            "may be one of these rows: the thing to repair is the writer, not the "
+            "transcript."
         )
 
     for pair in report.late:
