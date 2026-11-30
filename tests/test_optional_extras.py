@@ -898,3 +898,44 @@ def test_a_second_site_of_a_granted_key_needs_its_count(monkeypatch):
     with pytest.raises(AssertionError) as excinfo:
         test_ledger_has_no_stale_entries()
     assert "granted x2, found x1" in str(excinfo.value)
+
+
+def test_no_skip_reason_is_written_outside_the_table():
+    """Every "extra not installed" line in the tree comes from the table (#1348).
+
+    The table owns the wording so a skip line names an installable extra and the
+    command for it. A hand-written reason is how the acp marker escaped that for a
+    release: it read "the ACP transport cannot be imported", so a green skip told
+    the reader nothing to do. This checks the literal that every such line
+    contains — `extra not installed` — appears in one module only.
+
+    Stated limit: it matches the literal text, not any message a helper might
+    build by concatenation, and it does not inspect `.md` files. Both are the
+    shapes this tree actually uses; `_reason` is the only generator today.
+    """
+    phrase = "extra not installed"
+    offenders: list[str] = []
+    for root, _dirs, files in os.walk(_REPO_ROOT):
+        # Skip caches, VCS metadata and virtualenvs: none are shipped source and
+        # all can hold stale copies of the helper.
+        if any(part in {".git", ".venv", "__pycache__", "node_modules"} for part in root.split(os.sep)):
+            continue
+        for name in files:
+            if not name.endswith((".py",)):
+                continue
+            path = pathlib.Path(root, name)
+            # The table owns the line; this test names the phrase it looks for,
+            # so it is the one other file allowed to contain it.
+            if path.resolve() in {
+                (_TESTS_DIR / "_optional_extras.py").resolve(),
+                pathlib.Path(__file__).resolve(),
+            }:
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            if phrase in text:
+                offenders.append(str(path.relative_to(_REPO_ROOT)))
+    assert not offenders, (
+        f"hand-written skip reasons outside tests/_optional_extras.py: {offenders} — "
+        "add the module to _EXTRAS and use requires_extra()/optional_extra() so the "
+        "line names the extra and the command (#1348)"
+    )

@@ -4,23 +4,18 @@ Without the extra, importing the ACP transport raises ``ModuleNotFoundError``,
 which reads as a code regression rather than an environment gap. Keyed on the
 import the transport itself needs, so it cannot disagree with reality: if
 ``import acp`` works, the tests run.
+
+The reason line comes from `tests/_optional_extras.py`'s table (#1348): it names
+the extra and the command that installs it, like every other skip in the tree.
+Routing through the table keeps the distinction this file was written for, which
+the shared probe implements — only a `ModuleNotFoundError` naming `acp` means
+"not installed"; a present-but-broken acp raises for one of *its* imports and is
+re-raised, never reported as a missing extra.
 """
 
 from __future__ import annotations
 
-import pytest
+from _optional_extras import requires_extra
 
-try:  # the extra pins agent-client-protocol>=0.12.1,<0.13
-    import acp as _acp  # noqa: F401
-except ModuleNotFoundError as exc:  # pragma: no cover - the acp-less venv
-    # Only a missing ``acp`` means "extra not installed". A present-but-broken
-    # acp raises ModuleNotFoundError for one of *its* imports, and swallowing
-    # that would skip these tests while reporting a reason that is false.
-    if exc.name != "acp":
-        raise
-    _acp = None
-
-requires_acp = pytest.mark.skipif(
-    _acp is None,
-    reason="optional acp extra not installed; the ACP transport cannot be imported",
-)
+#: Skip marker for the five files whose tests need the ACP transport.
+requires_acp = requires_extra("acp")

@@ -65,6 +65,9 @@ _EXTRAS = {
     # the fallback printing the import name where a reader needed the extra name.
     "corvidae_cognition": "cognition",
     "corvidae_inotify": "inotify",
+    # The third-party ACP client the transport imports (#1281), moved here from
+    # its own marker so its skip line names the extra like every other one.
+    "acp": "acp",
 }
 _REASONS = {
     module: (
