@@ -21,13 +21,19 @@ Four facts shape the design:
 * The two stores keep separate clocks, so a delivery can be stamped very slightly
   *before* the completion it answers. ``clock_tolerance`` absorbs that; a stamp
   older than the tolerance belongs to somebody else and does not mask a gap.
+* A torn line is forgiven only at the unterminated tail, because that is what a
+  daemon mid-append looks like. A torn line in the body raises
+  :class:`ResultsFileBroken`: a record was destroyed there, and the record it
+  destroyed could be the undelivered one this report exists to find.
 * A reconciliation that returns nothing in both directions is indistinguishable
   from one that found nothing to look at, so the report carries ``scanned``,
   ``unpairable``, ``malformed`` and ``is_vacuous``, and the CLI's exit code
   distinguishes "clean" from "nothing to check" from "refused to run".
 
-What ``missing`` means, exactly: no ``role: tool`` row was written for that call
-id. The query equates a row in ``message_log`` with the model having been shown
+What ``missing`` means, exactly: no ``role: tool`` row was left **unclaimed** for
+that call id. A second completion record for an id whose only delivery another
+record already took is ``missing`` even though a row exists — that is what
+``duplicate_of`` is for: it names the record that took it. The query equates a row in ``message_log`` with the model having been shown
 it, because that row is what the session builder replays into the next turn; a
 row that was written but suppressed by a downstream filter is invisible here. The
 join is by call id with no channel predicate — provider ids are globally unique,
@@ -50,6 +56,7 @@ because both stamps come from the same moment on the queue side. See the issue.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from bisect import bisect_left
 from dataclasses import dataclass
@@ -71,6 +78,21 @@ DEFAULT_CLOCK_TOLERANCE_SECONDS = 2.0
 
 #: Chunk size for the second query's IN-list, kept under SQLite's variable limit.
 _MAX_IDS_PER_QUERY = 400
+
+
+class ResultsFileBroken(Exception):
+    """A results line in the body of the file could not be read as a record.
+
+    Only the unterminated tail is forgiven, because that is what a daemon
+    mid-append looks like. A torn line in the body is a different claim: a record
+    was destroyed, and the one it destroys may be the undelivered one the whole
+    report exists to find. Answering "scanned 0, missing none" for that is a clean
+    bill of health printed over a hole.
+    """
+
+    def __init__(self, line_number: int, reason: str) -> None:
+        self.line_number = line_number
+        super().__init__(f"line {line_number}: {reason}")
 
 
 @dataclass(frozen=True)
@@ -131,26 +153,40 @@ class PairingReport:
         return bool(self.late or self.beyond_lookahead)
 
 
-def _iter_records(fh):
-    """Yield (index, record-or-None, error-or-None) for each non-empty line.
+def _classify_line(index: int, line: str, *, last: bool):
+    """One line of the results file, as (index, record-or-None, error-or-None).
 
-    A file that outlives a restart is a file that can be truncated mid-write, so
-    an unparseable line is reported, never skipped in silence.
+    ``error`` is ``(reason, torn)``, where ``torn`` says the damage is explainable
+    by a half-written final line rather than by a lost record.
     """
+    if not line.strip():
+        return index, None, None
+    torn = last and not line.endswith("\n")
+    try:
+        record = json.loads(line)
+    except json.JSONDecodeError as exc:
+        return index, None, (f"invalid JSON: {exc}", torn)
+    if not isinstance(record, dict):
+        # A bare `null` or `[]`: valid JSON, wrong shape. Only a tail tear
+        # explains it, since that is what truncation leaves behind.
+        return index, None, (f"line is a JSON {type(record).__name__}, not an object", torn)
+    return index, record, None
+
+
+def _iter_records(fh):
+    """Yield (index, record-or-None, error-or-None) for every line in order.
+
+    The file is streamed with one line held back, so a line is only known to be
+    the last one once the iterator runs out: that is what separates a torn tail
+    from a torn body.
+    """
+    pending: tuple[int, str] | None = None
     for index, line in enumerate(fh):
-        if not line.strip():
-            continue
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError as exc:
-            yield index, None, f"invalid JSON: {exc}"
-            continue
-        if not isinstance(record, dict):
-            # Valid JSON, wrong shape: a bare `null` or `[]` from a truncated
-            # rotate. Calling it a gap would fabricate a 1970-dated incident.
-            yield index, None, f"line is a JSON {type(record).__name__}, not an object"
-            continue
-        yield index, record, None
+        if pending is not None:
+            yield _classify_line(pending[0], pending[1], last=False)
+        pending = (index, line)
+    if pending is not None:
+        yield _classify_line(pending[0], pending[1], last=True)
 
 
 def _delivery_timestamps(
@@ -169,7 +205,10 @@ def _delivery_timestamps(
     for tool_call_id, ts in cursor.fetchall():
         if tool_call_id is None:
             continue
-        by_id.setdefault(str(tool_call_id), []).append(float(ts))
+        stamp = float(ts)
+        if not math.isfinite(stamp):
+            continue
+        by_id.setdefault(str(tool_call_id), []).append(stamp)
     return by_id
 
 
@@ -199,8 +238,11 @@ def _lookup_beyond(conn: sqlite3.Connection, ids: list[str], after: float) -> di
             (*chunk, after),
         )
         for tool_call_id, ts in cursor.fetchall():
-            if tool_call_id is not None and ts is not None:
-                found[str(tool_call_id)] = float(ts)
+            if tool_call_id is None or ts is None:
+                continue
+            stamp = float(ts)
+            if math.isfinite(stamp):
+                found[str(tool_call_id)] = stamp
     return found
 
 
@@ -224,9 +266,11 @@ def pair_completions(
         late_after: seconds a delivery may take before it is reported late.
         clock_tolerance: seconds by which a delivery may predate the completion
             it answers and still count as that delivery.
-        delivery_lookahead: how far past the latest completion to fetch delivery
-            rows in the bounded pass; later deliveries are still looked for, in
-            ``beyond_lookahead``.
+        delivery_lookahead: how far past the latest completion to fetch and
+            treat as ordinary; the effective horizon is the larger of this and
+            ``late_after``, so an operator who accepts a slow handover does not
+            get it reported as a stall. Deliveries past the horizon are still
+            looked for, and land in ``beyond_lookahead``.
 
     Returns:
         A :class:`PairingReport`. ``missing`` is the list that matters: a
@@ -246,18 +290,35 @@ def pair_completions(
     malformed = 0
 
     with open(results_path, encoding="utf-8") as fh:
-        for _index, record, error in _iter_records(fh):
+        for index, record, error in _iter_records(fh):
             if error is not None:
+                reason, torn = error
+                if not torn:
+                    raise ResultsFileBroken(index + 1, reason)
                 malformed += 1
                 continue
+            if record is None:
+                continue  # blank line
             ts = record.get("ts")
-            if isinstance(ts, bool) or not isinstance(ts, (int, float)):
-                # A completion whose stamp is missing or written as a string
-                # cannot be placed in a window; guessing 0.0 would date it 1970
-                # and report it as an undelivered call.
+            if isinstance(ts, bool) or ts is None:
+                # A completion with no stamp cannot be placed in a window;
+                # guessing 0.0 would date it 1970 and report it undelivered.
                 malformed += 1
                 continue
-            ts = float(ts)
+            try:
+                # Coerce rather than type-check: a numeric string is a writer
+                # that got the type wrong, not a lost record. Refusing to coerce
+                # turned a file of them into a permanent VACUOUS, and one of them
+                # mixed into clean records into an exit 0 with its gap unreported.
+                ts = float(ts)
+            except (TypeError, ValueError):
+                malformed += 1
+                continue
+            if not math.isfinite(ts):
+                # json.loads accepts the bare tokens NaN and Infinity, and
+                # datetime.fromtimestamp(nan) raises while formatting a gap.
+                malformed += 1
+                continue
             if since is not None and ts < since:
                 continue
             if until is not None and ts > until:
@@ -282,9 +343,15 @@ def pair_completions(
     beyond: list[Delivered] = []
     missing: list[Missing] = []
 
+    # A pair is beyond the horizon only when it is past both the scan bound and
+    # the caller's own tolerance. Using the scan bound alone would move a pair to
+    # `beyond_lookahead`, and the run to a non-zero exit, when `late_after` was
+    # set above the scan bound and the operator had said that long is acceptable.
+    scan_horizon = max(delivery_lookahead, late_after)
+
     if candidates:
         lower = min(c["completed_at"] for c in candidates) - clock_tolerance
-        upper = max(c["completed_at"] for c in candidates) + delivery_lookahead
+        upper = max(c["completed_at"] for c in candidates) + scan_horizon
         uri = f"file:{Path(session_db).as_posix()}?mode=ro"
         conn = sqlite3.connect(uri, uri=True)
         try:
@@ -314,7 +381,7 @@ def pair_completions(
                         delivered_at=delivered_at,
                         elapsed=round(delivered_at - cand["completed_at"], 3),
                     )
-                    if delivered_at > cand["completed_at"] + delivery_lookahead:
+                    if delivered_at > cand["completed_at"] + scan_horizon:
                         # Past this pair's own horizon. The fetch window is
                         # bounded by the batch, so deciding on batch shape would
                         # make the same pair land differently in different runs.
@@ -338,15 +405,22 @@ def pair_completions(
             # not both be satisfied by the same late delivery.
             stamp = beyond_lookup.pop(cand["tool_call_id"], None)
             if stamp is not None:
-                beyond.append(
-                    Delivered(
-                        tool_call_id=cand["tool_call_id"],
-                        task_id=cand["task_id"],
-                        completed_at=cand["completed_at"],
-                        delivered_at=stamp,
-                        elapsed=round(stamp - cand["completed_at"], 3),
-                    )
+                pair = Delivered(
+                    tool_call_id=cand["tool_call_id"],
+                    task_id=cand["task_id"],
+                    completed_at=cand["completed_at"],
+                    delivered_at=stamp,
+                    elapsed=round(stamp - cand["completed_at"], 3),
                 )
+                # Classified by the pair, exactly as a row found in the bounded
+                # pass is. Where this lookup differs is only that it had to be
+                # asked for: the row sat outside the batch's fetch window.
+                if stamp > cand["completed_at"] + scan_horizon:
+                    beyond.append(pair)
+                elif pair.elapsed > late_after:
+                    late.append(pair)
+                else:
+                    delivered.append(pair)
                 continue
             # The nearest stamp at or after this completion, within the same
             # tolerance the matching pass used: if that row is already claimed,

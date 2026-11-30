@@ -10,6 +10,8 @@ an empty store says so out loud.
 """
 
 import json
+import pathlib
+import sqlite3 as _sqlite3
 import sqlite3
 
 from corvidae.reconcile import pair_completions
@@ -481,18 +483,39 @@ class TestReviewRoundTwo:
     where the instrument used to give a wrong answer: a fabricated gap, a crash
     that exits with the gap code, or a clean result it had no right to claim."""
 
-    def test_a_line_that_is_valid_json_but_not_an_object_is_malformed(self, tmp_path):
-        """A truncated rotate can leave `null` or `[]`. Treating that as a record
-        raised AttributeError, which exits 1 — the contract's "there is a gap"."""
+    def test_a_torn_line_in_the_body_refuses_the_run(self, tmp_path):
+        """Damage in the middle of the audit file is not the same as a half-written
+        tail: a record was destroyed, and it might be the undelivered one the whole
+        report exists to find. Tolerating it printed `scanned 1, missing 0` — a clean
+        bill of health over a hole."""
+        import pytest
+
+        from corvidae.reconcile import ResultsFileBroken
+
         path = tmp_path / "task-results.jsonl"
         with open(path, "w", encoding="utf-8") as fh:
             fh.write("null\n[]\n")
             fh.write(json.dumps(_completion("call-good")) + "\n")
         db = _session_db(tmp_path, [("call-good", BASE + 1.0)])
 
+        with pytest.raises(ResultsFileBroken) as raised:
+            pair_completions(results_path=path, session_db=db)
+        assert "line 1" in str(raised.value), (
+            "the refusal has to say which line is the hole"
+        )
+
+    def test_a_half_written_tail_line_is_counted_and_the_run_continues(self, tmp_path):
+        """The tolerated case, stated so the body case above cannot quietly absorb
+        it: while a daemon appends, the last line of the file is routinely partial."""
+        path = tmp_path / "task-results.jsonl"
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(_completion("call-good")) + "\n")
+            fh.write('{"ts": 1, "task_id": "mid-write", "tool_call_i')  # no newline
+        db = _session_db(tmp_path, [("call-good", BASE + 1.0)])
+
         report = pair_completions(results_path=path, session_db=db)
 
-        assert report.malformed == 2
+        assert report.malformed == 1
         assert report.scanned == 1
         assert report.delivered[0].tool_call_id == "call-good"
 
@@ -612,7 +635,9 @@ class TestReviewRoundTwo:
 
     def test_json_reports_a_non_empty_report_with_every_partition(self, tmp_path):
         """asdict() recurses into the frozen dataclasses; the vacuity test used
-        empty stores, so nothing pinned the shape a monitor actually reads."""
+        empty stores, so nothing pinned the shape a monitor actually reads. All
+        four partitions carry an entry, because a test that leaves one empty pins
+        nothing about it and still says "every partition"."""
         import json as _json
 
         from click.testing import CliRunner
@@ -625,10 +650,16 @@ class TestReviewRoundTwo:
                 _completion("call-ok", task_id="t-ok"),
                 _completion("call-slow", task_id="t-slow", ts=BASE + 1.0),
                 _completion("call-gone", task_id="t-gone", ts=BASE + 2.0),
+                _completion("call-way-late", task_id="t-late", ts=BASE + 3.0),
             ],
         )
         db = _session_db(
-            tmp_path, [("call-ok", BASE + 2.0), ("call-slow", BASE + 400.0)]
+            tmp_path,
+            [
+                ("call-ok", BASE + 2.0),
+                ("call-slow", BASE + 400.0),
+                ("call-way-late", BASE + 90_000.0),
+            ],
         )
 
         result = CliRunner().invoke(
@@ -641,6 +672,9 @@ class TestReviewRoundTwo:
         assert [d["tool_call_id"] for d in payload["delivered"]] == ["call-ok"]
         assert [d["tool_call_id"] for d in payload["late"]] == ["call-slow"]
         assert [m["tool_call_id"] for m in payload["missing"]] == ["call-gone"]
+        assert [d["tool_call_id"] for d in payload["beyond_lookahead"]] == [
+            "call-way-late"
+        ]
         assert payload["vacuous"] is False
         assert payload["stalled"] is True
         assert payload["scanned"] == (
@@ -681,3 +715,141 @@ class TestReviewRoundTwo:
 
         assert result.exit_code == EXIT_VACUOUS, result.output
         assert "completions paired: 0" in result.output
+
+
+class TestReviewRoundThree:
+    """Third pass of the review loop, on `b2ee319e`. All of it is about answers
+    the report gave for data it could not actually read."""
+
+    def test_a_non_finite_stamp_is_malformed_rather_than_a_crash_or_a_lie(
+        self, tmp_path
+    ):
+        """`json.loads` accepts the bare tokens `NaN` and `Infinity`, and they are
+        floats, so a type check lets them through. `datetime.fromtimestamp(nan)`
+        raises while formatting a gap, which exits 1: the gap code."""
+        path = pathlib.Path(tmp_path) / "task-results.jsonl"
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write('{"ts": NaN, "task_id": "nan", "tool_call_id": "call-nan"}\n')
+            fh.write('{"ts": Infinity, "task_id": "inf", "tool_call_id": "call-inf"}\n')
+        db = _session_db(tmp_path, [("call-nan", BASE + 1.0)])
+
+        report = pair_completions(results_path=path, session_db=db)
+
+        assert report.malformed == 2
+        assert report.scanned == 0
+        assert report.missing == []
+        assert report.delivered == [], (
+            "a NaN comparison is always False, so an unplaced completion used to "
+            "fall through the partition tests into `delivered`"
+        )
+
+    def test_a_numeric_string_stamp_pairs_instead_of_vanishing(self, tmp_path):
+        """A writer that got the type wrong is not a lost record. Refusing to
+        coerce made a file of them read as VACUOUS forever, and one of them mixed
+        into clean records read as exit 0 with its gap unreported."""
+        rec = _completion("call-str")
+        rec["ts"] = f"{BASE:.1f}"
+        path = tmp_path / "task-results.jsonl"
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec) + "\n")
+        db = _session_db(tmp_path, [("call-str", BASE + 2.0)])
+
+        report = pair_completions(results_path=path, session_db=db)
+
+        assert report.malformed == 0
+        assert [d.tool_call_id for d in report.delivered] == ["call-str"]
+
+    def test_a_tolerance_above_the_scan_horizon_does_not_move_a_pair_to_beyond(
+        self, tmp_path
+    ):
+        """The operator's `late_after` and the module's scan bound are different
+        promises. Deciding `beyond_lookahead` from the scan bound alone reported a
+        pair the operator had called acceptable as a stall, and failed the run."""
+        results = _results_file(tmp_path, [_completion("call-far")])
+        db = _session_db(tmp_path, [("call-far", BASE + 45.0)])
+
+        report = pair_completions(
+            results_path=results,
+            session_db=db,
+            late_after=120.0,
+            delivery_lookahead=30.0,
+        )
+
+        assert [d.tool_call_id for d in report.delivered] == ["call-far"]
+        assert report.beyond_lookahead == []
+        assert report.late == []
+
+    def test_a_non_finite_delivery_timestamp_is_ignored_not_propagated(self, tmp_path):
+        """`Infinity` is a legal REAL in SQLite, and if it became a candidate
+        delivery the elapsed time would be `inf` and `--json` would emit a bare
+        `Infinity` token — not valid JSON for anything parsing the stream."""
+        path = tmp_path / "sessions.db"
+        conn = _sqlite3.connect(path)
+        conn.execute(
+            "CREATE TABLE message_log ("
+            " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " channel_id TEXT NOT NULL,"
+            " message TEXT NOT NULL,"
+            " timestamp REAL NOT NULL,"
+            " message_type TEXT NOT NULL DEFAULT 'message')"
+        )
+        conn.execute(
+            "INSERT INTO message_log (channel_id, message, timestamp) VALUES (?, ?, ?)",
+            (
+                "test:scope1",
+                json.dumps({"role": "tool", "tool_call_id": "call-inf-delivery"}),
+                float("inf"),
+            ),
+        )
+        conn.commit()
+        conn.close()
+
+        results = _results_file(tmp_path, [_completion("call-inf-delivery")])
+        report = pair_completions(results_path=results, session_db=str(path))
+
+        assert report.delivered == []
+        assert [m.tool_call_id for m in report.missing] == ["call-inf-delivery"]
+
+    def test_our_own_sql_mistake_is_not_reported_as_the_operators_file(self, tmp_path, monkeypatch):
+        """`sqlite3.ProgrammingError` is a `DatabaseError`, so the broad catch that
+        fixed the corrupt-file case would blame a bad binding count on their
+        database and send them looking in the wrong place."""
+        from click.testing import CliRunner
+
+        from corvidae import reconcile as reconcile_module
+        from corvidae.commands.reconcile import EXIT_UNABLE, reconcile_command
+
+        def boom(*args, **kwargs):
+            raise _sqlite3.ProgrammingError("incorrect number of bindings")
+
+        monkeypatch.setattr(reconcile_module, "_delivery_timestamps", boom)
+        results = _results_file(tmp_path, [_completion("call-a")])
+        db = _session_db(tmp_path, [])
+
+        result = CliRunner().invoke(
+            reconcile_command, ["tool-results", "--results", results, "--db", db]
+        )
+
+        assert result.exit_code == EXIT_UNABLE, result.output
+        assert "bug in corvidae.reconcile" in result.output, result.output
+
+    def test_a_damaged_audit_file_exits_as_unable_with_the_line_number(self, tmp_path):
+        """The refusal has to reach the exit code, not just the exception: code 4
+        is the only answer that means 'this command could not look'."""
+        from click.testing import CliRunner
+
+        from corvidae.commands.reconcile import EXIT_UNABLE, reconcile_command
+
+        path = tmp_path / "task-results.jsonl"
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write('{"ts": 1, "task_id": "torn", "tool_cal\n')
+            fh.write(json.dumps(_completion("call-a")) + "\n")
+        db = _session_db(tmp_path, [])
+
+        result = CliRunner().invoke(
+            reconcile_command, ["tool-results", "--results", str(path), "--db", db]
+        )
+
+        assert result.exit_code == EXIT_UNABLE, result.output
+        assert "is damaged: line 1" in result.output, result.output
+        assert "MISSING" not in result.output

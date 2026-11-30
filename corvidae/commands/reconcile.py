@@ -19,11 +19,15 @@ monitor — not just my narration — can act on the answer:
     4  the command could not run: a missing results file, or a session
        database it cannot read
 
-A malformed line is counted and printed but never changes the exit code: while a
-daemon is writing, the final line of the results file is routinely mid-write, so
-treating one partial line as a failure would make every concurrent run noisy. A
-file where nothing could be read at all yields ``scanned == 0``, which is VACUOUS
-(code 3) — the run that proves nothing announces itself.
+A torn line is forgiven only at the unterminated tail of the results file, which
+is what a daemon mid-append looks like, and is printed as a counted malformed line.
+A torn line anywhere else is code 4: a record was destroyed, and the record it
+destroyed might be the undelivered one this command exists to go looking for.
+
+``scanned == 0`` (code 3, VACUOUS) means the file was readable and every record in
+the window answered no tool call — typically a store written before corvidae#1384.
+It does not mean the file could not be read; that is code 4, and the two are never
+the same answer.
 """
 
 from __future__ import annotations
@@ -38,6 +42,7 @@ import click
 
 from corvidae.reconcile import (
     DEFAULT_CLOCK_TOLERANCE_SECONDS,
+    ResultsFileBroken,
     DEFAULT_LATE_AFTER_SECONDS,
     PairingReport,
     pair_completions,
@@ -179,6 +184,14 @@ def tool_results(
             late_after=late_after,
             clock_tolerance=clock_tolerance,
         )
+    except ResultsFileBroken as exc:
+        # Damage in the body of the audit file: one line of the report is a hole,
+        # and the hole could be the missing delivery. Never answer "no gaps".
+        return unable(f"{results_path} is damaged: {exc}")
+    except sqlite3.ProgrammingError as exc:
+        # Our own SQL or binding mistake, not the operator's file. Reporting it as
+        # "cannot read" would send them to look at their database.
+        return unable(f"bug in corvidae.reconcile, not in {db_path}: {exc}")
     except sqlite3.DatabaseError as exc:
         # DatabaseError is sqlite3's base class: a file that is not a database,
         # a corrupt page, or a missing message_log. Exiting 1 here would report
@@ -198,7 +211,14 @@ def tool_results(
         payload["vacuous"] = report.is_vacuous
         payload["stalled"] = report.is_stalled
         payload["exit_code"] = code
-        click.echo(json.dumps(payload, indent=2, default=str))
+        try:
+            # allow_nan=False: a stray NaN in a report must not become the bare
+            # `Infinity` token that json.dumps would emit, because that is not
+            # valid JSON and a monitor parsing the stream would die on it.
+            text = json.dumps(payload, indent=2, default=str, allow_nan=False)
+        except ValueError as exc:
+            return unable(f"report contains a non-finite value, refusing JSON: {exc}")
+        click.echo(text)
     else:
         _print_report(report)
 
