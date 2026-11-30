@@ -27,6 +27,11 @@ ALLOWLIST: tuple[tuple[str, str, str], ...] = (
         "ReadOnlyProbe._attempt",
         "opens the database mode=ro",
     ),
+    (
+        "corvidae/reconcile.py",
+        "pair_completions",
+        "opens the database mode=ro; a CLI reconciliation the daemon never imports",
+    ),
     # Offline CLIs (run with the daemon stopped), exempt by the requirement.
     ("corvidae/commands/redact.py", "_message_cmd._run", "offline redact CLI"),
     ("corvidae/commands/redact.py", "_memory_cmd._run", "offline redact CLI"),
