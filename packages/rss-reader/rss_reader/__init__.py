@@ -40,6 +40,9 @@ drains its whole archive at ``max_items_per_poll`` items per cycle (measured on
 a 547-entry feed: 10 per cycle, watermark marching forward one decade at a
 time — corvidae#1280).
 
+Skipped items are not recorded as seen and the watermark does not pass them, so
+lowering or removing the bound re-offers them one cycle's worth at a time.
+
 prompt (optional string) is prepended to each item's notification text,
 followed by a blank line. The prompt is cut against max_payload_chars
 along with the item content, so a long prompt reduces the space available

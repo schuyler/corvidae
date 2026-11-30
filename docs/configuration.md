@@ -1521,7 +1521,7 @@ A malformed block fails startup naming the key and the value. The whole section 
 | `rss.targets` | list | — | Non-empty list of `transport:scope` channels to deliver to. Required. |
 | `rss.poll_interval` | string | `"30m"` | Duration string: `30s`, `20m`, `6h`, `1d`, `7d`, `1h30m`. |
 | `rss.max_items_per_poll` | integer | `10` | Cap on items delivered per cycle. Items beyond the cap are retried on the next cycle. |
-| `rss.max_age` | string | — | Hard ceiling on an item's age: anything published earlier than now minus this duration is never delivered, and neither is an item whose date cannot be read. Omit to deliver everything the watermark and seen list allow, which drains a newly added feed's archive at `rss.max_items_per_poll` items per cycle. |
+| `rss.max_age` | string | — | Hard ceiling on an item's age: anything published earlier than now minus this duration is never delivered, and neither is an item whose date cannot be read. Omit to deliver everything the watermark and seen list allow, which drains a newly added feed's archive at `rss.max_items_per_poll` items per cycle. Skipped items are not recorded as seen, so lowering or removing this re-offers them one cycle's worth at a time. |
 | `rss.max_payload_chars` | integer | `2000` | Max characters per item (title + link + summary). |
 | `rss.state_file` | path | `state/rss/seen.json` | Where seen guids are tracked. |
 
