@@ -19,6 +19,12 @@ monitor — not just my narration — can act on the answer:
     4  the command could not run: a missing results file, or a session
        database it cannot read
 
+Those are the codes this command chooses. 2 paths print a report-free failure and
+exit with click's own code, and an operator writing a monitor should know they
+collide: an interrupt (Ctrl-C) exits 1, which is also MISSING, and a usage error
+(`--late-after -5`, an unknown option) exits 2, which is also STALLED. Neither is
+a verdict about a delivery; distinguish them by the absence of a report line.
+
 A torn line is forgiven only at the unterminated tail of the results file, which
 is what a daemon mid-append looks like, and is printed as a counted malformed line.
 A torn line anywhere else is code 4: a record was destroyed, and the record it
@@ -316,10 +322,17 @@ def tool_results(
             pass
     except (OSError, UnicodeError) as exc:
         # Not a reader leaving: the write itself failed. `> file` on a full disk, a
-        # device error, a quota — or a stream that cannot encode the report, since
-        # `UnicodeEncodeError` is a `ValueError` and not an `OSError`, so on its own
-        # clause it would escape here. None of it is a verdict about anyone's
-        # delivery, and escaping would print a traceback and exit 1, which in this
-        # contract means "a completion has no delivery row".
+        # device error, a quota — none of that is a verdict about anyone's delivery,
+        # and escaping would print a traceback and exit 1, which in this contract
+        # means "a completion has no delivery row".
+        #
+        # `UnicodeError` is listed because it is a `ValueError`, not an `OSError`, so
+        # the clause above would not catch it. On the reachability: measured at
+        # 00:49:56 PST, the console script under `PYTHONIOENCODING=ascii:strict`
+        # writes non-ASCII descriptions as raw UTF-8 and never raises here, because
+        # click 8.5's writer ignores the declared encoding. So this half of the
+        # clause is insurance for a caller that redirects `click.echo` at a stream
+        # which does raise, not a fix for a live console path. Its test synthesizes
+        # the raise and says so.
         return unable(f"could not write the report: {type(exc).__name__}: {exc}")
     ctx.exit(code)

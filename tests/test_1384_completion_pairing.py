@@ -1259,6 +1259,10 @@ class TestReviewRoundFive:
         )
 
         assert seen, "the past-horizon lookup never ran, so this proves nothing"
+        # A tolerance check on the tolerance: `pytest.approx` defaults to rel=1e-6,
+        # which at epoch scale is about 1,800 s. `abs=` alone is pure absolute, and this
+        # line proves that rather than trusting the pytest manual.
+        assert seen[0] != pytest.approx(seen[0] + 5.0, abs=0.5)
         # Equality, not an upper bound: `<=` was satisfied by `_lookup_beyond(..., 0)`,
         # which re-scans the whole table and is the very cost this asserts against.
         assert seen[0] == pytest.approx(BASE + 10.0 + 30.0, abs=0.5), (
@@ -1355,3 +1359,6 @@ class TestReviewRoundFive:
         written = result.output + (getattr(result, "stderr", None) or "")
         assert result.exit_code == EXIT_UNABLE, written
         assert "could not write the report" in written, repr(written)
+        # Why 2 exception types are named on that clause: an `except OSError` alone
+        # cannot catch this, and a reader should not have to trust the comment.
+        assert not issubclass(UnicodeEncodeError, OSError)
