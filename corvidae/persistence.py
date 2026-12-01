@@ -47,7 +47,7 @@ _ALLOWED_JOURNAL_MODES = {"delete", "truncate", "persist", "memory", "wal", "off
 #: for an out-of-process writer such as an offline CLI. The markdown index uses
 #: the same value on its own index.db. Out-of-process tools (the goals and
 #: redact CLIs, reconsolidate) connect on their own.
-DEFAULT_BUSY_TIMEOUT_MS = 30_000
+DEFAULT_BUSY_TIMEOUT_MS = 5_000
 
 #: A wait outside this window is a mistake, not a policy: 0 or a negative value
 #: disables busy handling entirely (worse than the inherited 5 s), and SQLite
