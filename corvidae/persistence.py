@@ -10,9 +10,9 @@ Config:
       sqlite_journal_mode: wal      # SQLite journal mode (default "wal");
                                     # allowed values: delete, truncate, persist,
                                     # memory, wal, off
-      sqlite_busy_timeout_ms: 30000 # ms the write route's writer waits for an
+      sqlite_busy_timeout_ms: 5000 # ms the write route's writer waits for an
                                     # out-of-process writer's lock before giving up
-                                    # (default 30000); also the markdown index's
+                                    # (default 5000); also the markdown index's
                                     # wait. Must be 1..600000.
 """
 
