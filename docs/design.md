@@ -1164,7 +1164,7 @@ overran.
 
 | Connection | Opened by | Used for |
 |---|---|---|
-| writer (`PersistencePlugin.writer`) | `open_session_store`, plain `sqlite3`, `isolation_level=None`, `check_same_thread=False`, `busy_timeout` from `daemon.sqlite_busy_timeout_ms` (default 30000 ms, `DEFAULT_BUSY_TIMEOUT_MS`), set before the journal mode and schema | every write: persistence, scheduler, metrics, acp, memory, retention, goals, fork_log |
+| writer (`PersistencePlugin.writer`) | `open_session_store`, plain `sqlite3`, `isolation_level=None`, `check_same_thread=False`, `busy_timeout` from `daemon.sqlite_busy_timeout_ms` (default 5000 ms, `DEFAULT_BUSY_TIMEOUT_MS`), set before the journal mode and schema | every write: persistence, scheduler, metrics, acp, memory, retention, goals, fork_log |
 | reader (`PersistencePlugin.db`) | `open_session_store`, aiosqlite, `file:...?mode=ro` URI, `isolation_level=None` | every read; a write attempted on it fails with `attempt to write a readonly database` |
 | critique probe | `ReadOnlyProbe`, aiosqlite, `file:...?mode=ro` URI | read only |
 
