@@ -890,6 +890,30 @@ async def test_a_fork_that_fails_mid_flight_is_written_off_with_its_prompt(
         await _teardown(env)
 
 
+async def test_a_compaction_miss_is_one_skip_for_the_batch(tmp_path, caplog):
+    """#1402: the compaction costs the batch one row, like the deadline does."""
+    async def compacts(i, channel):
+        if i:
+            return
+        msgs = channel.conversation.messages
+        msgs.append(
+            {"role": "user", "content": "the compaction's cut", "_db_id": 88,
+             "_message_type": msgs[-1]["_message_type"]}
+        )
+        await env.plugin.before_compaction(channel=channel, compacted_ids=[], cut=0)
+
+    agent = RoundsForkAgent({"critique"}, text=KEYED_PREDICTIVE, on_request=compacts)
+    env = await _env_with(tmp_path, agent, with_held=True)
+    _watch_held(env)
+    caplog.set_level(logging.WARNING)
+    try:
+        await _judged_turn(env, "kbat2", TWO)
+        [text] = _warnings(caplog, "compacted while the fork ran")
+        assert "predictive" in text and "constrained" in text, text
+    finally:
+        await _teardown(env)
+
+
 def test_a_window_that_cannot_be_hashed_yields_no_key_rather_than_a_raise():
     """#1337: the key is computed on the way out of an exception handler, so it
     must not raise there -- a hash failure would replace the caught exception and

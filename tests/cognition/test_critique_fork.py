@@ -136,19 +136,19 @@ async def test_fork_miss_skips(tmp_path, caplog, agent, window_rowids, rowid, re
     (ForkRefused("tool call"), "ForkRefused"), (RuntimeError("down"), "RuntimeError"),
 ])
 async def test_failed_fork_skips_every_lens_in_it(tmp_path, caplog, error, kind):
-    """#320 as the one fork changes it (was test_failed_lens_skips_alone): the
-    selected lenses share one fork, so a failing fork skips each of them with
-    a warning naming the lens, trace and cause, makes no standalone call and
-    records no outcome."""
+    """#320 as the one fork changes it (was test_failed_lens_skips_alone), and as
+    the batch row changes it (#1402): the selected lenses share one fork, so a
+    failing fork is one skip naming every lens it carried, the trace and the
+    cause. It makes no standalone call and records no outcome."""
     agent = FakeForkAgent({"critique"}, text=FORK_VERDICT, error=error)
     with caplog.at_level(logging.WARNING, logger="corvidae.critique"):
         env, outcome = await _run(tmp_path, agent, ["predictive", "adversarial"])
     assert env.stub.chat_calls == []
     assert outcome is None
-    texts = [w for w in _warnings(caplog) if "skipped" in w]
-    assert len(texts) == 2
-    for lens, text in zip(["predictive", "adversarial"], texts):
-        assert lens in text and kind in text and "trace k " in text
+    [text] = [w for w in _warnings(caplog) if "skipped" in w]
+    for lens in ("predictive", "adversarial"):
+        assert lens in text, text
+    assert kind in text and "trace k " in text, text
 
 
 async def test_lens_missing_from_the_reply_skips_alone(tmp_path, caplog):

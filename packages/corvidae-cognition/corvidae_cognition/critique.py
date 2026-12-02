@@ -2357,10 +2357,12 @@ class CritiquePlugin(CorvidaePlugin):
                 )
                 parsed = _parse_json_block(result.text)
         except _ForkStale:
-            for lens in lenses:
-                self._skip_lens(
-                    channel, lens, trace_id, "the channel compacted while the fork ran",
-                    fork_sha=dispatched_sha)
+            # One fork carries every selected lens (#1226), so the compaction
+            # cost the batch one miss, not one per lens (#1402).
+            self._skip_lens(
+                channel, "+".join(lenses), trace_id,
+                "the channel compacted while the fork ran",
+                fork_sha=dispatched_sha)
             return None
         except Exception as exc:
             # Only the deadline's own expiry is a timeout miss; a TimeoutError
@@ -2382,12 +2384,12 @@ class CritiquePlugin(CorvidaePlugin):
                     channel, "+".join(lenses), trace_id, reason,
                     fork_sha=dispatched_sha)
                 return None
-            for lens in lenses:
-                self._skip_lens(
-                    channel, lens, trace_id,
-                    f"the fork failed or its reply was unusable ({type(exc).__name__})",
-                    fork_sha=dispatched_sha,
-                    exc_info=True,
+            # One row for the batch, as the branches above (#1402).
+            self._skip_lens(
+                channel, "+".join(lenses), trace_id,
+                f"the fork failed or its reply was unusable ({type(exc).__name__})",
+                fork_sha=dispatched_sha,
+                exc_info=True,
                 )
             return None
         elapsed = loop.time() - started
