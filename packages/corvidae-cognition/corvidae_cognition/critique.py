@@ -2373,8 +2373,14 @@ class CritiquePlugin(CorvidaePlugin):
                     else f"the channel stayed busy past critique.fork_timeout "
                          f"({timeout} s) after {waited:.3f}s")
                 # A busy-wait miss dispatched nothing, so it names no prompt.
-                for lens in lenses:
-                    self._skip_lens(channel, lens, trace_id, reason, fork_sha=dispatched_sha)
+                # One fork carries every selected lens (#1226), so the deadline
+                # expired for the batch, not for each lens in turn: logging a
+                # skip per lens made a fast lens read as a timeout whenever a
+                # batch-mate was slow (#1289). The batch is named the way the
+                # fork row names it, joined with "+".
+                self._skip_lens(
+                    channel, "+".join(lenses), trace_id, reason,
+                    fork_sha=dispatched_sha)
                 return None
             for lens in lenses:
                 self._skip_lens(

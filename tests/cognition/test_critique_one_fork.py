@@ -404,6 +404,28 @@ async def test_r5_5_fork_past_the_deadline_is_cancelled_and_a_miss(tmp_path, cap
         await _teardown(env)
 
 
+async def test_a_deadline_miss_is_one_skip_for_the_batch_not_one_per_lens(tmp_path, caplog):
+    """#1289: the fork carries every selected lens, so one expiry is one miss.
+
+    Logging a skip per lens made a fast lens read as a timeout whenever a
+    batch-mate was slow, and a per-lens rate computed from those lines was a
+    batch-survival rate wearing a lens's name.
+    """
+    async def hangs(i, channel):
+        await asyncio.sleep(3)
+
+    agent = RoundsForkAgent({"critique"}, text=KEYED_PREDICTIVE, on_request=hangs)
+    env = await _env_with(tmp_path, agent, config={"critique": {"fork_timeout": 0.05}})
+    caplog.set_level(logging.WARNING)
+    try:
+        await _judged_turn(env, "kbat", TWO)
+        [text] = _warnings(caplog, "exceeded critique.fork_timeout")
+        assert "predictive" in text and "constrained" in text, text
+        assert "predictive+constrained" in text or "constrained+predictive" in text
+    finally:
+        await _teardown(env)
+
+
 async def test_r5_5_a_channel_busy_past_the_deadline_is_a_miss(tmp_path, caplog, fast_poll):
     """R5.5 / I2: a channel that stays busy past the deadline never reaches
     the fork; the warning says the channel stayed busy, and names the key."""
