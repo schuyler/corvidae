@@ -1282,7 +1282,7 @@ attributes for the raw connection is outside the guarantee, which is against
 accidental wedging. Out-of-process writers (`corvidae redact`, `reconsolidate`,
 the `goals` CLI) keep `busy_timeout` and short transactions, and are exempt from
 the route. With a journal mode other than WAL, an unexhausted reader cursor can
-block the writer's `COMMIT` (up to `busy_timeout`, 30 s by default, longer
+block the writer's `COMMIT` (up to `busy_timeout`, 5 s by default, longer
 than the 5 s default deadline), so the unit fails or, more often, is revoked, with the ERROR
 naming its owner rather than the reader; WAL has no such
 conflict ([configuration.md](configuration.md#daemon--daemon-level-settings)).
