@@ -418,7 +418,12 @@ async def test_r7_real_subagent_on_one_head_finishes_with_its_parent(make_stack)
 
     await send(stack, stack.a, "GO_SUB")
     # Reply after the tool was enqueued, then reply after the subagent's result.
-    await until(lambda: len(sent_texts(stack.plugin.pm, OutboundMessage)) >= 2, "parent and subagent both finished")
+    await until(
+        lambda: len(sent_texts(stack.plugin.pm, OutboundMessage)) >= 2,
+        "parent and subagent both finished",
+        # 6 s was the harness default and two CI failures landed on it (#1377).
+        timeout=30.0,
+    )
 
     keys = [c.key for c in stack.session.calls]
     assert any(k is not None and k.startswith("subagent:") for k in keys)
