@@ -141,10 +141,14 @@ class GatedSession:
 async def until(pred: Callable[[], bool], what: str, timeout: float = 6.0) -> None:
     """Yield to the loop until ``pred()`` holds; no fixed delays."""
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
+    started = loop.time()
+    deadline = started + timeout
     while not pred():
         if loop.time() > deadline:
-            raise AssertionError(f"timed out waiting for {what}")
+            raise AssertionError(
+                f"timed out waiting for {what} after {loop.time() - started:.2f}s "
+                f"(budget {timeout:.1f}s)"
+            )
         await asyncio.sleep(0)
 
 
@@ -616,3 +620,17 @@ async def test_r13_usage_log_created_before_this_change_gains_lease_wait_ms_in_p
         ) as cursor:
             rows = await cursor.fetchall()
         assert rows == [("old", None), ("new", 12.5)]
+
+
+async def test_until_reports_how_long_it_waited_when_it_times_out() -> None:
+    """#1377: a timed-out wait states its elapsed time and its budget, so a CI
+    failure answers "how close was it" instead of needing a rerun to guess."""
+    with pytest.raises(AssertionError) as caught:
+        await until(lambda: False, "the thing", timeout=0.05)
+    message = str(caught.value)
+    assert "timed out waiting for the thing" in message
+    assert "after " in message and "s (budget 0.1s)" in message
+
+
+async def test_until_stays_silent_when_the_predicate_holds() -> None:
+    await until(lambda: True, "the thing", timeout=0.05)
