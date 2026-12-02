@@ -1,9 +1,7 @@
 """Shared fixtures for the cognition tests."""
 
-from importlib.util import find_spec
-
 import pytest
-from _optional_extras import _reason
+from _optional_extras import _reason, extra_importable
 from helpers import KERNEL_LLM_STAGES
 
 from corvidae.llm_plugin import LLMPlugin
@@ -33,18 +31,19 @@ def llm_stages_registered(monkeypatch):
 
     monkeypatch.setattr(LLMPlugin, "__init__", init)
 
+# Ignore the directory's modules before they are imported: they
+# `from corvidae_cognition …` at column 0, so anything that waits for collection
+# leaves a developer with the collection errors this exists to replace (#1353).
+# `extra_importable` rather than `find_spec`, because a package that is present
+# but broken must fail loudly instead of vanishing quietly.
+_PRESENT = extra_importable(MODULE)
+if not _PRESENT:
+    collect_ignore_glob = ["*.py"]
 
 
-def pytest_collection_modifyitems(items):
-    """Skip the whole directory when the `cognition` extra is not installed (#1353).
-
-    Without this, a checkout synced without `--extra cognition` gets a collection
-    error out of every module here rather than one line saying which extra is
-    missing. The reason comes from the shared table, so it names the same extra the
-    optional-extra guard does.
-    """
-    if find_spec(MODULE) is not None:
-        return
-    marker = pytest.mark.skip(reason=_reason(MODULE))
-    for item in items:
-        item.add_marker(marker)
+def pytest_configure(config):
+    """Say why the directory collected nothing, in one actionable line."""
+    if not _PRESENT:
+        config.issue_config_time_warning(
+            pytest.PytestWarning(_reason(MODULE)), stacklevel=2
+        )
