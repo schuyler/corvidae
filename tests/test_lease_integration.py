@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import re
 from collections import defaultdict
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
@@ -629,7 +630,12 @@ async def test_until_reports_how_long_it_waited_when_it_times_out() -> None:
         await until(lambda: False, "the thing", timeout=0.05)
     message = str(caught.value)
     assert "timed out waiting for the thing" in message
-    assert "after " in message and "s (budget 0.1s)" in message
+    # The number itself, not just its presence: a constant satisfies a
+    # substring check (#1409 follow-up 2). It cannot be below the budget, and
+    # anything measured outside the wait lands far above it.
+    match = re.search(r"after (\d+\.\d\d)s \(budget 0\.1s\)", message)
+    assert match, message
+    assert 0.05 <= float(match.group(1)) < 5.0, match.group(1)
 
 
 async def test_until_stays_silent_when_the_predicate_holds() -> None:
