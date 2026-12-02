@@ -12,6 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from _optional_extras import requires_extra
+
 REPO = Path(__file__).resolve().parents[1]
 TARGET = "tests/cognition/"
 
@@ -66,6 +68,7 @@ def test_the_directory_imports_nothing_when_the_extra_is_absent(tmp_path):
     assert proc.returncode == 5, output[-2000:]
 
 
+@requires_extra("corvidae_cognition")
 def test_the_directory_collects_with_the_extra_installed(tmp_path):
     """The control: the guard must not stand in the way when the extra is there.
 
