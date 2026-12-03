@@ -681,7 +681,7 @@ async def test_connect_sets_busy_timeout(tmp_path):
     try:
         async with db.execute("PRAGMA busy_timeout") as cursor:
             row = await cursor.fetchone()
-        assert row[0] == 30000
+        assert row[0] == 5000
     finally:
         await db.close()
 

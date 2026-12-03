@@ -1164,7 +1164,7 @@ class TestBusyTimeout:
         finally:
             await plugin.on_stop()
 
-        assert actual_ms == 30000
+        assert actual_ms == 5000
 
     async def test_the_configured_wait_reaches_the_writer(self, tmp_path):
         """daemon.sqlite_busy_timeout_ms is the writer connection's busy_timeout."""
