@@ -3194,12 +3194,7 @@ Results are kept in two places: an in-memory bounded deque (last
 `completed_task_buffer` entries, serving `task_status` and the fast path of
 `task_result`) and, when `daemon.task_results_path` is set, a JSONL audit
 file — one record per completion, `{"ts", "task_id", "channel",
-"description", "result", "tool_call_id"}` — that outlives the deque and a
-daemon restart. `tool_call_id` is null when the task answered no tool call, and
-is the key that pairs a completion to the `role: tool` row which delivered it, so
-"finished but never delivered" can be answered by query rather than inferred from
-a missing notification (corvidae#1384). Records written before the key existed
-have it absent, which is unknown rather than a gap.
+"description", "result"}` — that outlives the deque and a daemon restart.
 `TaskQueue.get_result(task_id)` serves the fast path from the deque and
 falls back to a file scan; the `task_result` tool runs the deque leg on the
 event-loop thread and the file leg off it, because the worker appends to (and
