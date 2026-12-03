@@ -7,8 +7,10 @@ embedding client stands in for the ``llm`` stanza's ``embedding`` stage.
 """
 
 import hashlib
+import inspect
 
 import pytest
+from corvidae.persistence import DEFAULT_BUSY_TIMEOUT_MS
 from corvidae_cognition.markdown_recall.index import (
     Hit,
     MarkdownIndex,
@@ -681,9 +683,17 @@ async def test_connect_sets_busy_timeout(tmp_path):
     try:
         async with db.execute("PRAGMA busy_timeout") as cursor:
             row = await cursor.fetchone()
-        assert row[0] == 30000
+        assert row[0] == DEFAULT_BUSY_TIMEOUT_MS
     finally:
         await db.close()
+
+
+def test_the_index_defaults_to_the_session_writers_constant() -> None:
+    """#1416: a literal here would let a change to the session writer's default
+    reach consolidation writes unseen, which is the failure #1211 recorded. Pin
+    the inheritance itself, not the number."""
+    default = inspect.signature(MarkdownIndex.__init__).parameters["busy_timeout_ms"].default
+    assert default is DEFAULT_BUSY_TIMEOUT_MS
 
 
 async def test_busy_timeout_ms_is_configurable_per_writer(tmp_path):
