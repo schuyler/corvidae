@@ -21,9 +21,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: image-${{ github.ref }}
-  # Only PR runs may cancel each other: cancelling a main run loses the
-  # sha-<commit> tag for a commit that is already on main (#983).
+  # A group allows one running plus one pending run, so a shared group let a
+  # third push replace a pending main run and lose that commit's sha-<commit>
+  # tag (#983, #1420). Push runs therefore get a group per commit; PR runs
+  # share one per ref, where superseding is what we want.
+  group: image-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
