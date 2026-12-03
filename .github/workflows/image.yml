@@ -63,6 +63,12 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Publish serialises per ref: the workflow-level group is per commit so
+    # builds don't displace each other, which would otherwise let two publishes
+    # race on the `latest` tag (#1421 review).
+    concurrency:
+      group: image-publish-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write # lets this job's GITHUB_TOKEN push to ghcr.io
