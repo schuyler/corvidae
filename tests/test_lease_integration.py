@@ -628,13 +628,15 @@ async def test_r13_usage_log_created_before_this_change_gains_lease_wait_ms_in_p
         assert rows == [("old", None), ("new", 12.5)]
 
 
-async def test_until_reports_how_long_it_waited_when_it_times_out() -> None:
+@pytest.mark.parametrize("budget", [0.2, 2.0])
+async def test_until_reports_how_long_it_waited_when_it_times_out(budget: float) -> None:
     """#1377: a timed-out wait states its elapsed time and its budget, so a CI
-    failure answers "how close was it" instead of needing a rerun to guess."""
-    # Half a second, not 0.05: the message prints the budget to one decimal, so
-    # a 0.05 budget renders as "0.1" and a wrong figure can hide behind it
-    # (#1412). At 0.5 the printed budget cannot be mistaken for a short wait.
-    budget = 0.5
+    failure answers "how close was it" instead of needing a rerun to guess.
+
+    Two budgets, because one band cannot tell a measured figure from a constant
+    that happens to land inside it (#1412): 1.00 satisfies a 0.5 s band's upper
+    reaches. No single constant satisfies both of these.
+    """
     with pytest.raises(AssertionError) as caught:
         await until(lambda: False, "the thing", timeout=budget)
     message = str(caught.value)
