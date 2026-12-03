@@ -84,6 +84,12 @@ pinned Playwright and Chromium; runs `tests/test_web_render_smoke.py` and
 `tests/test_context_panel/test_render_smoke.py` and fails
 if it skips). It doesn't run the harness or `--run-eval`.
 
+A fifth workflow, `.github/workflows/image.yml`, builds the container image on
+PRs whose paths match its filter and publishes it to GHCR from `main` and `v*`
+tags. Its build job is read-only; publishing is a separate job that only runs
+off pull requests, and only PR runs may cancel each other, so a commit already
+on `main` keeps its `sha-<commit>` tag.
+
 `tool.pytest.ini_options` sets a global `timeout = 15`. Every async test inherits
 it — this is the hang safety net AGENTS.md calls for, so don't disable it. If a
 test legitimately needs longer, mark that test rather than raising the global.
