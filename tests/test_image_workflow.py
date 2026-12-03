@@ -32,9 +32,19 @@ def test_the_publish_job_is_gated_off_pull_requests() -> None:
     assert jobs["publish"]["needs"] == "build"
 
 
+def test_publish_serialises_per_ref() -> None:
+    """Per-commit groups on the workflow leave two publishes free to race on
+    ``latest``; the publish job's own group is what orders them (#1421)."""
+    publish = _workflow()["jobs"]["publish"]["concurrency"]
+    assert publish["group"] == "image-publish-${{ github.ref }}"
+    assert publish["cancel-in-progress"] is False
+
+
 def test_push_runs_get_a_concurrency_group_per_commit() -> None:
     """A shared group allows one running plus one pending run, so a third push
     replaced a pending main run and dropped its tag (#1420)."""
     concurrency = _workflow()["concurrency"]
-    assert "github.sha" in concurrency["group"]
+    assert concurrency["group"] == (
+        "image-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}"
+    )
     assert concurrency["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
