@@ -631,16 +631,24 @@ async def test_r13_usage_log_created_before_this_change_gains_lease_wait_ms_in_p
 async def test_until_reports_how_long_it_waited_when_it_times_out() -> None:
     """#1377: a timed-out wait states its elapsed time and its budget, so a CI
     failure answers "how close was it" instead of needing a rerun to guess."""
+    # Half a second, not 0.05: the message prints the budget to one decimal, so
+    # a 0.05 budget renders as "0.1" and a wrong figure can hide behind it
+    # (#1412). At 0.5 the printed budget cannot be mistaken for a short wait.
+    budget = 0.5
     with pytest.raises(AssertionError) as caught:
-        await until(lambda: False, "the thing", timeout=0.05)
+        await until(lambda: False, "the thing", timeout=budget)
     message = str(caught.value)
     assert "timed out waiting for the thing" in message
     # The number itself, not just its presence: a constant satisfies a
-    # substring check (#1409 follow-up 2). It cannot be below the budget, and
-    # anything measured outside the wait lands far above it.
-    match = re.search(r"after (\d+\.\d\d)s \(budget 0\.1s\)", message)
+    # substring check (#1409 follow-up 2). Both edges are tied to the fixture
+    # (#1412): below the budget would mean the deadline fired early, and more
+    # than a second over it would mean the figure came from outside the wait.
+    match = re.search(rf"after (\d+\.\d\d)s \(budget {budget:.1f}s\)", message)
     assert match, message
-    assert 0.05 <= float(match.group(1)) < 5.0, match.group(1)
+    elapsed = float(match.group(1))
+    # A multiple, not a slack literal, so the bound stays a ratio if the
+    # fixture's budget moves (#1412).
+    assert budget <= elapsed < budget * 3, elapsed
 
 
 async def test_until_stays_silent_when_the_predicate_holds() -> None:
