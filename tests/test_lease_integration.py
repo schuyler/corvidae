@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import re
+import time
 from collections import defaultdict
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
@@ -649,6 +650,25 @@ async def test_until_reports_how_long_it_waited_when_it_times_out() -> None:
     # A multiple, not a slack literal, so the bound stays a ratio if the
     # fixture's budget moves (#1412).
     assert budget <= elapsed < budget * 3, elapsed
+
+
+async def test_the_reported_elapsed_is_measured_rather_than_restated() -> None:
+    """#1377: on a deadline-hitting wait the elapsed is about equal to the
+    budget, so a message that printed the budget instead of the measurement
+    passes every fixture band (found reviewing #1414). Blocking the loop inside
+    the predicate forces the figure above the budget, which only a measured
+    elapsed can be."""
+    budget = 0.2
+
+    def blocking() -> bool:
+        time.sleep(0.3)
+        return False
+
+    with pytest.raises(AssertionError) as caught:
+        await until(blocking, "the thing", timeout=budget)
+    match = re.search(rf"after (\d+\.\d\d)s \(budget {budget:.1f}s\)", str(caught.value))
+    assert match, str(caught.value)
+    assert float(match.group(1)) > budget + 0.05, match.group(1)
 
 
 async def test_until_stays_silent_when_the_predicate_holds() -> None:
