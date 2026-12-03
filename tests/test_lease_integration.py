@@ -646,7 +646,9 @@ async def test_until_reports_how_long_it_waited_when_it_times_out() -> None:
     match = re.search(rf"after (\d+\.\d\d)s \(budget {budget:.1f}s\)", message)
     assert match, message
     elapsed = float(match.group(1))
-    assert budget <= elapsed < budget + 1.0, elapsed
+    # A multiple, not a slack literal, so the bound stays a ratio if the
+    # fixture's budget moves (#1412).
+    assert budget <= elapsed < budget * 3, elapsed
 
 
 async def test_until_stays_silent_when_the_predicate_holds() -> None:
