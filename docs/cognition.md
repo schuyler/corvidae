@@ -983,8 +983,12 @@ FROM memory WHERE prompt_hash LIKE 'abcdef123456%';
 
 `memory` (records, with `indexed`, `superseded_by`, `redacted`, and
 `embedded` columns, the stamp columns `prompt_hash`, `mode`,
-`model` and `trigger`, and `merged_foreign`, set on a near-dup survivor that
-holds another channel's record, #627), `memory_prompt` (`hash`, `text`: each distinct instruction text
+`model` and `trigger`, `merged_foreign`, set on a near-dup survivor that
+holds another channel's record, #627, and `refs`, a JSON list of the
+`{kind, id}` identifiers the summary carried — `code`, `issue`, `sha`,
+`time`, #1381 — extracted by code rather than asked of the summarizer, so a
+rewrite that drops a pointer from the prose leaves it on the record and a
+near-dup merge unions both sides' lists), `memory_prompt` (`hash`, `text`: each distinct instruction text
 once), `consolidation_watermark`, `embedding_meta`,
 `memory_fts` (external-content FTS5, trigram tokenizer, with insert/update sync triggers; no
 delete trigger — memory rows are never deleted), `memory_vec` (vec0,
