@@ -11,7 +11,24 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from corvidae_cognition.memory import extract_refs, merge_refs
+
+def _vec_importable() -> bool:
+    """True when the vector path can actually load — the plugin's own test, so
+    a package that is present but unimportable counts as absent."""
+    try:
+        import sqlite_vec  # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
+# The near-dup merge that replaces one record with another needs the vector
+# path; the cognition-fts job runs without it and has no merge to exercise,
+# so this skips there rather than passing on a weaker assertion.
+needs_vec = pytest.mark.skipif(not _vec_importable(), reason="sqlite-vec unavailable")
 
 from .test_memory_consolidation import (
     build_consolidation_env,
@@ -79,6 +96,7 @@ class TestConsolidationKeepsPointers:
         assert {"kind": "sha", "id": "104a521"} in refs[0]
         await db.close()
 
+    @needs_vec
     async def test_a_rewrite_that_omits_a_pointer_keeps_it_on_the_record(self):
         """The failure the issue walks: the successor's prose drops the sha,
         and nothing else remembers it."""
@@ -98,19 +116,12 @@ class TestConsolidationKeepsPointers:
         assert len(refs) == 2, "the second consolidation must add a row, or the test is vacuous"
         successor = refs[-1]
         assert {"kind": "issue", "id": "1313"} in successor
-        if memory._vec_available:
-            # The near-dup merge replaced the first record with the second, so
-            # the pointer has to be carried across or it is gone.
-            assert {"kind": "sha", "id": "104a521"} in successor, (
-                "the identifier the rewrite dropped from the prose must "
-                "survive on the record, or the loss is silent again"
-            )
-        else:
-            # Without sqlite-vec there is no near-dup merge: the second
-            # consolidation adds a record rather than replacing one, so
-            # nothing is dropped and the first record still holds its own
-            # identifiers.
-            assert {"kind": "sha", "id": "104a521"} in refs[0]
+        # The merge replaced the first record with the second, so the pointer
+        # has to be carried across or it is gone from the record entirely.
+        assert {"kind": "sha", "id": "104a521"} in successor, (
+            "the identifier the rewrite dropped from the prose must survive "
+            "on the record, or the loss is silent again"
+        )
         await db.close()
 
 
