@@ -125,4 +125,7 @@ jobs:
           TAGS: ${{ needs.build.outputs.tags }}
         run: |
           set -eu
+          # An empty tag list must fail, not exit green having pushed nothing:
+          # `verify` guards this on PRs and this job only runs off them.
+          test -n "$TAGS"
           for tag in $TAGS; do docker push "$tag"; done

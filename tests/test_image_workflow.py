@@ -59,6 +59,15 @@ def test_the_image_is_built_once_and_handed_off() -> None:
     assert publish_builds == [], "publish must push the built tarball, not rebuild"
 
 
+def test_publish_fails_when_the_tag_list_is_empty() -> None:
+    """`verify` guards the empty tag list on PRs; `publish` runs only off them,
+    so it needs its own guard or it exits green having pushed nothing."""
+    jobs = _workflow()["jobs"]
+    push_steps = [s for s in jobs["publish"]["steps"] if s.get("name") == "Push every tag"]
+    assert len(push_steps) == 1
+    assert 'test -n "$TAGS"' in push_steps[0]["run"]
+
+
 def test_publish_serialises_per_ref() -> None:
     """Per-commit groups on the workflow leave two publishes free to race on
     ``latest``; the publish job's own group is what orders them (#1421)."""
