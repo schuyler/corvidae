@@ -83,6 +83,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 import time
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable
@@ -1526,6 +1527,69 @@ class RubricPrior:
 # Schema DDL (bootstrap-mapping §4.11–4.12)
 # ---------------------------------------------------------------------------
 
+# Distinctive identifiers a memory's prose carries (#1381). Prose paraphrases
+# freely across a rewrite and these do not, so they are the part worth keeping
+# as data: a consolidation that drops one from the summary then loses it from
+# the text but not from the record.
+_REF_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("code", re.compile(r"`([^`\n]{1,80})`")),
+    ("issue", re.compile(r"#(\d{1,6})")),
+    ("sha", re.compile(r"\b([0-9a-f]{7,40})\b")),
+    ("time", re.compile(r"\b(\d{1,2}:\d{2}:\d{2})\b")),
+)
+
+
+def extract_refs(summary: str) -> list[dict[str, str]]:
+    """Return the identifiers in ``summary`` as ``{"kind", "id"}`` dicts.
+
+    Order follows first appearance and repeats collapse, so two summaries of
+    the same text produce the same list. Extraction is code rather than an
+    instruction to the summarizer: a guarantee that rests on a model obeying
+    a prompt is a mitigation, not a record (#1381).
+    """
+    found: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for kind, pattern in _REF_PATTERNS:
+        for match in pattern.finditer(summary):
+            key = (kind, match.group(1))
+            if key not in seen:
+                seen.add(key)
+                found.append({"kind": kind, "id": match.group(1)})
+    return found
+
+
+def merge_refs(*lists: str | None) -> str:
+    """Union JSON ``refs`` lists, preserving first-seen order (#1381).
+
+    A near-duplicate merge holds two memories' identifiers, and consolidation
+    carries the predecessors' forward: dropping one because the newer prose
+    omitted it is exactly the loss this column exists to prevent. NULL and
+    malformed input are skipped rather than raised on, since old rows read
+    NULL after the migration and a write must not fail over an audit column.
+    """
+    out: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for raw in lists:
+        if not raw:
+            continue
+        try:
+            entries = json.loads(raw)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            kind, ident = entry.get("kind"), entry.get("id")
+            if not isinstance(kind, str) or not isinstance(ident, str):
+                continue
+            if (kind, ident) not in seen:
+                seen.add((kind, ident))
+                out.append({"kind": kind, "id": ident})
+    return json.dumps(out)
+
+
 MEMORY_DDL = """
 CREATE TABLE IF NOT EXISTS memory (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1548,7 +1612,8 @@ CREATE TABLE IF NOT EXISTS memory (
     mode TEXT,                          -- fork | standalone | raw | direct; NULL = unknown (pre-stamp)
     model TEXT,                         -- model the consolidation call was sent with
     trigger TEXT,                       -- compaction | idle | turn | eval | reconsolidate; NULL = direct/pre-#633
-    merged_foreign INTEGER NOT NULL DEFAULT 0 -- 1 = holds another channel's record via near-dup merge (#627)
+    merged_foreign INTEGER NOT NULL DEFAULT 0, -- 1 = holds another channel's record via near-dup merge (#627)
+    refs TEXT                           -- JSON [{kind, id}]: identifiers the prose carried (#1381)
 )
 """
 
@@ -3191,8 +3256,9 @@ class MemoryPlugin(CorvidaePlugin):
         result = cur.execute(
             "INSERT INTO memory (channel_id, created_at, summary, "
             "importance, topic_tags, participants, "
-            "msg_id_start, msg_id_end, embedded, prompt_hash, mode, model, trigger) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "msg_id_start, msg_id_end, embedded, prompt_hash, mode, model, trigger, "
+            "refs) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 channel_id,
                 created_at,
@@ -3207,6 +3273,10 @@ class MemoryPlugin(CorvidaePlugin):
                 stamp.mode,
                 stamp.model,
                 stamp.trigger,
+                # #1381: the identifiers this summary carries, kept as data so
+                # a later rewrite that drops one from the prose does not erase
+                # it from the record.
+                json.dumps(extract_refs(summary)),
             ),
         )
         memory_id = result.lastrowid
@@ -3263,14 +3333,15 @@ class MemoryPlugin(CorvidaePlugin):
         if dup_old_id is not None:
             old_rows = cur.execute(
                 "SELECT retrieval_count, last_retrieved_at, importance, "
-                "msg_id_start, msg_id_end, created_at, merged_foreign "
+                "msg_id_start, msg_id_end, created_at, merged_foreign, refs "
                 "FROM memory WHERE id = ?",
                 (dup_old_id,),
             ).rows
             old_row = old_rows[0] if old_rows else None
             if old_row is not None:
                 (old_rc, old_lra, old_importance,
-                 old_start, old_end, old_created, old_foreign) = old_row
+                 old_start, old_end, old_created, old_foreign,
+                 old_refs) = old_row
                 # The survivor holds another channel's content if this merge
                 # crosses channels or the old record already did (#627).
                 merged_foreign = 1 if (dup_cross_channel or old_foreign) else 0
@@ -3301,11 +3372,15 @@ class MemoryPlugin(CorvidaePlugin):
                     "  ELSE MAX(last_retrieved_at, ?) "
                     "END, "
                     "msg_id_start = ?, msg_id_end = ?, created_at = ?, "
-                    "merged_foreign = ? "
+                    "merged_foreign = ?, refs = ? "
                     "WHERE id = ?",
                     (inherited_rc, new_importance,
                      new_lra, new_lra, new_lra,
-                     new_start, new_end, new_created, merged_foreign, memory_id),
+                     new_start, new_end, new_created, merged_foreign,
+                     # #1381: a merge holds both records' identifiers; the
+                     # newer prose omitting one is the loss to prevent.
+                     merge_refs(old_refs, json.dumps(extract_refs(summary))),
+                     memory_id),
                 )
                 # Supersede the old record
                 cur.execute(
