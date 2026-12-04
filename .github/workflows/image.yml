@@ -29,11 +29,16 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Builds once. The tarball is the handoff: `verify` loads it on pull
+  # requests, `publish` loads and pushes it on main and tags, so neither
+  # rebuilds the tree (#1420 item 2).
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
+    outputs:
+      tags: ${{ steps.meta.outputs.tags }}
     steps:
       - uses: actions/checkout@v5
       - uses: docker/setup-buildx-action@v4
@@ -52,8 +57,38 @@ jobs:
           push: false
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=docker,dest=/tmp/image.tar
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image
+          path: /tmp/image.tar
+          retention-days: 1
+
+  # Pull requests exercise the handoff `publish` depends on, without pushing:
+  # a bad load or tag list fails here rather than on main (#1420).
+  verify:
+    needs: build
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: image
+          path: /tmp
+      - name: Load the image the publish job would push
+        run: docker load -i /tmp/image.tar
+      - name: Show the tags it would push
+        env:
+          TAGS: ${{ needs.build.outputs.tags }}
+        run: |
+          set -eu
+          test -n "$TAGS"
+          printf '%s\n' "$TAGS"
 
   # Separate job so pull-request runs never hold packages: write (#983). It
   # rebuilds from the cache the build job just wrote, so the second pass is
@@ -73,27 +108,24 @@ jobs:
       contents: read
       packages: write # lets this job's GITHUB_TOKEN push to ghcr.io
     steps:
-      - uses: actions/checkout@v5
-      - uses: docker/setup-buildx-action@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: image
+          path: /tmp
+      - name: Load the built image
+        run: docker load -i /tmp/image.tar
       - name: Log in to GHCR
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - id: meta
-        uses: docker/metadata-action@v6
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=sha
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-      - uses: docker/build-push-action@v7
-        with:
-          context: .
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
+      - name: Push every tag
+        env:
+          TAGS: ${{ needs.build.outputs.tags }}
+        run: |
+          set -eu
+          # An empty tag list must fail, not exit green having pushed nothing:
+          # `verify` guards this on PRs and this job only runs off them.
+          test -n "$TAGS"
+          for tag in $TAGS; do docker push "$tag"; done
