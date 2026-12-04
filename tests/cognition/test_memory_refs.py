@@ -98,10 +98,19 @@ class TestConsolidationKeepsPointers:
         assert len(refs) == 2, "the second consolidation must add a row, or the test is vacuous"
         successor = refs[-1]
         assert {"kind": "issue", "id": "1313"} in successor
-        assert {"kind": "sha", "id": "104a521"} in successor, (
-            "the identifier the rewrite dropped from the prose must survive "
-            "on the record, or the loss is silent again"
-        )
+        if memory._vec_available:
+            # The near-dup merge replaced the first record with the second, so
+            # the pointer has to be carried across or it is gone.
+            assert {"kind": "sha", "id": "104a521"} in successor, (
+                "the identifier the rewrite dropped from the prose must "
+                "survive on the record, or the loss is silent again"
+            )
+        else:
+            # Without sqlite-vec there is no near-dup merge: the second
+            # consolidation adds a record rather than replacing one, so
+            # nothing is dropped and the first record still holds its own
+            # identifiers.
+            assert {"kind": "sha", "id": "104a521"} in refs[0]
         await db.close()
 
 
