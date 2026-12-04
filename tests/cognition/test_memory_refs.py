@@ -12,7 +12,10 @@ from __future__ import annotations
 import json
 
 import pytest
-from corvidae_cognition.memory import extract_refs, merge_refs
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory import extract_refs, merge_refs
 
 from .test_memory_consolidation import (
     build_consolidation_env,
