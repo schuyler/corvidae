@@ -12,8 +12,14 @@ from __future__ import annotations
 import json
 
 import pytest
-
 from corvidae_cognition.memory import extract_refs, merge_refs
+
+from .test_memory_consolidation import (
+    build_consolidation_env,
+    entries_reply,
+    seed_dialog,
+)
+
 
 def _vec_importable() -> bool:
     """True when the vector path can actually load — the plugin's own test, so
@@ -29,12 +35,6 @@ def _vec_importable() -> bool:
 # path; the cognition-fts job runs without it and has no merge to exercise,
 # so this skips there rather than passing on a weaker assertion.
 needs_vec = pytest.mark.skipif(not _vec_importable(), reason="sqlite-vec unavailable")
-
-from .test_memory_consolidation import (
-    build_consolidation_env,
-    entries_reply,
-    seed_dialog,
-)
 
 
 async def fetch_refs(db, memory_id: int | None = None) -> list[list[dict]]:
