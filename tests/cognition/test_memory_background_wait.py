@@ -57,6 +57,21 @@ class TestBoundedWait:
         # (#1363, measured — an earlier guess that they survived was wrong).
         assert task.cancelled() is True
 
+    async def test_none_waits_for_a_task_that_outlives_the_default(self):
+        """`timeout=None` means wait, not skip: a task slower than any deadline
+        is still awaited to completion. `scripts/eval_memory.py` is the caller
+        that asks for this."""
+        async def slow():
+            await asyncio.sleep(0.2)
+
+        plugin = make_plugin()
+        task = asyncio.create_task(slow(), name="slow-consolidation")
+        plugin._tasks.add(task)
+        task.add_done_callback(plugin._tasks.discard)
+        await plugin.wait_for_background_tasks(timeout=None)
+        assert task.done()
+        assert not task.cancelled()
+
     async def test_a_task_that_raises_is_collected_not_hung(self):
         """`return_exceptions=True` is kept: the drain returns, and the failure
         is reported by the task's own done callback instead of here."""
