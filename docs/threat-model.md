@@ -1591,6 +1591,19 @@ line is plain text in the result, with no kernel header at all.
   no longer depends on the funnel (#1176); it also removes the admission
   policy, so held text is admitted unbudgeted (finding 3).
 
+- The Signal inbound path logs a drop at INFO when a text-less, attachment-less
+  envelope falls out of Rule 4 (`corvidae/channels/signal.py`, #1378, #1380).
+  The envelope's sender is untrusted input reaching the log for the first time,
+  so the line carries `_mask_number` only — the last four digits of the E.164,
+  or `***` when that is all there is — and never the number itself, the message
+  text, a group id or an attachment name. Rules 1 to 3 stay at DEBUG with the
+  reason in the code: a text DM cannot fall out of them, so promoting them would
+  log every read receipt. What this buys is that "was the message dropped on my
+  side?" is answerable from `state/corvidae.log` at the shipped `INFO` level;
+  what it costs is that the operator's log now names the last four digits of
+  every sender whose envelope was empty, which is a wider audience for those
+  four digits than `message_log` (keyed by ACI) had.
+
 - Passive retrieval joins the vector search with a keyword search (#666),
   so a record that names a person, project or identifier surfaces whenever
   a query names it. Since #409 a record the keyword search found is gated
