@@ -2674,12 +2674,24 @@ class MemoryPlugin(CorvidaePlugin):
             # every other caller gets the deadline above.
             await self._drain_background_tasks()
             return
+        # Names taken before the drain: by the time the deadline fires, the
+        # cancelled tasks have run their done callbacks and left the set, so
+        # reading it inside the handler would name nothing.
+        seen = {task.get_name() for task in self._tasks}
         try:
             await asyncio.wait_for(self._drain_background_tasks(), timeout)
         except TimeoutError:
-            pending = ", ".join(
-                sorted(task.get_name() for task in self._tasks)
-            ) or "(none left: a done callback is still pending)"
+            # Cancel what is still tracked, not what the gather held: the drain
+            # gathers a snapshot, so a task spawned during it is in the set but
+            # not in the cancelled gather (#1435). Doing it here closes the
+            # snapshot window too, and leaves nothing running behind the raise.
+            leftovers = [task for task in self._tasks if not task.done()]
+            for task in leftovers:
+                task.cancel()
+            if leftovers:
+                await asyncio.gather(*leftovers, return_exceptions=True)
+            seen.update(task.get_name() for task in leftovers)
+            pending = ", ".join(sorted(seen))
             raise TimeoutError(
                 f"memory: background tasks still running after {timeout}s: {pending}"
             ) from None

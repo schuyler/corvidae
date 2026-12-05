@@ -88,6 +88,35 @@ class TestBoundedWait:
             assert task.get_name() in message
             assert task.cancelled() is True
 
+    async def test_a_task_spawned_during_the_drain_is_cancelled_too(self):
+        """The escape #1435 reports: the drain gathers a snapshot, so a task
+        added to ``_tasks`` while it is awaited was never in the cancelled
+        gather and outlived the deadline. Deterministic: the first task adds
+        the second while the drain waits on it."""
+        async def late():
+            await asyncio.Event().wait()
+
+        created: list[asyncio.Task] = []
+
+        async def first(plugin):
+            spawned = asyncio.create_task(late(), name="late")
+            created.append(spawned)
+            plugin._tasks.add(spawned)
+            await asyncio.Event().wait()
+
+        plugin = make_plugin()
+        head = asyncio.create_task(first(plugin), name="head")
+        plugin._tasks.add(head)
+        with pytest.raises(TimeoutError) as caught:
+            await plugin.wait_for_background_tasks(timeout=0.05)
+        message = str(caught.value)
+        assert "late" in message
+        assert "head" in message
+        assert head.cancelled() is True
+        # The late spawn is the point: tracked during the drain, so it was in
+        # no gather, and it must still end cancelled rather than outlive us.
+        assert created[0].cancelled() is True
+
     async def test_a_task_that_raises_is_collected_not_hung(self):
         """`return_exceptions=True` is kept: the drain returns, and the failure
         is reported by the task's own done callback instead of here."""
