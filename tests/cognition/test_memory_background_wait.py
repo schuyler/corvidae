@@ -1,0 +1,103 @@
+"""#1363: the background drain gives up with a message instead of hanging.
+
+The red `full` on `main` that opened the issue had no `FAILED` line: pytest's
+global timeout killed the run inside `wait_for_background_tasks`, and every
+verdict after it was discarded. These tests pin the deadline.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory import MemoryPlugin
+
+
+def make_plugin() -> MemoryPlugin:
+    """A plugin with only the task set the drain reads."""
+    plugin = object.__new__(MemoryPlugin)
+    plugin._tasks = set()
+    return plugin
+
+
+class TestBoundedWait:
+    async def test_no_tasks_returns_at_once(self):
+        plugin = make_plugin()
+        await asyncio.wait_for(plugin.wait_for_background_tasks(timeout=1.0), 2.0)
+
+    async def test_a_finishing_task_drains(self):
+        async def quick():
+            await asyncio.sleep(0)
+
+        plugin = make_plugin()
+        task = asyncio.create_task(quick())
+        plugin._tasks.add(task)
+        task.add_done_callback(plugin._tasks.discard)
+        await asyncio.wait_for(plugin.wait_for_background_tasks(timeout=5.0), 6.0)
+        assert not plugin._tasks
+
+    async def test_a_task_that_never_finishes_raises_and_names_it(self):
+        """The case that killed the run: it must fail here, in one test, with
+        the task's name in the message."""
+        async def never():
+            await asyncio.Event().wait()
+
+        plugin = make_plugin()
+        task = asyncio.create_task(never(), name="stuck-backfill")
+        plugin._tasks.add(task)
+        with pytest.raises(TimeoutError) as caught:
+            await plugin.wait_for_background_tasks(timeout=0.05)
+        assert "stuck-backfill" in str(caught.value)
+        assert "0.05s" in str(caught.value)
+        # The deadline cancels the tasks: `gather` propagates the cancellation
+        # from the drain, so they do not keep running detached after the raise
+        # (#1363, measured — an earlier guess that they survived was wrong).
+        assert task.cancelled() is True
+
+    async def test_none_waits_for_a_task_that_outlives_the_default(self):
+        """`timeout=None` means wait, not skip: a task slower than any deadline
+        is still awaited to completion. `scripts/eval_memory.py` is the caller
+        that asks for this."""
+        async def slow():
+            await asyncio.sleep(0.2)
+
+        plugin = make_plugin()
+        task = asyncio.create_task(slow(), name="slow-consolidation")
+        plugin._tasks.add(task)
+        task.add_done_callback(plugin._tasks.discard)
+        await plugin.wait_for_background_tasks(timeout=None)
+        assert task.done()
+        assert not task.cancelled()
+
+    async def test_several_stuck_tasks_are_all_named_and_all_cancelled(self):
+        """The deadline has to reach every tracked task, not just the first
+        one the drain happened to await (#1363)."""
+        async def never():
+            await asyncio.Event().wait()
+
+        plugin = make_plugin()
+        tasks = [asyncio.create_task(never(), name=f"stuck-{i}") for i in range(3)]
+        plugin._tasks.update(tasks)
+        with pytest.raises(TimeoutError) as caught:
+            await plugin.wait_for_background_tasks(timeout=0.05)
+        message = str(caught.value)
+        for task in tasks:
+            assert task.get_name() in message
+            assert task.cancelled() is True
+
+    async def test_a_task_that_raises_is_collected_not_hung(self):
+        """`return_exceptions=True` is kept: the drain returns, and the failure
+        is reported by the task's own done callback instead of here."""
+        async def boom():
+            raise RuntimeError("backfill failed")
+
+        plugin = make_plugin()
+        task = asyncio.create_task(boom())
+        plugin._tasks.add(task)
+        task.add_done_callback(plugin._tasks.discard)
+        await asyncio.wait_for(plugin.wait_for_background_tasks(timeout=5.0), 6.0)
+        assert task.done()
+        assert isinstance(task.exception(), RuntimeError)
