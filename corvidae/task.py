@@ -351,7 +351,10 @@ class TaskQueue:
     def _persist_result(self, task: Task, result: str) -> None:
         """Append one JSONL record for a completed task (sync — see call site).
 
-        Record: {"ts", "task_id", "channel", "description", "result"}.
+        Record: {"ts", "task_id", "channel", "description", "result",
+        "tool_call_id"}. ``tool_call_id`` is null for a silent task and for any
+        task with no dispatch behind it; it is always present so a reader never
+        has to guess whether a line predates the key (#1384).
         A disk failure is logged and swallowed: persistence is an audit
         side channel and must never break task completion or delivery.
         """
@@ -363,6 +366,7 @@ class TaskQueue:
             "channel": task.channel.id,
             "description": task.description,
             "result": result,
+            "tool_call_id": task.tool_call_id,
         }
         try:
             with open(self.results_path, "a", encoding="utf-8") as fh:

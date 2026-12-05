@@ -1257,6 +1257,31 @@ class TestTaskResultPersistence:
         assert rec["result"] == "hello world"
         assert isinstance(rec["ts"], float)
 
+    @pytest.mark.parametrize("tool_call_id", ["call_abc123", None])
+    async def test_completed_task_persists_its_tool_call_id(self, tmp_path, tool_call_id):
+        """#1384: the record carries the id a completion answers, so a completed
+        call can be paired with the delivery of its result. Null when the task
+        has none, and present either way, so a reader never guesses."""
+        results_file = tmp_path / "task-results.jsonl"
+        queue = TaskQueue(max_workers=1, results_path=results_file)
+        channel = _make_channel(transport="test", scope="chan1")
+
+        async def work():
+            return "hi"
+
+        task = Task(
+            work=work, channel=channel, description="job", tool_call_id=tool_call_id
+        )
+        async def on_complete(t, result):
+            pass
+
+        await _run_until_completed(queue, [task], on_complete)
+
+        rec = _read_records(results_file)[0]
+        assert "tool_call_id" in rec
+        assert rec["tool_call_id"] == tool_call_id
+
+
     async def test_failed_task_persists_failure_record(self, tmp_path):
         """A task whose work raises persists the failure-template result."""
         from corvidae.task import TASK_FAILURE_TEMPLATE
