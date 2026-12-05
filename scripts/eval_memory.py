@@ -238,7 +238,8 @@ async def run_live_evaluation(args) -> None:
         await db.commit()
         for channel_id, ids in segments.items():
             await memory_plugin._consolidate_range(channel_id, max(ids), "eval")
-        await memory_plugin.wait_for_background_tasks()
+        # Offline batch ingestion: wait as long as it takes (#1363).
+        await memory_plugin.wait_for_background_tasks(timeout=None)
         print(f"   ingested {sum(len(v) for v in segments.values())} messages "
               f"across {len(segments)} channels via consolidation")
     else:

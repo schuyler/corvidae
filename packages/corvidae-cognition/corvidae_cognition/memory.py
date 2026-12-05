@@ -166,6 +166,11 @@ _FORKS_OFF_TURN_RETRY = "the next idle or compaction trigger retries"
 
 # Seconds a channel must be inactive before the idle trigger consolidates
 # its un-consolidated tail.
+# How long wait_for_background_tasks waits before giving up (#1363). Longer
+# than any healthy drain — the point is to fail with a message rather than
+# hang into whatever deadline the caller happens to have.
+BACKGROUND_WAIT_TIMEOUT_S = 60.0
+
 DEFAULT_IDLE_CONSOLIDATE_AFTER = 1800.0
 
 # Window tokens of un-consolidated conversation that start a turn consolidation.
@@ -2645,8 +2650,39 @@ class MemoryPlugin(CorvidaePlugin):
         if exc is not None:
             logger.warning("memory background task failed", exc_info=exc)
 
-    async def wait_for_background_tasks(self) -> None:
-        """Await all tracked tasks — a test/live-check convenience."""
+    async def wait_for_background_tasks(
+        self, timeout: float | None = BACKGROUND_WAIT_TIMEOUT_S
+    ) -> None:
+        """Await all tracked tasks, giving up at ``timeout`` (#1363).
+
+        The loop had no deadline, so a task that never finished hung the
+        caller until whatever bounded it outside — in the suite, pytest's
+        global timeout, which kills the run and discards every later verdict.
+        A ``TimeoutError`` naming the tasks still running turns that into a
+        failing test with a message.
+
+        Exceptions are still collected rather than raised here: every task
+        carries ``_on_task_done``, which logs the failure as it happens, so
+        re-raising would report the same error twice and change the
+        behaviour of every existing caller.
+        """
+        if timeout is None:
+            # The offline batch tools ask for their own unbounded patience;
+            # every other caller gets the deadline above.
+            await self._drain_background_tasks()
+            return
+        try:
+            await asyncio.wait_for(self._drain_background_tasks(), timeout)
+        except TimeoutError:
+            pending = ", ".join(
+                sorted(task.get_name() for task in self._tasks)
+            ) or "(none left: a done callback is still pending)"
+            raise TimeoutError(
+                f"memory: background tasks still running after {timeout}s: {pending}"
+            ) from None
+
+    async def _drain_background_tasks(self) -> None:
+        """Await tracked tasks until none are left."""
         while self._tasks:
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
 
