@@ -84,6 +84,7 @@ import json
 import logging
 import math
 import re
+import sqlite3
 import time
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable
@@ -4597,6 +4598,35 @@ class MemoryPlugin(CorvidaePlugin):
             return None
         return embedding
 
+    async def _vec_coverage(self, db: aiosqlite.Connection) -> str:
+        """Say how many stored vectors a degraded boot cannot read (#1372).
+
+        The vec0 table needs the extension to be queried, so an unreadable
+        index is counted from the shadow table it writes; the number is what
+        turns "semantic recall feels weaker" into an instrument reading.
+        """
+        async def _count(sql: str) -> int | None:
+            try:
+                async with db.execute(sql) as cursor:
+                    row = await cursor.fetchone()
+                return int(row[0]) if row else None
+            except Exception:
+                # Absent (the table never existed) and unreadable are both
+                # "unknown" here; neither may raise on the degrade path.
+                return None
+
+        memories = await _count("SELECT count(*) FROM memory")
+        vectors = await _count("SELECT count(*) FROM memory_vec_rowids")
+        if vectors is None:
+            return (
+                f"vectors stored: unknown, memory rows: {memories} "
+                "— the index cannot be counted without the extension"
+            )
+        return (
+            f"vectors stored: {vectors}, memory rows: {memories} "
+            "— these vectors cannot be read until the extension loads"
+        )
+
     async def _load_vec_extension(self, db: aiosqlite.Connection) -> bool:
         """Load the sqlite-vec extension into the connection.
 
@@ -4605,17 +4635,49 @@ class MemoryPlugin(CorvidaePlugin):
         caller degrades to FTS5-only retrieval (§4.12). Kept as a method so
         tests can monkeypatch the failure mode.
         """
+        # The three failure paths are logged separately and by name (#1372):
+        # a silent `return False` here is how a permanent FTS5 degrade went
+        # unnoticed for 17 boots. Which call refused decides the cause, and
+        # `not authorized` from one is not `not authorized` from the other.
         try:
             await db.enable_load_extension(True)
         except AttributeError:
             # Some Python builds compile out extension loading entirely.
+            logger.warning(
+                "sqlite-vec cannot load: this Python build has no "
+                "enable_load_extension (sqlite %s); vector retrieval is off",
+                sqlite3.sqlite_version,
+            )
+            return False
+        except Exception as exc:
+            logger.warning(
+                "sqlite-vec cannot load: enable_load_extension refused "
+                "(%s: %s; sqlite %s); vector retrieval is off",
+                type(exc).__name__, exc, sqlite3.sqlite_version,
+                exc_info=True,
+            )
             return False
         try:
             import sqlite_vec
+        except Exception as exc:
+            logger.warning(
+                "sqlite-vec cannot load: the package did not import (%s: %s); "
+                "vector retrieval is off",
+                type(exc).__name__, exc, exc_info=True,
+            )
+            return False
+        try:
             await db.load_extension(sqlite_vec.loadable_path())
             return True
-        except Exception:
-            logger.warning("sqlite-vec extension failed to load", exc_info=True)
+        except Exception as exc:
+            # `not authorized` lands here: SQLite refused the load on a
+            # connection that otherwise reads and writes.
+            logger.warning(
+                "sqlite-vec cannot load: load_extension(%s) refused "
+                "(%s: %s; sqlite %s); vector retrieval is off",
+                sqlite_vec.loadable_path(), type(exc).__name__, exc,
+                sqlite3.sqlite_version, exc_info=True,
+            )
             return False
         finally:
             try:
@@ -4760,7 +4822,8 @@ class MemoryPlugin(CorvidaePlugin):
             else:
                 logger.warning(
                     "sqlite-vec unavailable: vector retrieval disabled, "
-                    "degrading to FTS5"
+                    "degrading to FTS5 (%s)",
+                    await self._vec_coverage(db),
                 )
 
         self._schema_ready = True

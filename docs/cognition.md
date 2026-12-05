@@ -253,6 +253,12 @@ sqlite-vec loads on two connections: memory loads it on the reader itself and on
 the writer with `persistence.load_extension(..., owner="memory")`. If the
 writer's load fails, memory logs a WARNING naming the writer and runs FTS5-only
 until restart, rather than letting `memory_vec` inserts fail inside units.
+Every failed load names *which* call refused — a Python build without
+`enable_load_extension`, a package that would not import, or a
+`load_extension` the connection refused (where SQLite's `not authorized`
+lands) — and the FTS5 fallback line carries the vectors it cannot read, counted
+from the `memory_vec_rowids` shadow table, so a permanent degrade reads as a
+number rather than as a warning nobody notices (#1372).
 `write_record` (goal retirement) uses the same route, as do retention's
 passes (demotion, re-promotion, retrieval-log pruning when
 `memory.retention.retrieval_log_max_age_days` is set (#654), vec backfill;
