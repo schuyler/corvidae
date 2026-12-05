@@ -2659,7 +2659,10 @@ class MemoryPlugin(CorvidaePlugin):
         caller until whatever bounded it outside — in the suite, pytest's
         global timeout, which kills the run and discards every later verdict.
         A ``TimeoutError`` naming the tasks still running turns that into a
-        failing test with a message.
+        failing test with a message. ``None`` waits as long as the tasks take
+        (the offline batch tools ask for that explicitly). On the deadline the
+        tasks are cancelled, because the cancelled drain's ``gather``
+        propagates to them; they do not keep running detached.
 
         Exceptions are still collected rather than raised here: every task
         carries ``_on_task_done``, which logs the failure as it happens, so

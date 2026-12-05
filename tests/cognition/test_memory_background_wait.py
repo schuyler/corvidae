@@ -52,9 +52,10 @@ class TestBoundedWait:
             await plugin.wait_for_background_tasks(timeout=0.05)
         assert "stuck-backfill" in str(caught.value)
         assert "0.05s" in str(caught.value)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+        # The deadline cancels the tasks: `gather` propagates the cancellation
+        # from the drain, so they do not keep running detached after the raise
+        # (#1363, measured — an earlier guess that they survived was wrong).
+        assert task.cancelled() is True
 
     async def test_a_task_that_raises_is_collected_not_hung(self):
         """`return_exceptions=True` is kept: the drain returns, and the failure
