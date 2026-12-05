@@ -9,7 +9,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from rss_reader import RSSPlugin, _parse_feed, _localname, _bad
+from _optional_extras import optional_extra
+with optional_extra("rss_reader"):
+    from rss_reader import RSSPlugin, _parse_feed, _localname, _bad, _parse_item_date
 
 
 # --- _parse_feed tests ---
@@ -788,8 +790,6 @@ async def test_poll_once_does_not_mark_seen_when_an_on_notify_impl_raises(tmp_pa
 
 
 # --- Watermark tests (#1280): never deliver an item older than the newest delivered item ---
-
-from rss_reader import _parse_item_date
 
 
 def _dated_feed(entries):

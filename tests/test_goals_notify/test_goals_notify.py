@@ -14,7 +14,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 from _optional_extras import optional_extra
-from corvidae_cognition.goals import GoalsSpec
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.goals import GoalsSpec
 
 with optional_extra("cross_channel_send"):
     from cross_channel_send import CrossChannelSendPlugin

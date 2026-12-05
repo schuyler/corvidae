@@ -11,7 +11,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from corvidae_alignment import AlignmentLensPlugin
+from _optional_extras import optional_extra
+with optional_extra("corvidae_alignment"):
+    from corvidae_alignment import AlignmentLensPlugin
 
 
 async def _contributed(plugin):

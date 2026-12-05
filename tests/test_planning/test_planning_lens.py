@@ -16,13 +16,16 @@ from unittest.mock import AsyncMock, Mock
 import aiosqlite
 import pytest
 
+from _optional_extras import optional_extra
 from corvidae.hooks import (
     create_plugin_manager,
     install_plugin_hookspecs,
     report_orphan_hookimpls,
 )
-from corvidae_cognition.goals import GOALS_DDL, GoalsPlugin
-from corvidae_planning import PlanningLensPlugin
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.goals import GOALS_DDL, GoalsPlugin
+with optional_extra("corvidae_planning"):
+    from corvidae_planning import PlanningLensPlugin
 
 # The name planning's entry point registers it under; its hooks carry it.
 PLANNING_NAME = "planning"

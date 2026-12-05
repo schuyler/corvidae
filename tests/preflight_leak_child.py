@@ -17,10 +17,18 @@ Usage: python preflight_leak_child.py CONFIG_PATH [raise]
 
 from __future__ import annotations
 
+import os
 import sys
 
+# The parent runs this child with ``-P`` (safe path), which keeps the script
+# directory off sys.path; the guard helper lives next to the child.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 import aiosqlite
-from corvidae_restart import preflight
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_restart"):
+    from corvidae_restart import preflight
 
 from corvidae.shutdown import parse_shutdown_timeouts
 
