@@ -117,6 +117,31 @@ class TestBoundedWait:
         # no gather, and it must still end cancelled rather than outlive us.
         assert created[0].cancelled() is True
 
+    async def test_a_task_that_declines_cancellation_does_not_hang_the_handler(
+        self, monkeypatch
+    ):
+        """Yvette's probe on the PR: a leftover that swallows CancelledError
+        left the handler pending past its deadline (#1435). The grace wait is
+        bounded, so the raise still happens."""
+        monkeypatch.setattr(
+            "corvidae_cognition.memory.CANCEL_GRACE_S", 0.05, raising=False
+        )
+
+        async def stubborn():
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                await asyncio.sleep(0.3)  # declines to die for a while
+
+        plugin = make_plugin()
+        task = asyncio.create_task(stubborn(), name="stubborn")
+        plugin._tasks.add(task)
+        with pytest.raises(TimeoutError) as caught:
+            await asyncio.wait_for(
+                plugin.wait_for_background_tasks(timeout=0.05), 2.0
+            )
+        assert "stubborn" in str(caught.value)
+
     async def test_a_task_that_raises_is_collected_not_hung(self):
         """`return_exceptions=True` is kept: the drain returns, and the failure
         is reported by the task's own done callback instead of here."""
