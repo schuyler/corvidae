@@ -94,7 +94,19 @@ class TestLoadFailuresAreDistinct:
         assert "enable_load_extension refused" in caplog.text
         assert "not authorized" in caplog.text
 
-    async def test_a_refused_load_names_load_extension(self, caplog):
+    async def test_a_refused_load_names_load_extension(self, caplog, monkeypatch):
+        """The refusal branch sits behind the package import, so a job without
+        sqlite_vec never reaches it — a fake module puts the import back
+        without needing the real extension (#1430).
+        """
+        import sys
+        import types
+
+        monkeypatch.setitem(
+            sys.modules,
+            "sqlite_vec",
+            types.SimpleNamespace(loadable_path=lambda: "/fake/vec0"),
+        )
         db = FakeDB()
 
         async def load_extension(path):
