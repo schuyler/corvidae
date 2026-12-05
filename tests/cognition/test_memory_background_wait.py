@@ -72,6 +72,22 @@ class TestBoundedWait:
         assert task.done()
         assert not task.cancelled()
 
+    async def test_several_stuck_tasks_are_all_named_and_all_cancelled(self):
+        """The deadline has to reach every tracked task, not just the first
+        one the drain happened to await (#1363)."""
+        async def never():
+            await asyncio.Event().wait()
+
+        plugin = make_plugin()
+        tasks = [asyncio.create_task(never(), name=f"stuck-{i}") for i in range(3)]
+        plugin._tasks.update(tasks)
+        with pytest.raises(TimeoutError) as caught:
+            await plugin.wait_for_background_tasks(timeout=0.05)
+        message = str(caught.value)
+        for task in tasks:
+            assert task.get_name() in message
+            assert task.cancelled() is True
+
     async def test_a_task_that_raises_is_collected_not_hung(self):
         """`return_exceptions=True` is kept: the drain returns, and the failure
         is reported by the task's own done callback instead of here."""
