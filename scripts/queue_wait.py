@@ -21,8 +21,12 @@ from datetime import datetime
 from pathlib import Path
 
 # "2026-12-04 00:04:14 INFO corvidae.task: task enqueued task_id='09772e69' ..."
+# The gap before ``task_id=`` is ``\s+``, not one space: StructuredFormatter
+# appends unknown ``extra`` fields with two spaces (``corvidae/logging.py:47``),
+# so a single-space pattern matches hand-written lines and nothing production
+# writes (#1369, measured on a real journal).
 LINE = re.compile(
-    r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \w+\s+\S+: task (enqueued|started) "
+    r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \w+\s+\S+: task (enqueued|started)\s+"
     r"task_id='([^']+)'"
 )
 

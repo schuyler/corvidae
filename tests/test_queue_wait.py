@@ -26,15 +26,18 @@ def write_log(tmp_path: Path, lines: list[str]) -> Path:
     return path
 
 
+# Two spaces before the first extra, as StructuredFormatter writes them
+# (``corvidae/logging.py:47``). A one-space fixture passed while production
+# matched nothing (#1369).
 def enqueued(stamp: str, task_id: str) -> str:
     return (
-        f"{stamp} INFO corvidae.task: task enqueued "
+        f"{stamp} INFO corvidae.task: task enqueued  "
         f"task_id='{task_id}' channel='c' description='x'"
     )
 
 
 def started(stamp: str, task_id: str) -> str:
-    return f"{stamp} INFO corvidae.task: task started task_id='{task_id}' description='x'"
+    return f"{stamp} INFO corvidae.task: task started  task_id='{task_id}' description='x'"
 
 
 class TestParse:
@@ -67,6 +70,20 @@ class TestParse:
             enqueued("2026-12-04 00:04:14", "eee5"),
             "2026-12-04 00:04:15 WARNING corvidae.task: task started without an id field",
             started("2026-12-04 00:04:16", "eee5"),
+        ])
+        waits, never_started = script.parse(path)
+        assert waits == [2.0]
+        assert never_started == 0
+
+    def test_a_captured_line_with_padded_level_parses(self, tmp_path):
+        """A real line from the operator's journal, verbatim, with its padded
+        level and its two-space extra separator."""
+        script = load_script()
+        path = write_log(tmp_path, [
+            "2026-12-04 00:04:14 INFO     corvidae.task: task enqueued  "
+            "task_id='09772e69' channel='c' description='x'",
+            "2026-12-04 00:04:16 INFO     corvidae.task: task started  "
+            "task_id='09772e69' description='x'",
         ])
         waits, never_started = script.parse(path)
         assert waits == [2.0]
