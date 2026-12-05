@@ -10,16 +10,17 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from _optional_extras import optional_extra
 from corvidae.agent import Agent
 from corvidae.channel import ChannelRegistry
-
-from corvidae_restart import (
-    RestartPlugin,
-    _is_number,
-    read_boot_status,
-    read_jsonl,
-    truncate_stderr,
-)
+with optional_extra("corvidae_restart"):
+    from corvidae_restart import (
+        RestartPlugin,
+        _is_number,
+        read_boot_status,
+        read_jsonl,
+        truncate_stderr,
+    )
 
 
 # --- fakes -------------------------------------------------------------------

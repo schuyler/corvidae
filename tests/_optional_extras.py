@@ -65,6 +65,11 @@ _EXTRAS = {
     # the fallback printing the import name where a reader needed the extra name.
     "corvidae_cognition": "cognition",
     "corvidae_inotify": "inotify",
+    "corvidae_restart": "restart",
+    "corvidae_timepiece": "timepiece",
+    "corvidae_planning": "planning",
+    "corvidae_alignment": "alignment",
+    "rss_reader": "rss",
     # The third-party ACP client the transport imports (#1281), moved here from
     # its own marker so its skip line names the extra like every other one.
     "acp": "acp",

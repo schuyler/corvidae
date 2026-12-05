@@ -16,9 +16,17 @@ reached the plugins.
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 
-from corvidae_restart import preflight
+# The parent runs this child with ``-P`` (safe path), which keeps the script
+# directory off sys.path; the guard helper lives next to the child.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_restart"):
+    from corvidae_restart import preflight
 
 _INSTANCES: list["_WatchingRuntime"] = []
 

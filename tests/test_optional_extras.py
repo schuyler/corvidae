@@ -490,11 +490,6 @@ def _scanned_files() -> list[pathlib.Path]:
 
 
 _UNGUARDED_DEBT = frozenset({
-    "packages/rss-reader/tests/test_rss_reader.py:rss_reader.RSSPlugin",
-    "packages/rss-reader/tests/test_rss_reader.py:rss_reader._bad",
-    "packages/rss-reader/tests/test_rss_reader.py:rss_reader._localname",
-    "packages/rss-reader/tests/test_rss_reader.py:rss_reader._parse_feed",
-    "packages/rss-reader/tests/test_rss_reader.py:rss_reader._parse_item_date",
     "tests/cognition/fork_log_store.py:corvidae_cognition.fork_log.ForkLog",
     "tests/cognition/test_appraisal_fork.py:corvidae_cognition.appraisal.DEFAULT_STAGE2_FORK_PROMPT",
     "tests/cognition/test_appraisal_fork.py:corvidae_cognition.appraisal.STAGE2_EXTRA_BODY",
@@ -636,21 +631,6 @@ _UNGUARDED_DEBT = frozenset({
     "tests/cognition/test_retrieval_candidates.py:corvidae_cognition.memory.FTS_SIMILARITY_PROXY",
     "tests/cognition/test_retrieval_log_prune.py:corvidae_cognition.retention.run_retention_job",
     "tests/cognition/test_skills.py:corvidae_cognition.skills.SkillsPlugin",
-    "tests/corvidae_restart/test_restart.py:corvidae_restart.RestartPlugin",
-    "tests/corvidae_restart/test_restart.py:corvidae_restart._is_number",
-    "tests/corvidae_restart/test_restart.py:corvidae_restart.read_boot_status",
-    "tests/corvidae_restart/test_restart.py:corvidae_restart.read_jsonl",
-    "tests/corvidae_restart/test_restart.py:corvidae_restart.truncate_stderr",
-    "tests/preflight_cleanup_child.py:corvidae_restart.preflight",
-    "tests/preflight_failed_load_child.py:corvidae_restart.preflight",
-    "tests/preflight_leak_child.py:corvidae_restart.preflight",
-    "tests/preflight_report_child.py:corvidae_restart.preflight",
-    "tests/test_alignment/test_alignment_lens.py:corvidae_alignment.AlignmentLensPlugin",
-    "tests/test_goals_notify/test_goals_notify.py:corvidae_cognition.goals.GoalsSpec",
-    "tests/test_planning/test_planning_lens.py:corvidae_cognition.goals.GOALS_DDL",
-    "tests/test_planning/test_planning_lens.py:corvidae_cognition.goals.GoalsPlugin",
-    "tests/test_planning/test_planning_lens.py:corvidae_planning.PlanningLensPlugin",
-    "tests/test_timepiece/test_timepiece.py:corvidae_timepiece.TimepiecePlugin",
 
 })
 
@@ -798,6 +778,152 @@ def test_render_smoke_skips_rather_than_errors_without_context_panel(tmp_path):
     # against the table's own line rather than a copy of it, so the sweep below has
     # no hand-written shape left to flag.
     assert _reason("context_panel") in proc.stdout, proc.stdout
+
+
+def _hide_plugin_source(pkg: str) -> str:
+    """A metapath hook that makes ``pkg`` unreadable, one file per package.
+
+    The shape of ``_HIDE_PLUGIN`` above, generalized: the hidden name is the
+    top-level extra, so sub-imports (``corvidae_cognition.goals``) are covered
+    by hiding ``corvidae_cognition``.
+    """
+    return f"""
+import sys
+
+class _Hide:
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] == "{pkg}":
+            raise ModuleNotFoundError(f"No module named '{{name}}'", name=name)
+        return None
+
+sys.meta_path.insert(0, _Hide())
+"""
+
+
+def _collect_only_hidden(tmp_path, pkg: str, target: str):
+    """Collect ``target`` in a subprocess with ``pkg`` hidden; the module must
+    skip with its own _REASONS line, not error at collection."""
+    (tmp_path / "sitecustomize.py").write_text(_hide_plugin_source(pkg))
+    root = Path(__file__).resolve().parents[1]
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(
+            [str(tmp_path), str(root), os.environ.get("PYTHONPATH", "")]
+        ),
+    }
+    return subprocess.run(
+        [sys.executable, "-P", "-m", "pytest", "--collect-only", "-q", "-rs", target],
+        cwd=root, env=env, capture_output=True, text=True, timeout=180,
+    )
+
+
+@pytest.mark.parametrize("pkg,target,requires", [
+    ("rss_reader", "packages/rss-reader/tests/test_rss_reader.py", ("rss_reader",)),
+    ("corvidae_restart", "tests/corvidae_restart/test_restart.py", ("corvidae_restart",)),
+    ("corvidae_alignment", "tests/test_alignment/test_alignment_lens.py", ("corvidae_alignment",)),
+    ("corvidae_cognition", "tests/test_goals_notify/test_goals_notify.py", ("corvidae_cognition",)),
+    ("corvidae_cognition", "tests/test_planning/test_planning_lens.py", ("corvidae_cognition", "corvidae_planning")),
+    ("corvidae_planning", "tests/test_planning/test_planning_lens.py", ("corvidae_cognition", "corvidae_planning")),
+    ("corvidae_timepiece", "tests/test_timepiece/test_timepiece.py", ("corvidae_timepiece",)),
+])
+def test_remainder_module_skips_rather_than_errors_without_its_extra(tmp_path, pkg, target, requires):
+    """#1313 remainders: each guarded module stands itself down with its own
+    _REASONS line when its extra is hidden, the way the context_panel witness
+    above pins for the #1287 file. A collection ERROR here is the unguarded
+    import the ledger line was standing in for. The hide is only the wanted
+    absence when the file's other extras are present — a planning_lens run
+    with cognition missing would skip at the first guard and print the
+    wrong reason — so the witness gates on the file's full requires set."""
+    for mod in requires:
+        pytest.importorskip(mod)
+    proc = _collect_only_hidden(tmp_path, pkg, target)
+    assert "ERROR" not in proc.stdout, proc.stdout
+    # 0 or 5 ("no tests collected"): the module-level skip is the wanted
+    # outcome, and either way collection must not have errored.
+    assert proc.returncode in (0, 5), proc.stdout + proc.stderr
+    assert _reason(pkg) in proc.stdout, proc.stdout
+
+
+@pytest.mark.parametrize("pkg,target,requires", [
+    ("rss_reader", "packages/rss-reader/tests/test_rss_reader.py", ("rss_reader",)),
+    ("corvidae_restart", "tests/corvidae_restart/test_restart.py", ("corvidae_restart",)),
+    ("corvidae_alignment", "tests/test_alignment/test_alignment_lens.py", ("corvidae_alignment",)),
+    ("corvidae_cognition", "tests/test_goals_notify/test_goals_notify.py", ("corvidae_cognition",)),
+    ("corvidae_cognition", "tests/test_planning/test_planning_lens.py", ("corvidae_cognition", "corvidae_planning")),
+    ("corvidae_planning", "tests/test_planning/test_planning_lens.py", ("corvidae_cognition", "corvidae_planning")),
+    ("corvidae_timepiece", "tests/test_timepiece/test_timepiece.py", ("corvidae_timepiece",)),
+])
+def test_remainder_module_collects_with_its_extra_installed(tmp_path, pkg, target, requires):
+    """Positive control for the hidden-extra witness above: with every extra
+    the file requires installed, the module must import (not skip). A guard
+    that skips forever would pass the hidden witness and lose this one.
+    importorskip keeps the control honest in an environment that lacks one
+    of the file's extras, where the skip is the wanted outcome and there is
+    nothing to control for."""
+    for mod in requires:
+        pytest.importorskip(mod)
+    root = Path(__file__).resolve().parents[1]
+    proc = subprocess.run(
+        [sys.executable, "-P", "-m", "pytest", "--collect-only", "-q", "-rs", target],
+        cwd=root, capture_output=True, text=True, timeout=180,
+    )
+    assert "ERROR" not in proc.stdout, proc.stdout
+    # rc 0, not (0, 5): with the extras installed the module must collect its
+    # tests, not silently collect nothing. The (0, 5) slack belongs to the
+    # hidden witness, where a module-level skip legitimately collects zero.
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert _reason(pkg) not in proc.stdout, proc.stdout
+
+
+@pytest.mark.parametrize("child", [
+    "tests/preflight_cleanup_child.py",
+    "tests/preflight_failed_load_child.py",
+    "tests/preflight_leak_child.py",
+    "tests/preflight_report_child.py",
+])
+def test_preflight_child_runs_with_corvidae_restart_installed(tmp_path, child):
+    """Positive control for the child skip witness: with the extra installed,
+    the child must not stand down at the guard — the skip reason must be
+    absent from its output. (The docstring once promised "argv handling, a
+    usage error"; the assertion is the reason's absence, which is what a
+    guard that skips forever would print.)"""
+    pytest.importorskip("corvidae_restart")
+    root = Path(__file__).resolve().parents[1]
+    proc = subprocess.run(
+        [sys.executable, "-P", str(root / child)],
+        capture_output=True, text=True, timeout=60,
+    )
+    combined = proc.stdout + proc.stderr
+    assert _reason("corvidae_restart") not in combined, combined
+
+
+@pytest.mark.parametrize("child", [
+    "tests/preflight_cleanup_child.py",
+    "tests/preflight_failed_load_child.py",
+    "tests/preflight_leak_child.py",
+    "tests/preflight_report_child.py",
+])
+def test_preflight_child_skips_rather_than_errors_without_corvidae_restart(tmp_path, child):
+    """The children are scripts, not collected modules: with the extra hidden,
+    their module-scope guard must raise the named skip before argv parsing,
+    not a bare ModuleNotFoundError. sitecustomize is the plugin route a bare
+    python has; the parent (test_preflight.py) runs each child as a
+    subprocess, so the skip is what a child prints when it is ever launched
+    in an environment without the extra."""
+    (tmp_path / "sitecustomize.py").write_text(_hide_plugin_source("corvidae_restart"))
+    root = Path(__file__).resolve().parents[1]
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(
+            [str(tmp_path), str(root), os.environ.get("PYTHONPATH", "")]
+        ),
+    }
+    proc = subprocess.run(
+        [sys.executable, "-P", str(root / child)],
+        env=env, capture_output=True, text=True, timeout=60,
+    )
+    assert "No module named" not in proc.stderr, proc.stderr
+    assert _reason("corvidae_restart") in proc.stderr, proc.stderr
 
 
 def test_a_stale_ledger_entry_names_the_lines_and_fails(monkeypatch):
