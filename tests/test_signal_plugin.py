@@ -52,6 +52,7 @@ from corvidae.hooks import (
     create_plugin_manager,
     hookimpl,
     resolve_reject_wins,
+    TransportPlugin,
     _check_hook_arg_binding,
 )
 from corvidae.outbound import OutboundMessage, OutboundProgress
@@ -1665,26 +1666,38 @@ class TestOutboundSend:
         finally:
             await _stop_plugin(h)
 
-    async def test_progress_text_is_not_delivered(self, tmp_path):
+    async def test_progress_text_is_not_delivered(self, tmp_path, monkeypatch):
         """Intermediate assistant text does not go out as a message.
 
         The transport falls through to the base no-op: the conversation
         carries final replies, and the typing indicator -- not prose
         between tool calls -- carries liveness. Discord and IRC still
-        deliver theirs; this pin is Signal's. The positive control proves
-        the harness observes a delivery; the absence scan runs last,
-        over every frame the turn recorded.
+        deliver theirs (their overrides are untouched by this diff);
+        this pin is Signal's. A spy pins the mechanism -- the event
+        reaches the base handler -- and the positive control proves the
+        harness observes delivery; the absence scan runs last, over
+        every frame the turn recorded.
         """
         h = await _start_plugin(tmp_path)
         try:
             channel = h.registry.get_or_create("signal", AUTH_ACI)
-            await h.plugin.send(channel=channel, event=OutboundProgress(text="interim probe"))
+            seen = []
+
+            async def spy(self, channel, event):
+                seen.append(event)
+
+            monkeypatch.setattr(TransportPlugin, "send_progress", spy)
+            probe = OutboundProgress(text="interim probe")
+            await h.plugin.send(channel=channel, event=probe)
             await asyncio.sleep(0.2)
-            # Positive control first: the same path delivers a final reply
-            # and the fake server records it -- the file's next_request
-            # loop, skipping any non-send frames. Running it before the
-            # absence scan widens the scan's window to every frame the
-            # turn produced.
+            # Mechanism pin: the event reached the base handler. A removed
+            # match arm or a residual override would leave `seen` empty.
+            assert len(seen) == 1 and seen[0] is probe
+            # Positive control: the same path delivers a final reply and
+            # the fake server records it -- the file's next_request loop,
+            # skipping any non-send frames. Running it before the absence
+            # scan widens the scan's window to every frame the turn
+            # produced.
             await h.plugin.send(channel=channel, event=OutboundMessage(text="final reply"))
             while True:
                 frame = await h.server.next_request(timeout=5)
