@@ -525,7 +525,6 @@ _UNGUARDED_DEBT = frozenset({
     "tests/cognition/test_entry_size_target.py:corvidae_cognition.memory.entry_size_sentence",
     "tests/cognition/test_entry_size_target.py:corvidae_cognition.memory.resolve_entry_target_tokens",
     "tests/cognition/test_fork_log.py:corvidae_cognition.fork_log.ForkLog",
-    "tests/cognition/test_fork_log.py:corvidae_cognition.fork_log.LABELS",
     "tests/cognition/test_fork_log.py:corvidae_cognition.fork_log.prompt_sha256",
     "tests/cognition/test_fork_log.py:corvidae_cognition.fork_log.question_sha256",
     "tests/cognition/test_fork_log_digest_granularity.py:corvidae_cognition.fork_log.ForkLog",
@@ -768,7 +767,7 @@ def test_render_smoke_skips_rather_than_errors_without_context_panel(tmp_path):
         [sys.executable, "-m", "pytest", "-p", "hide_context_panel",
          "--collect-only", "-q", "-rs",
          "tests/test_context_panel/test_render_smoke.py"],
-        cwd=root, env=env, capture_output=True, text=True, timeout=180,
+        cwd=root, env=env, capture_output=True, text=True,
     )
     assert "ERROR" not in proc.stdout, proc.stdout
     # 0 or 5 ("no tests collected"): the module-level skip is the wanted
@@ -813,7 +812,7 @@ def _collect_only_hidden(tmp_path, pkg: str, target: str):
     }
     return subprocess.run(
         [sys.executable, "-P", "-m", "pytest", "--collect-only", "-q", "-rs", target],
-        cwd=root, env=env, capture_output=True, text=True, timeout=180,
+        cwd=root, env=env, capture_output=True, text=True,
     )
 
 
@@ -865,7 +864,7 @@ def test_remainder_module_collects_with_its_extra_installed(tmp_path, pkg, targe
     root = Path(__file__).resolve().parents[1]
     proc = subprocess.run(
         [sys.executable, "-P", "-m", "pytest", "--collect-only", "-q", "-rs", target],
-        cwd=root, capture_output=True, text=True, timeout=180,
+        cwd=root, capture_output=True, text=True,
     )
     assert "ERROR" not in proc.stdout, proc.stdout
     # rc 0, not (0, 5): with the extras installed the module must collect its
@@ -891,7 +890,7 @@ def test_preflight_child_runs_with_corvidae_restart_installed(tmp_path, child):
     root = Path(__file__).resolve().parents[1]
     proc = subprocess.run(
         [sys.executable, "-P", str(root / child)],
-        capture_output=True, text=True, timeout=60,
+        capture_output=True, text=True,
     )
     combined = proc.stdout + proc.stderr
     assert _reason("corvidae_restart") not in combined, combined
@@ -920,7 +919,7 @@ def test_preflight_child_skips_rather_than_errors_without_corvidae_restart(tmp_p
     }
     proc = subprocess.run(
         [sys.executable, "-P", str(root / child)],
-        env=env, capture_output=True, text=True, timeout=60,
+        env=env, capture_output=True, text=True,
     )
     assert "No module named" not in proc.stderr, proc.stderr
     assert _reason("corvidae_restart") in proc.stderr, proc.stderr

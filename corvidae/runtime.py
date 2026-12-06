@@ -64,7 +64,7 @@ logger = logging.getLogger(__name__)
 
 
 def check_entry_point_duplicates(group: str = "corvidae") -> None:
-    """Fail loudly when two distributions claim one entry-point name (#238 R6).
+    """Fail loudly when two distributions claim one entry-point name (#238).
 
     The loader keys entry points by name, so an install-order winner would
     otherwise be silent. The error names the entry point, both distributions,
@@ -281,7 +281,7 @@ class Runtime:
         # 8. Load entry-point plugins. A duplicate name is an operator
         #    error (two distributions shipping the same plugin): one line
         #    and exit, like a malformed config, not a silent install-order
-        #    winner (#238 R6).
+        #    winner (#238).
         try:
             check_entry_point_duplicates("corvidae")
         except ValueError as exc:

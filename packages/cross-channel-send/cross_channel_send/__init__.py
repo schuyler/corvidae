@@ -109,8 +109,6 @@ class CrossChannelSendPlugin(CorvidaePlugin):
         Returns:
             A confirmation string, or an error naming the channel.
         """
-        if self._registry is None:
-            return "Could not send: channel registry is not available."
         if not isinstance(channel_id, str) or not channel_id:
             return "Could not send: channel_id must be a non-empty string."
         if not isinstance(text, str) or not text.strip():
@@ -227,8 +225,6 @@ class CrossChannelSendPlugin(CorvidaePlugin):
             A newline-separated list of channel IDs (sorted), or a message
             indicating no channels are registered.
         """
-        if self._registry is None:
-            return "Could not list channels: channel registry is not available."
         try:
             channels = self._registry.channels
             if not channels:

@@ -2466,12 +2466,11 @@ works. A lock serialises writers, since one appender can be written from
 several worker threads at once. A rotation that fails (a read-only directory)
 is logged once per streak at WARNING, naming the file, and the file keeps
 growing past the cap until rotation works again; finding the file under the cap
-on a later write ends the streak, so a later failure warns again. The renames
-are recoverable at every step (#606): the live file is moved aside first, under
-a pid-suffixed `.rotating-<pid>` name, the oldest backup is moved aside rather
-than overwritten, and a failure part way through replays the renames already
-made in reverse, so `.1`–`.N` still hold what they held before. If restoring
-the live file fails too, the WARNING names the `.rotating` file holding it. `parse_rotation` validates
+on a later write ends the streak, so a later failure warns again. The live
+file is moved aside first, to `.rotating` (#606), and moved back if a shift
+or the final rename fails (an immutable or foreign-owned backup), so a failed
+rotation keeps its records and appending continues; backups already shifted
+stay shifted. `parse_rotation` validates
 the two keys in `on_init`; a bad value is a config error. Nothing reads a
 rotated segment; `message_log` is the durable record (principle 4).
 
@@ -5304,9 +5303,8 @@ JSON array in arrival order (`ensure_ascii=False`) when more did. A flush over
 the endpoint's rate cap (`max_notifications` per `per_seconds`) is held and
 retried when a slot frees, and past `max_buffered` the oldest delivery is
 dropped, counted, logged at `WARNING` with the running total, and reported to
-the model as a `dropped=<n>` annotation on the next flush that gets through
-(a drop-only notification exists as a defensive path but deliveries cannot
-reach it). The flush timer is at most one
+the model as a `dropped=<n>` annotation on the next flush that gets through.
+The flush timer is at most one
 `asyncio.Task` per endpoint (a re-armed retry replaces the old one), cancelled in `on_stop` with a `WARNING` naming
 how much was lost. At flush the plugin resolves each target channel with
 `resolve_persisted_channel` (a `ChannelNotReady` target is skipped with a

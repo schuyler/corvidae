@@ -169,8 +169,8 @@ agent:
 # window, compressed.
 # fork_log:
 #   sample_every: 50                  # per plugin recorder; 1 = keep every window (most disk, best audit trail; floored at 1)
-# There is no max_bytes key: ForkLog.evict exists and nothing calls it, so the
-# log is not bounded by config. See docs/configuration.md "fork_log".
+# There is no max_bytes key, so the log is not bounded by config. See
+# docs/configuration.md "fork_log".
 
 # Fork instructions for appraisal and critique (optional; agent.forks).
 # Static config: set_settings can't change these.

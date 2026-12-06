@@ -153,36 +153,23 @@ class PreSendHold:
 
         * the ``silence`` plugin is loaded. It owns the veto, so without it the
           decline token is a message to a human — an offer that ships its own
-          control string is worse than no offer (#1346 follow-up, finding F3).
-        * the owning transport can be left unanswered at all. The three
-          transports that declare a ``check_allowance`` without declaring
-          ``conversational`` — ``channels/web.py:402``, ``channels/cli.py:35``,
-          ``channels/acp.py:463`` — run the pre-send check but never receive the
+          control string is worse than no offer (#1346).
+        * the owning transport can be left unanswered at all. A transport that
+          declares a ``check_allowance`` without declaring ``conversational``
+          (web, cli, acp) runs the pre-send check but never receives the
           silence instruction, so the offer would point at an instruction the
           agent was never given, and a task-shaped transport must be answered
-          (#1346 follow-up, finding F1). This is the gate ``silence.py`` applies
+          (#1346). This is the gate ``silence.py`` applies
           to ``end_turn`` and to appending the instruction, so the offer and the
           instruction cannot disagree about a channel.
 
         A channel no loaded transport claims (``internal:*``) gets the
         revision-only text: no transport, no instruction to point at.
         """
-        # Fails closed to the one-outcome notice: a raise here would land in
-        # ``on_final``'s except, which holds the draft with no revising turn at
-        # all. Withholding the offer is a smaller mistake than withholding the
-        # reply.
-        try:
-            if not self.pm.has_plugin("silence"):
-                return False
-            facts = owning_transport(self.pm, channel)
-            return facts is not None and facts.conversational
-        except Exception:
-            logger.warning(
-                "pre-send hold on channel %s: the decline offer could not be "
-                "resolved, so the revising turn was asked for a revision only",
-                getattr(channel, "id", channel), exc_info=True,
-            )
+        if not self.pm.has_plugin("silence"):
             return False
+        facts = owning_transport(self.pm, channel)
+        return facts is not None and facts.conversational
 
     async def on_final(
         self, channel, trace_id: str | None, response_text: str, annotations: dict,

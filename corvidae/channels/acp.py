@@ -108,7 +108,7 @@ class CorvidaeAcpAgent:
             if protocol_version <= PROTOCOL_VERSION
             else PROTOCOL_VERSION
         )
-        # Phase 2 session durability capabilities (A16); delete stays off.
+        # Session durability capabilities; delete stays off.
         return InitializeResponse(
             protocol_version=negotiated,
             agent_capabilities=AgentCapabilities(
@@ -337,7 +337,7 @@ class CorvidaeAcpAgent:
         if self._plugin is None:
             raise RuntimeError("CorvidaeAcpAgent.list_sessions requires an AcpPlugin")
 
-        # Phase 2: ignore cursor and return the full set (next_cursor=None).
+        # Ignore cursor and return the full set (next_cursor=None).
         rows = await self._plugin.list_indexed_sessions(cwd=cwd)
         sessions = [
             SessionInfo(

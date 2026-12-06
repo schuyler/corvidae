@@ -63,7 +63,7 @@ def resolve_tool_backend(
     """Pick a backend for this dispatch, or None to use inline execute_tool_call.
 
     Order:
-    1. Explicit ``channel.runtime_overrides["tool_backend"]`` (tests / Phase 3).
+    1. Explicit ``channel.runtime_overrides["tool_backend"]`` (tests).
     2. ACP transport → fresh ``LocalToolBackend`` for this call.
     3. Otherwise None (CLI/IRC/Signal keep the historical path).
     """

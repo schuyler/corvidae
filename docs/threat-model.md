@@ -2415,11 +2415,9 @@ gets in four ways:
 A fork's other cost is one row, not a copy of its prompt: the per-block digests
 are 16 bytes each and `fork_block` holds a window only when sampled.
 
-**How it is bounded today: it is not.** `ForkLog.evict` exists and takes a byte
-budget, but no timer, hook or command calls it, no `.max_bytes` key is read
-(configuration.md, `fork_log`), and it would drop only `fork_block` text — never
-a row, so the per-row `instruction` text is not what it shrinks. The log grows
-until an operator deletes rows by hand. It is plaintext-at-rest like the rest of
+**How it is bounded today: it is not.** No timer, hook, command or
+`.max_bytes` key (configuration.md, `fork_log`) trims it, so it grows until an
+operator deletes rows by hand. It is plaintext-at-rest like the rest of
 `sessions.db`, and `corvidae redact` reaches neither the rows nor the blocks
 (redaction.md), because no scrubber is registered for either.
 

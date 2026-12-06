@@ -559,10 +559,9 @@ columns are unfilled today, and where text is stored.
 
 Sampling is not the only text in the log, and an operator sizing disk should not
 treat it as one: every row stores its `instruction`, which for appraisal's and
-critique's forks carries quoted conversation text. `evict` would drop only
-`fork_block` text and never a row, but nothing calls it, so there is no
-`.max_bytes` key and the log is bounded only by what the operator deletes.
-`set_label` is uncalled too, so no row carries a label.
+critique's forks carries quoted conversation text. There is no `.max_bytes`
+key, so the log is bounded only by what the operator deletes. Nothing writes
+`label`, so no row carries one.
 
 ---
 
@@ -1312,7 +1311,7 @@ The `logging` section is optional. Omitting it applies defaults (INFO level; fil
 |-----|------|---------|-------------|
 | `logging.level` | string | `INFO` | Minimum log level. One of `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`. Case-insensitive. |
 | `logging.file` | string | none (CLI: `corvidae.log`) | Path to a rotating log file (10 MB, 5 backups). When set, logs go to this file. When absent, logs go to stderr. In CLI mode, defaults to `corvidae.log`. |
-| `logging.jsonl.max_bytes` | integer | `10485760` | Size cap, in bytes, for each JSONL file: every per-channel transcript under `daemon.jsonl_log_dir` and the metrics log `daemon.metrics_jsonl`. A write that would pass it first rotates the file to `<name>.1` (the previous `.1` becomes `.2`, and so on). The live file is moved aside under `<name>.rotating-<pid>` while the renames happen, so a failed rotation leaves the backups as they were; a failure is logged once per streak at WARNING. `0` never rotates. Restart-only. |
+| `logging.jsonl.max_bytes` | integer | `10485760` | Size cap, in bytes, for each JSONL file: every per-channel transcript under `daemon.jsonl_log_dir` and the metrics log `daemon.metrics_jsonl`. A write that would pass it first rotates the file to `<name>.1` (the previous `.1` becomes `.2`, and so on). The live file is moved aside first and moved back if a later rename fails, so a failed rotation keeps its records (backups already shifted stay shifted); a failure is logged once per streak at WARNING. `0` never rotates. Restart-only. |
 | `logging.jsonl.backup_count` | integer | `5` | How many rotated files each JSONL sink keeps; the oldest is deleted. `0` keeps none, so the live file simply starts over. Restart-only. |
 
 The JSONL files are a debugging aid; `message_log` in `sessions.db` is the durable record. Rotation is in-process, so no external `logrotate` is needed; a file already over the cap when the daemon starts rotates on its first write. Each file is capped separately, so the worst case on disk is the number of channels times `(1 + backup_count) * max_bytes`, plus the metrics log. If a rotation fails (a read-only directory, a full disk), the daemon logs one warning naming the file and keeps appending past the cap until rotation works again, rather than dropping records. A value that is not an integer of 0 or greater is a startup config error naming the key.
@@ -1354,7 +1353,7 @@ Requires the goals-notify extra (`--extra goals-notify` on your `uv sync` line),
 
 Requires the webhook-notify extra (`--extra webhook-notify` on your `uv sync` line) and the `webhook` ingress. Deliveries on a listed endpoint are sent to every channel listed for it as notifications: the payload as compact JSON, fenced, with `origin=webhook:<endpoint>` in the header; an over-long payload is cut and spilled to a file (see `daemon.notification_spill_*`). Restart to apply a change.
 
-**Throttling is on by default (#793).** A delivery on an endpoint with no open window opens one for `batch_seconds`, and everything that arrives in the window is sent as **one** notification: a single delivery as before, more than one as a compact JSON array in arrival order with a `deliveries=<n>` annotation. A burst of forty CI events therefore costs one turn per target channel, not forty. On top of that, at most `max_notifications` flushes go out per endpoint per `per_seconds`; a flush over the cap is held and its deliveries stay buffered up to `max_buffered`, beyond which the oldest are dropped. The next flush that gets through carries `dropped=<n>`, so a drop reaches the model and not just the log (a drop count always rides on a flush that carries deliveries; a drop-only notification exists only as a defensive path); every drop also logs a `WARNING` naming the endpoint and the running count. To restore the pre-#793 behaviour, set `batch_seconds: 0` and a high `max_notifications`.
+**Throttling is on by default (#793).** A delivery on an endpoint with no open window opens one for `batch_seconds`, and everything that arrives in the window is sent as **one** notification: a single delivery as before, more than one as a compact JSON array in arrival order with a `deliveries=<n>` annotation. A burst of forty CI events therefore costs one turn per target channel, not forty. On top of that, at most `max_notifications` flushes go out per endpoint per `per_seconds`; a flush over the cap is held and its deliveries stay buffered up to `max_buffered`, beyond which the oldest are dropped. The next flush that gets through carries `dropped=<n>`, so a drop reaches the model and not just the log; every drop also logs a `WARNING` naming the endpoint and the running count. To restore the pre-#793 behaviour, set `batch_seconds: 0` and a high `max_notifications`.
 
 ```yaml
 webhook_notify:

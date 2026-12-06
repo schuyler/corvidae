@@ -1,5 +1,5 @@
 """MemoryToolsPlugin — search_memory, search_transcripts and recall_raw tools
-(WP1b.3, #648).
+(#648).
 
 Provides the agent's active memory surface (bootstrap-mapping §3.1 "remember
 harder"). All three tools span the agent's whole memory, every channel's (PRD
@@ -654,7 +654,7 @@ class MemoryToolsPlugin(CorvidaePlugin):
                 db, channel_id, msg_id_start, msg_id_end, header, max_tokens,
             )
 
-            # Bump access stats (WP1b.1.3: recall_raw bumps, search_memory does not)
+            # Bump access stats (recall_raw bumps, search_memory does not)
             now = time.time()
             def bump_stats(cur: WriteCursor) -> None:
                 cur.execute(

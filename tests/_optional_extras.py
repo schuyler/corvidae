@@ -84,30 +84,7 @@ _REASONS = {
 
 
 def _reason(module: str) -> str:
-    """The skip line for an absent extra.
-
-    One generator — the `_REASONS` comprehension above — owns the whole sentence, and
-    a table row supplies only its module-to-extra pair. That is what lets
-    `test_every_reason_names_the_extra_that_provides_its_module` require exactly one
-    `--extra` token in every line and require that token to name a declared extra which
-    provides the module. Of the row's prose, the only part that check inspects is the
-    token: the capture is `[A-Za-z0-9][A-Za-z0-9_-]*`, so a token ends at the first
-    character outside that class, and the assertion counts how many such tokens appear.
-    Appending text after the clause leaves that test green, while adding an additional
-    `--extra` token fails on `assert len(hinted) == 1` — both measured, with the count
-    visible in the failure output. A row may therefore carry prose the check never reads,
-    but it cannot go silent about its extra or mention two.
-
-    The generic line below is the fallback for an unlisted module, and the only place in
-    this module that emits the phrase "the plugin cannot be imported"; every table row is
-    the generator's template, whose text names `uv sync --locked` and ends in the
-    parenthetical "(exact: unlisted extras are dropped)". No other file writes that
-    opening any more: `tests/_acp_extra.py` used to, with its own tail, until #1348 moved
-    it into the table, and `test_no_skip_reason_is_written_outside_the_table` now fails on
-    a hand-written one.
-
-    It is what the guard's own tests drive with a name deliberately absent from the table.
-    """
+    """The skip line for an absent extra; a generic one for an unlisted module."""
     known = _REASONS.get(module)
     if known:
         return known

@@ -200,96 +200,38 @@ def test_a_second_failure_streak_warns_again(tmp_path, caplog, monkeypatch):
     assert second_streak == 2, "the second streak is reported, not silent"
 
 
-def test_a_failure_part_way_through_the_chain_puts_every_backup_back(tmp_path, caplog, monkeypatch):
-    """The failure need not be the first rename (#606): whatever the attempt had
-    already shifted is replayed backwards, so `.1` through `.4` still hold the
-    data they held before, and the live file keeps its own records."""
+def test_a_failed_backup_shift_keeps_every_record(tmp_path, monkeypatch):
+    """A backup that cannot be renamed (an immutable or foreign-owned file)
+    must not cost records: the live file is put back, so repeated failed
+    rotations keep appending to it instead of overwriting the moved-aside copy."""
     import corvidae.jsonl_rotate as mod
 
     path = tmp_path / "chan.jsonl"
-    before = {}
-    for n in range(1, 5):
-        backup = path.with_name(f"{path.name}.{n}")
-        backup.write_text(f"backup-{n}\n")
-        before[backup] = backup.read_text()
-    path.write_text("x" * 25 + "\n")
-
-    appender = RotatingAppender(path, max_bytes=30, backup_count=4)
+    appender = RotatingAppender(path, max_bytes=100, backup_count=3)
     real_replace = mod.os.replace
+    stuck = path.with_name(f"{path.name}.2")
 
-    def deny_the_first_backup(src, dst, *args, **kwargs):
-        # `.1` lands last, after `.3`->`.4` and `.2`->`.3` have already happened.
-        if str(dst).endswith(".1") and str(src).endswith(".rotating-" + str(mod.os.getpid())):
-            raise PermissionError(1, "Operation not permitted", str(dst))
+    def deny_the_second_backup(src, dst, *args, **kwargs):
+        # EPERM on `.2`'s rename, as `chflags uchg` gives.
+        if str(src) == str(stuck):
+            raise PermissionError(1, "Operation not permitted", str(src))
         return real_replace(src, dst, *args, **kwargs)
 
-    monkeypatch.setattr(mod.os, "replace", deny_the_first_backup)
-    with caplog.at_level(logging.WARNING, logger="corvidae.jsonl_rotate"):
-        for i in range(3):
-            appender.write_line(f"record-{i}")
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-
-    monkeypatch.undo()
-    for backup, contents in before.items():
-        assert backup.read_text() == contents, f"{backup.name} was not put back"
-    live = _read(path)
-    assert live[0] == "x" * 25 and live[1:] == [f"record-{i}" for i in range(3)]
-    assert len(warnings) == 1 and str(path) in warnings[0]
-    # No temporary file outlives the attempt.
-    assert [p.name for p in tmp_path.iterdir() if "rotating" in p.name or "dropping" in p.name] == []
-
-
-def test_a_partial_rotation_heals_on_the_next_successful_one(tmp_path, monkeypatch):
-    """After a failed attempt the chain is where it was, so the next write that
-    can rotate produces the same chain a first-time rotation would."""
-    import corvidae.jsonl_rotate as mod
-
-    path = tmp_path / "chan.jsonl"
-    for n in range(1, 3):
-        path.with_name(f"{path.name}.{n}").write_text(f"backup-{n}\n")
-    path.write_text("y" * 25 + "\n")
-
-    appender = RotatingAppender(path, max_bytes=30, backup_count=2)
-    real_replace = mod.os.replace
-    monkeypatch.setattr(mod.os, "replace", lambda *a, **k: (_ for _ in ()).throw(PermissionError(13, "denied")))
-    appender.write_line("record-0")
-    monkeypatch.setattr(mod.os, "replace", real_replace)
-
-    appender.write_line("record-1")
+    # Fill enough that `.2` exists, then jam it and keep writing.
+    written = [f"record-{i:03d}-{'x' * 20}" for i in range(40)]
+    for line in written[:12]:
+        appender.write_line(line)
+    assert stuck.exists()
+    monkeypatch.setattr(mod.os, "replace", deny_the_second_backup)
+    for line in written[12:]:
+        appender.write_line(line)
     appender.close()
-    assert _read(path) == ["record-1"]
-    assert _read(path.with_name("chan.jsonl.1"))[0] == "y" * 25
-    assert _read(path.with_name("chan.jsonl.2")) == ["backup-1"]
-
-
-def test_a_failed_restore_names_the_file_holding_the_records_once_per_streak(tmp_path, caplog, monkeypatch):
-    """When even putting the live file back fails, the WARNING says where its
-    records are -- once per streak, not once per retried write."""
-    import corvidae.jsonl_rotate as mod
-
-    path = tmp_path / "chan.jsonl"
-    path.write_text("LIVE-LINE\n")
-    appender = RotatingAppender(path, max_bytes=12, backup_count=2)
-    real_replace = mod.os.replace
-
-    def deny_rotation_and_restore(src, dst, *args, **kwargs):
-        if ".rotating-" in str(src):
-            raise PermissionError(1, "Operation not permitted", str(dst))
-        return real_replace(src, dst, *args, **kwargs)
-
-    monkeypatch.setattr(mod.os, "replace", deny_rotation_and_restore)
-    with caplog.at_level(logging.WARNING, logger="corvidae.jsonl_rotate"):
-        for i in range(3):
-            appender.write_line(f"record-{i}")
-    messages = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-
     monkeypatch.undo()
-    appender.close()
-    restored = [m for m in messages if "move that file back" in m]
-    assert len(restored) == 1, f"the restore warning repeated: {messages}"
-    # The records are not lost: they are in the file the warning names, and the
-    # next attempts keep appending rather than overwrite that file.
-    held = [p for p in tmp_path.iterdir() if ".rotating-" in p.name]
-    assert len(held) == 1 and "LIVE-LINE" in held[0].read_text()
-    assert held[0].name in restored[0]
-    assert _read(path) == ["record-0", "record-1", "record-2"]
+
+    kept = []
+    for f in tmp_path.iterdir():
+        kept.extend(f.read_text().splitlines())
+    # Backups past `backup_count` drop by design before the jam; after it, the
+    # records written while jammed must all survive.
+    missing = [line for line in written[12:] if line not in kept]
+    assert not missing, f"records lost by failed rotations: {missing}"

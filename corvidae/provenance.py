@@ -236,7 +236,7 @@ def cut_text(
     pages, and asking for it whole cuts and spills it again (#579). The words
     name ``length``, which the registered tool takes — ``max_chars`` is an
     implementation keyword of ``corvidae.tools.files.read_file`` that a model
-    calling the tool cannot pass (#579 review).
+    calling the tool cannot pass (#579).
     """
     text = f"cut to the first {shown} of {total} characters"
     if path:

@@ -276,7 +276,7 @@ class ZulipPlugin(TransportPlugin):
         # active topics owes each message its own topic, and "the newest
         # message's topic" answers the wrong one whenever they interleave.
         # (channel scope, trace id) -> topic: a trace alone would let a send
-        # on another stream reuse this stream's topic name (#643 review).
+        # on another stream reuse this stream's topic name (#643).
         self._trace_topics: dict[tuple[str, str], str] = {}
 
         # Replies held while the server is unreachable (PRD 3.2 item 8).
@@ -293,7 +293,7 @@ class ZulipPlugin(TransportPlugin):
         # owing a reply show two notices.
         self._outstanding: dict[tuple[str, Optional[str]], int] = {}
         # One loop per key, and it is the only thing that ever posts a typing
-        # notice (#643 rounds 5-6, one writer): the message path sets what is
+        # notice (#643, one writer): the message path sets what is
         # owed and wakes the loop, and never sends start or stop itself.
         self._typing_tasks: dict[tuple[str, Optional[str]], asyncio.Task] = {}
         # Whether the topic currently shows a notice. Written only by the loop,
@@ -543,7 +543,7 @@ class ZulipPlugin(TransportPlugin):
         self._cursor_dir = Path(base_dir) if base_dir is not None else None
         if self._cursor_dir is None:
             # INFO, not WARNING: a clean config must warn about nothing, and the
-            # daemon always passes a base dir (#644 review).
+            # daemon always passes a base dir (#644).
             logger.info(
                 "zulip: no base dir is configured, so the catch-up cursor has "
                 "nowhere to live: messages sent while this bot is down are lost "
@@ -596,14 +596,14 @@ class ZulipPlugin(TransportPlugin):
                 except Exception:
                     # Belt and braces: _handle_event already contains a bad
                     # message, but if anything here escapes, the loop must not
-                    # take the register that follows it with it (#644 review).
+                    # take the register that follows it with it (#644).
                     logger.warning(
                         "zulip: catch-up could not handle a message in %s",
                         channel_id, exc_info=True, extra={"channel": channel_id},
                     )
                 # A rewind means this message's delivery failed: stop here, or
                 # the next message in the batch advances past it and the failed
-                # one is never fetched again (#644 round 2).
+                # one is never fetched again (#644).
                 if self._cursor_rewound:
                     logger.warning(
                         "zulip: catch-up on %s stopped at message %s after a "
@@ -1302,7 +1302,7 @@ class ZulipPlugin(TransportPlugin):
         """Count one more reply owed in this topic, and wake its loop.
 
         Sends nothing: the loop is the only writer of typing state, so no
-        window exists where a start and a stop can cross (#643 rounds 5-6).
+        window exists where a start and a stop can cross (#643).
         """
         key = self._typing_key(channel, topic)
         self._outstanding[key] = self._outstanding.get(key, 0) + 1
@@ -1326,7 +1326,7 @@ class ZulipPlugin(TransportPlugin):
         elif count == 1:
             # Delete rather than leave a zero behind: the dict is keyed by
             # (channel, topic), so a channel with many topics would grow it
-            # forever (#643 review).
+            # forever (#643).
             del self._outstanding[key]
         else:
             return
@@ -1353,7 +1353,7 @@ class ZulipPlugin(TransportPlugin):
         The one writer: every pass re-derives owed-and-showing from state and
         acts on it, and every await returns to the top of the loop rather than
         deciding anything itself. That is what removes the races the re-checks
-        used to patch (#643 rounds 5 and 6): a message arriving inside a start's
+        used to patch (#643): a message arriving inside a start's
         or a stop's round trip simply changes the state the next pass reads.
         """
         key = self._typing_key(channel, topic)
@@ -1368,7 +1368,7 @@ class ZulipPlugin(TransportPlugin):
                 # reads below or is still set when the wait starts. Clearing
                 # after the reads instead would drop a wake that landed in that
                 # gap, and the stop it announced would wait out the refresh
-                # (#888 round 7 nit).
+                # (#888).
                 wake.clear()
                 owed = self._outstanding.get(key, 0) > 0
                 showing = self._typing_showing.get(key, False)
@@ -1398,7 +1398,7 @@ class ZulipPlugin(TransportPlugin):
                 # deadline is absolute, so a spurious wake (a second message
                 # while one reply is already owed) cannot push it out: a busy
                 # topic would otherwise never refresh and the notice would
-                # expire under a reply that is owed (#888 round 7).
+                # expire under a reply that is owed (#888).
                 due = next_refresh - time.monotonic()
                 if due > 0:
                     try:
@@ -1670,7 +1670,7 @@ class ZulipPlugin(TransportPlugin):
             # delivered after this hook, on the same trace id, so forgetting
             # sent that error - and the retry behind it - to the newest topic.
             # The 512-entry bound evicts a finished turn instead, which costs
-            # nothing but a fallback (#643 review).
+            # nothing but a fallback (#643).
             self._release_all(channel)
 
     async def send_message(self, channel: Channel, event: OutboundMessage) -> None:
@@ -1679,7 +1679,7 @@ class ZulipPlugin(TransportPlugin):
         await self._deliver(channel, event.text, event.trace_id)
         # The mapping stays (nothing forgets it; the 512-entry bound in
         # `_remember_topic` evicts it): a turn whose reply failed to reach the
-        # model is re-queued with the same trace id (#643 review), and both the
+        # model is re-queued with the same trace id (#643), and both the
         # fallback error and the retry must answer in the topic the message
         # came from.
         self._release_all(channel)

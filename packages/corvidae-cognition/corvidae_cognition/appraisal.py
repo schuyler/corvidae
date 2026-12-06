@@ -530,7 +530,7 @@ class AppraisalPlugin(CorvidaePlugin):
     @hookimpl
     async def on_start(self, config: dict) -> None:
         """Warn once when forks are off for appraisal: with no fork it scores
-        nothing, so peers hear no vector and no claims (#1169 R5.5)."""
+        nothing, so peers hear no vector and no claims (#1169)."""
         if fork_agent(self.pm if hasattr(self, "pm") else None, "appraisal") is None:
             logger.warning(
                 "appraisal: forks are not enabled for the appraisal stage, so "
@@ -657,19 +657,19 @@ class AppraisalPlugin(CorvidaePlugin):
         return offers
 
     # ------------------------------------------------------------------
-    # Stage 2 — LLM appraisal off the response path (WP2.5)
+    # Stage 2 — LLM appraisal off the response path
     # ------------------------------------------------------------------
 
     @hookimpl
     async def before_agent_turn(self, channel, trace_id, annotations) -> None:
-        """Tell the pre-send hold which turn is starting (#1149 R6)."""
+        """Tell the pre-send hold which turn is starting (#1149)."""
         self._hold.on_turn(channel, trace_id, annotations)
 
     @hookimpl
     async def on_held_admitted(
         self, channel, source, trace_id, admitted_keys, duplicate_keys,
     ) -> None:
-        """Tell the pre-send hold a batch was offered (#1149 R6)."""
+        """Tell the pre-send hold a batch was offered (#1149)."""
         await self._hold.on_admitted(channel, source, admitted_keys, duplicate_keys)
 
     @hookimpl
@@ -686,7 +686,7 @@ class AppraisalPlugin(CorvidaePlugin):
 
         The pre-send hold learns the final's outcome first, before any early
         return, so a declined revision still clears; a held trace gets no
-        stage 2 (#1149 R8).
+        stage 2 (#1149).
         """
         # Before the first await: the reply is then the window's last assistant
         # message, so its row is the cut stage 2's fork uses (#341).
@@ -763,7 +763,7 @@ class AppraisalPlugin(CorvidaePlugin):
         (PRD §3.8.5, #320), and the exchange gets no stage 2.
 
         Sets attribution inside the body (usage rows join to the exchange for
-        WP2.10's per-band cost report). Malformed model output is logged and
+        the per-band cost report). Malformed model output is logged and
         the exchange gets no stage 2 — no exception escapes (trap #10).
         """
         token = set_attribution(
@@ -905,7 +905,7 @@ class AppraisalPlugin(CorvidaePlugin):
 
         A non-final, a decline or a trace-less draft is not checked, and
         neither is any final while a hold is outstanding on the channel (the
-        revision goes out unchecked, #1149 R6). Otherwise peers hear the
+        revision goes out unchecked, #1149). Otherwise peers hear the
         scores and the objections they return refuse the draft. Fails open:
         every Exception is caught and logged, and the answer is None.
         """
@@ -1057,7 +1057,7 @@ class AppraisalPlugin(CorvidaePlugin):
         channel and what was missing; peers are told there is no vector.
 
         Forks being off is stated once at ``on_start``, so per final it logs
-        at DEBUG only (#1169 R5.5).
+        at DEBUG only (#1169).
         """
         level = logging.DEBUG if reason == FORKS_OFF_REASON else logging.WARNING
         logger.log(level,

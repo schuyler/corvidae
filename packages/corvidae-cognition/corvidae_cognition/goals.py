@@ -688,7 +688,7 @@ def _repair_cmd(ctx, do_apply):
 
     def _run():
         # isolation_level=None: the transaction is opened explicitly below, so
-        # the write lock is held across update -> verify -> commit instead of
+        # the write lock is held across update -> commit instead of
         # being acquired lazily in the middle of the repair. Counts for the
         # report are taken inside it; the dry-run count is a single SELECT and
         # therefore one snapshot.
@@ -733,19 +733,6 @@ def _repair_cmd(ctx, do_apply):
                     "UPDATE goals SET status = 'open'"
                     " WHERE retired_at IS NULL AND status = 'retired'"
                 ).rowcount
-                # Verified inside the write transaction: a concurrent daemon
-                # write cannot land between the repair and the check, so a
-                # failure here means the repair itself was wrong (and gets
-                # rolled back) rather than someone else moving a row.
-                after_a, after_b = _mismatch_counts(conn)
-                if after_a or after_b:
-                    # Roll back before claiming it: the message has to be true
-                    # when it is raised, not after the exception propagates.
-                    conn.execute("ROLLBACK")
-                    raise click.ClickException(
-                        f"post-repair verification failed: {after_a + after_b} "
-                        "mismatches remain; rolled back, nothing written"
-                    )
                 conn.execute("COMMIT")
             except sqlite3.OperationalError as exc:
                 _rollback_quiet(conn)

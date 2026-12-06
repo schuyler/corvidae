@@ -100,9 +100,10 @@ class RotatingAppender:
                 # than a file over its cap; rotation is retried on each write.
                 if not self._rotation_failing:
                     logger.warning(
-                        "could not rotate JSONL file %s (%s: %s); appending past its "
-                        "%d-byte cap until rotation works — check the directory's "
-                        "permissions and free space",
+                        "could not rotate JSONL file %s (%s: %s); keeping its records "
+                        "and appending past the %d-byte cap until rotation works — "
+                        "check the directory's permissions and free space, and "
+                        "that its backups are renamable",
                         self._path, type(exc).__name__, exc, self._max_bytes,
                         exc_info=True,
                     )
@@ -131,80 +132,28 @@ class RotatingAppender:
         )
 
     def _rotate_chain(self) -> None:
-        """The backed-up half of `_rotate`: every rename, and the undo if one fails.
+        """Shift ``x.n`` -> ``x.n+1``, then ``x`` -> ``x.1``, dropping ``x.N``.
 
-        Recoverable at every step: the live file moves aside first, the oldest
-        backup moves aside rather than being overwritten, and a failure anywhere
-        replays the renames already made in reverse, so the chain is left exactly
-        as the last good rotation left it. The temporary names carry the pid,
-        because one appender does not know about another writing the same path.
+        The live file moves aside first. If a later step fails (an immutable or
+        foreign-owned backup), it is moved back, so ``write_line`` reopens the
+        file with its records and no retry overwrites them. Backups already
+        shifted stay shifted.
         """
         name = self._path.name
-        pid = os.getpid()
-        pending = self._path.with_name(f"{name}.rotating-{pid}")
-        if pending.exists():
-            # A failed restore left live records under this name. Overwriting it
-            # would destroy them, so rotation waits for an operator to move the
-            # file back; the caller keeps appending past the cap meanwhile.
-            raise OSError(
-                f"{pending} holds records from an earlier failed rotation; move it "
-                f"back to {self._path} before rotation can continue"
-            )
+        pending = self._path.with_name(f"{name}.rotating")
         os.replace(self._path, pending)
-        moved: list[tuple[Path, Path]] = []
-        dropped: Path | None = None
         try:
-            # The file that falls off the end is moved aside rather than
-            # overwritten, so a later failure can put it back untouched.
-            oldest = self._path.with_name(f"{name}.{self._backup_count}")
-            if oldest.exists():
-                dropped = self._path.with_name(f"{name}.dropping-{pid}")
-                os.replace(oldest, dropped)
-                moved.append((oldest, dropped))
-            # Oldest first, so each rename lands on a name just vacated.
+            # Oldest first, so each rename lands on a name just vacated; the
+            # first one overwrites the oldest backup.
             for n in range(self._backup_count - 1, 0, -1):
                 src = self._path.with_name(f"{name}.{n}")
                 if src.exists():
-                    dst = self._path.with_name(f"{name}.{n + 1}")
-                    os.replace(src, dst)
-                    moved.append((src, dst))
+                    os.replace(src, self._path.with_name(f"{name}.{n + 1}"))
             os.replace(pending, self._path.with_name(f"{name}.1"))
         except OSError:
-            # Undo the renames this attempt made, newest first, then put the live
-            # file back. A half-shifted chain would heal on the next successful
-            # rotation, but a backup silently overwritten would not come back.
-            for src, dst in reversed(moved):
-                try:
-                    os.replace(dst, src)
-                except OSError:
-                    logger.warning(
-                        "could not undo a partial rotation of %s (%s is still %s); "
-                        "backups may be shifted until the next successful rotation",
-                        self._path, dst, dst.name, exc_info=True,
-                    )
-            try:
-                os.replace(pending, self._path)
-            except OSError:
-                # The live records are intact, but under a name the operator has
-                # to be told about: the next rotation will not touch it. Once per
-                # streak, like the failure warning itself — the caller retries on
-                # every write, and only the first is news.
-                if not self._rotation_failing:
-                    logger.warning(
-                        "could not restore JSONL file %s after a failed rotation; "
-                        "its records are in %s — move that file back to continue "
-                        "appending",
-                        self._path, pending, exc_info=True,
-                    )
+            # Restore the live file; the caller logs the failure.
+            os.replace(pending, self._path)
             raise
-        if dropped is not None:
-            try:
-                dropped.unlink()
-            except OSError:
-                logger.warning(
-                    "rotated JSONL file %s but could not remove the oldest backup %s",
-                    self._path, dropped, exc_info=True,
-                )
 
     def close(self) -> None:
         """Flush and close the handle; a later write reopens the file."""

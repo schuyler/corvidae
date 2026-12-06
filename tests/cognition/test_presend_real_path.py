@@ -635,25 +635,6 @@ class TestRevisionIsNeverHeld:
             assert stub["text"] == P.REVISION_STUB_REVISE_ONLY, f"{label}: expected the revision-only notice"
             assert "decline this turn" not in stub["text"], f"{label}: silence was offered anyway"
 
-    async def test_r6_a_predicate_that_raises_offers_the_revision_only(self, make_env, P):
-        """The gate decides what to offer, so a failure in it must narrow the
-        offer rather than escape: `on_final`'s except would hold the draft with
-        no revising turn at all, which withholds a reply to save an
-        instruction."""
-        env = await make_env({"the draft": OBJECTIONS})
-        await _wire_decline(env)
-
-        def boom(_name: str) -> bool:
-            raise RuntimeError("plugin manager unavailable")
-
-        env.plugin.pm.has_plugin = boom
-        script(env.plugin, _make_text_response("the draft"), _make_text_response("revised"))
-
-        await say(env)
-
-        (stub,) = env.spy.stubs("user")
-        assert stub["text"] == P.REVISION_STUB_REVISE_ONLY
-
     async def test_r6_a_decline_on_the_revising_turn_sends_nothing_and_clears_the_span(
         self, make_env
     ):

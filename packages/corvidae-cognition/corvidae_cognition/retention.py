@@ -1,4 +1,4 @@
-"""Retention scoring, demotion, and re-promotion for MemoryPlugin (WP1b.1).
+"""Retention scoring, demotion, and re-promotion for MemoryPlugin.
 
 bootstrap-mapping §3.1: usage-weighted retention, not culling.
 Constants are §6-tunable; the job runs as a silent background task

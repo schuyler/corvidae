@@ -91,7 +91,7 @@ def _changed_leaf_keys(
     Paths are tuples of the keys themselves, so a dotted key name survives
     intact and a key YAML typed as a non-string still resolves. Stringifying
     here turned such a key into a name the lookup could never find, so every
-    later comparison read `_ABSENT` and the change was suppressed (review). A
+    later comparison read `_ABSENT` and the change was suppressed. A
     whole subtree appearing or disappearing reports each leaf under it rather
     than the subtree name, so the warning names something the operator can act
     on.

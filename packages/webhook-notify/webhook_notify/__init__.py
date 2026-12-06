@@ -17,10 +17,8 @@ Volume control (#793), per endpoint, in two layers, both on by default:
   ``per_seconds``. A flush over the cap is held, and its deliveries stay
   buffered up to ``max_buffered``; beyond that the oldest are dropped and
   counted. The next flush that gets through carries ``dropped=<n>``: a
-  pending drop count always rides on it (a
-  defensive drop-only notification exists for a flush with nothing buffered,
-  but deliveries cannot produce one) — the count reaches the model rather
-  than only the log. Every drop is a WARNING naming the endpoint and
+  pending drop count always rides on it, so the count reaches the model
+  rather than only the log. Every drop is a WARNING naming the endpoint and
   the running count.
 
 Both counts travel as annotations the plugin declares in
@@ -339,15 +337,9 @@ class WebhookNotifyPlugin(CorvidaePlugin):
             # than lose the buffer to a burst that happens to exceed the rate.
             self._arm(endpoint, max(state.flushes[0] + limit.per_seconds - now, 0.05))
             return
-        if state.buffer:
-            deliveries, state.buffer = state.buffer, []
-        elif state.pending_dropped:
-            # Defensive path: every flush clears buffer and pending_dropped
-            # together, so deliveries cannot reach here; a drop report is kept
-            # rather than lose the count if a future change breaks that.
-            deliveries = []
-        else:
+        if not state.buffer:
             return
+        deliveries, state.buffer = state.buffer, []
         dropped, state.pending_dropped = state.pending_dropped, 0
         task = asyncio.current_task()
         if task is not None:
@@ -405,14 +397,10 @@ class WebhookNotifyPlugin(CorvidaePlugin):
         origin = f"webhook:{endpoint}"
         if len(deliveries) == 1:
             text = _compact(deliveries[0].payload)
-        elif deliveries:
+        else:
             # Arrival order: the newest payload is last, so a cut inline head
             # starts at the oldest and the newest survives in the spill file.
             text = "[" + ",".join(_compact(d.payload) for d in deliveries) + "]"
-        else:
-            # A drop report carries no payload and no count in its text: the
-            # count is an annotation, so nothing sender-shaped reaches the fence.
-            text = "{}"
         annotations = {"origin": origin}
         if len(deliveries) > 1:
             annotations["deliveries"] = str(len(deliveries))
@@ -427,7 +415,7 @@ class WebhookNotifyPlugin(CorvidaePlugin):
                     "webhook_notify: endpoint %s skipped channel %s, whose "
                     "transport cannot build it yet; the digest of %d deliveries "
                     "does not reach it",
-                    endpoint, cid, max(len(deliveries), 1),
+                    endpoint, cid, len(deliveries),
                 )
                 continue
             channels.append(channel)

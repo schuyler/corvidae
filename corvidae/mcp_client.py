@@ -77,7 +77,7 @@ def _is_answer_not_death(exc: BaseException) -> bool:
     The SDK raises ``MCPError`` both for a JSON-RPC error reply and for its own
     transport failures, so the code is what separates them: anything that is a
     reply with a code other than ``CONNECTION_CLOSED`` or ``REQUEST_TIMEOUT``
-    proves the transport carried a round trip (#477 review).
+    proves the transport carried a round trip (#477).
     """
     # Importing the SDK's error types here keeps the module importable when the
     # mcp extra is absent, which is how every non-MCP deployment loads it.
@@ -183,7 +183,7 @@ def _redact_urls_in_text(text: str) -> str:
     This catches the configured URL in whatever form a library reports it --
     httpx2 percent-encodes the URL it puts in an error, so ``token=SEC RET1``
     arrives as ``token=SEC%20RET1`` and an exact-substring match would miss
-    it (#386 review). A URL that cannot be read is replaced entirely. Every
+    it (#386). A URL that cannot be read is replaced entirely. Every
     match contains "://", so ``_describe_string`` always redacts it rather
     than echoing it.
     """
@@ -372,7 +372,7 @@ def _redact_url(value: object) -> str:
     parse becomes a constant rather than an exception that would replace the
     failure being reported. Both call sites evaluate this *inside* an except
     handler, so a raise here would escalate a failed connect into a startup
-    failure (#386 review).
+    failure (#386).
 
     Returns ``_UNPARSEABLE`` for anything that is not a URL the client could
     use, which is also how callers tell a URL from other config values.
@@ -413,10 +413,8 @@ def _describe_config_value(
     credential can occupy. A string without them holds nothing secret, and is
     echoed because a wrong value is what tells the operator what to fix.
 
-    An earlier version enumerated shapes instead, and four review rounds each
-    found one it missed: a list, a bare string, a URL inside a container, and
-    a URL ``urlsplit`` rejects. The marker test is total, so a new shape
-    cannot defeat it (#386 review).
+    The marker test is total, so a new shape (a list, a bare string, a URL
+    inside a container, a URL ``urlsplit`` rejects) cannot defeat it (#386).
 
     Containers are described element-wise, so the invariant holds wherever a
     URL is nested, including as a dict key. ``secret_bearing`` marks the key
@@ -437,7 +435,7 @@ def _describe_config_value(
     if isinstance(value, dict):
         # A nested `headers` value is a credential wherever it sits -- a
         # list-shaped server entry or `servers` block reaches it here rather
-        # than through the caller's own secret_bearing flag (#386 review).
+        # than through the caller's own secret_bearing flag (#386).
         inner = ", ".join(
             f"{_describe_config_value(k, _depth=_depth + 1)}: "
             f"{_describe_config_value(v, secret_bearing=k == 'headers', _depth=_depth + 1)}"
@@ -820,10 +818,10 @@ class McpClientPlugin(CorvidaePlugin):
         self._owners: dict[str, _ServerOwner] = {}
         # Live tool calls per server: the liveness loop skips a server whose
         # call is running, because a serialising server cannot answer a ping
-        # until the call finishes (#477 review).
+        # until the call finishes (#477).
         self._calls_in_flight: dict[str, int] = {}
         # Owners whose session died and are unwinding outside _owners; on_stop
-        # still awaits them so no owner task outlives shutdown (#477 review).
+        # still awaits them so no owner task outlives shutdown (#477).
         self._draining_owners: dict[str, _ServerOwner] = {}
         self._servers_config: dict = {}
         # Configs for servers that did not connect at startup, retried by the
@@ -993,7 +991,7 @@ class McpClientPlugin(CorvidaePlugin):
         excepted).
         """
         # Owners whose session died mid-run still count: they may be a whole
-        # reconnect behind by the time on_stop runs (#477 review).
+        # reconnect behind by the time on_stop runs (#477).
         owners = list(self._owners.values()) + list(self._draining_owners.values())
         tasks = [o.task for o in owners if o.task is not None]
         stop_bound = getattr(self, '_stop_bound', DEFAULT_STOP_BOUND_SECONDS)
@@ -1022,12 +1020,12 @@ class McpClientPlugin(CorvidaePlugin):
                 # abandoned deliberately, and the loop may close under it, so
                 # silence asyncio's "Task was destroyed but it is pending":
                 # the WARNING above already says this happened, once, with the
-                # server's name (#477 review).
+                # server's name (#477).
                 for task in pending:
                     if not task.done():
                         # Private asyncio attribute: guard the write, so a
                         # version that renames it costs a line in the log
-                        # rather than a shutdown that raises (#477 review).
+                        # rather than a shutdown that raises (#477).
                         with contextlib.suppress(AttributeError):
                             task._log_destroy_pending = False
         except asyncio.CancelledError:
@@ -1431,7 +1429,7 @@ class McpClientPlugin(CorvidaePlugin):
         transport whose read stream never ends.
 
         Three things keep the ping from being the thing that breaks a healthy
-        server (#477 review): it is skipped while one of this server's calls is
+        server (#477): it is skipped while one of this server's calls is
         in flight, because a server that serialises requests queues the ping
         behind the call; it races ``owner.stop`` so a ping in flight cannot hold
         the stop bound; and only a transport-death error counts as death, so a
@@ -1477,7 +1475,7 @@ class McpClientPlugin(CorvidaePlugin):
             # `Task.cancel()`, so inside this handler it is always 1, and a
             # guard on it re-raised for the internal cancel too, leaving the
             # dead session registered with no log line: #477's end state
-            # exactly (#477 review, round 2). The stop event can tell them
+            # exactly (#477). The stop event can tell them
             # apart, because every deliberate close sets it first.
             if owner.stop.is_set():
                 raise
@@ -1515,7 +1513,7 @@ class McpClientPlugin(CorvidaePlugin):
         reply: the SDK raises ``MCPError`` for a JSON-RPC error as well as for
         a dead connection, so a server that does not implement ``ping`` (or
         answers it with any error) would otherwise be torn down and reconnected
-        every interval, forever (#477 review). Only ``CONNECTION_CLOSED``,
+        every interval, forever (#477). Only ``CONNECTION_CLOSED``,
         ``REQUEST_TIMEOUT`` and a transport error mean dead.
         """
         try:
@@ -1558,7 +1556,7 @@ class McpClientPlugin(CorvidaePlugin):
             return
         self._servers = [state for state in self._servers if state.name != name]
         # Keep the owner reachable for on_stop: it is still unwinding, and a
-        # task nobody awaits outlives the daemon's stop bound (#477 review).
+        # task nobody awaits outlives the daemon's stop bound (#477).
         dying = self._owners.pop(name, None)
         if dying is not None:
             self._draining_owners[name] = dying

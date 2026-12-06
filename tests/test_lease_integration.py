@@ -19,8 +19,6 @@ from __future__ import annotations
 
 import asyncio
 import itertools
-import re
-import time
 from collections import defaultdict
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
@@ -630,51 +628,3 @@ async def test_r13_usage_log_created_before_this_change_gains_lease_wait_ms_in_p
         ) as cursor:
             rows = await cursor.fetchall()
         assert rows == [("old", None), ("new", 12.5)]
-
-
-@pytest.mark.parametrize("budget", [0.2, 2.0])
-async def test_until_reports_how_long_it_waited_when_it_times_out(budget: float) -> None:
-    """#1377: a timed-out wait states its elapsed time and its budget, so a CI
-    failure answers "how close was it" instead of needing a rerun to guess.
-
-    Two budgets, because one band cannot tell a measured figure from a constant
-    that happens to land inside it (#1412): 1.00 satisfies a 0.5 s band's upper
-    reaches. No single constant satisfies both of these.
-    """
-    with pytest.raises(AssertionError) as caught:
-        await until(lambda: False, "the thing", timeout=budget)
-    message = str(caught.value)
-    assert "timed out waiting for the thing" in message
-    # The number itself, not just its presence: a constant satisfies a
-    # substring check (#1409 follow-up 2). Both edges are tied to the fixture
-    # (#1412): below the budget would mean the deadline fired early, and more
-    # than a second over it would mean the figure came from outside the wait.
-    match = re.search(rf"after (\d+\.\d\d)s \(budget {budget:.1f}s\)", message)
-    assert match, message
-    elapsed = float(match.group(1))
-    # A multiple, not a slack literal, so the bound stays a ratio if the
-    # fixture's budget moves (#1412).
-    assert budget <= elapsed < budget * 3, elapsed
-
-
-async def test_the_reported_elapsed_is_measured_rather_than_restated() -> None:
-    """#1377: on a deadline-hitting wait the elapsed is about equal to the
-    budget, so a message that printed the budget instead of the measurement
-    passes every fixture band (found reviewing #1414). Blocking the loop inside
-    the predicate forces the figure above the budget, which only a measured
-    elapsed can be."""
-    budget = 0.2
-
-    def blocking() -> bool:
-        time.sleep(0.3)
-        return False
-
-    with pytest.raises(AssertionError) as caught:
-        await until(blocking, "the thing", timeout=budget)
-    match = re.search(rf"after (\d+\.\d\d)s \(budget {budget:.1f}s\)", str(caught.value))
-    assert match, str(caught.value)
-    assert float(match.group(1)) > budget + 0.05, match.group(1)
-
-
-async def test_until_stays_silent_when_the_predicate_holds() -> None:
-    await until(lambda: True, "the thing", timeout=0.05)

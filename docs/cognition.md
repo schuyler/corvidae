@@ -1131,16 +1131,11 @@ a new chain. `reconstructable = 0` marks a row recorded without digests;
 when a parent is missing, a row says it is unreconstructable, the stored ordinals
 are not contiguous from `chain_from`, or the length disagrees with `block_count`.
 
-**Nothing in the tree calls the writers or readers besides `record`.**
-`ForkLog.evict(max_bytes)`, `set_label` and `mark_unreconstructable` have no
-caller, and neither do `counts`, `bytes_used`, `read_block` or `resolve_chain`
-(the tests drive them). So:
+**The log is write-only from the tree.** `record` is the only writer, and
+`resolve_chain` is the only reader (`record` calls it to check a chain). So:
 
-- `fork_log.max_bytes` is **not a key**: nothing is read and nothing is enforced.
-- `set_label` never runs, so no row carries `accepted`/`declined`/`superseded`.
-- `evict` would drop only `fork_block` text — sampled snapshots first, then the
-  remaining blocks — and never drops a row, so a byte budget it cannot meet from
-  per-row `instruction`/`verdict` text alone stays unmet.
+- `fork_log.max_bytes` is **not a key**: nothing bounds the log.
+- Nothing writes `label` or `label_reason`, so no row carries a label.
 
 Today the record is read with `sqlite3` against `sessions.db`: `fork_block.text`
 is zlib-compressed, and `verdict`/`instruction` are plain text.

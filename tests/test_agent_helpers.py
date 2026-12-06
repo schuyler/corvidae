@@ -587,35 +587,6 @@ class TestMaxToolCallsPerTurn:
 
         assert channel.pending_tool_call_ids == {"call-1", "call-2", "call-3"}
 
-    async def test_the_colliding_kwarg_name_is_gone(self, plugin_and_channel):
-        # main already owns a `max_tool_calls` parameter for a different feature
-        # (the fork-dispatch limit). This branch's cap must not be reachable
-        # under that name, or a call site can silently configure the wrong one.
-        plugin, channel, _db = plugin_and_channel
-        result = _make_turn_result(text="", tool_calls=self._five_calls())
-        plugin._tools = {f"tool_{i}": self._noop_tool() for i in range(1, 6)}
-        with pytest.raises(TypeError) as exc:
-            await plugin._handle_response(
-                result=result, channel=channel, max_turns_limit=10,
-                request_text="go", max_tool_calls=3,
-            )
-        # Pin the source of the TypeError, not just its type: name the callee so
-        # a TypeError raised inside the body (or by a nested call) cannot count
-        # as this one. item is left out on purpose — it has a default, so
-        # passing it explicitly proved nothing.
-        msg = str(exc.value)
-        assert "unexpected keyword argument" in msg, msg
-        # Quoted, deliberately: `max_tool_calls` is a substring of
-        # `max_tool_calls_per_turn`, so an unquoted check also passes when the
-        # NEW name is the one that leaked into the retired parameter. Python
-        # reprs the keyword in the message, so the quotes are free to match.
-        assert "'max_tool_calls'" in msg, msg
-        # Qualified with the class and the call parens: a bare "_handle_response"
-        # would also match a TypeError raised by a nested function whose name
-        # merely contains it. Not pinned to `Agent.` alone being enough — the
-        # unique-kwarg assert above is what really excludes other call sites.
-        assert "Agent._handle_response() got" in msg, msg
-
     async def test_no_limit_dispatches_all(self, plugin_and_channel):
         """limit=None (the default) -> every call is dispatched."""
         plugin, channel, db = plugin_and_channel

@@ -327,7 +327,7 @@ class Agent(CorvidaePlugin):
         if pm is not None:
             self.pm = pm
         self._client = None
-        # A per-call discriminator for the stage records (#469 review): a
+        # A per-call discriminator for the stage records (#469): a
         # trace can fork more than once under one stage (a plugin may run one
         # stage several times per trace), so (trace_id, stage) alone cannot
         # pair a start with its done.
@@ -1790,16 +1790,16 @@ class Agent(CorvidaePlugin):
         # pairs the two even when two channels' items interleave. A tool result
         # absorbed into a pending batch (step 4b) does no work, so it opens no
         # stage and logs neither record - otherwise every batched result costs
-        # two INFO lines (#469 round 3). The predicate is computed here, before
+        # two INFO lines (#469). The predicate is computed here, before
         # step 4, so the pair still spans the whole item: the persistence and
         # conversation build inside that span are part of the stage being timed
-        # (#469 round 4). Retries skip those steps and still open a stage.
+        # (#469). Retries skip those steps and still open a stage.
         # Read the pending set once and branch on that value in both places.
         # Reading it again at step 4b let the two disagree: the set is cleared
         # from another task (ACP's cancel_prompt, agent.py's own note above), so
         # an item could open no stage here and then find nothing pending there,
         # run a whole turn, and log "queue item timing" with outcome ok and no
-        # start (#469 review).
+        # start (#469).
         _buffered = bool(
             not item.retry
             and item.role == QueueItemRole.NOTIFICATION
@@ -1820,7 +1820,7 @@ class Agent(CorvidaePlugin):
         # The outcome the finally below reports when the run stops before
         # the completion record: "failed" unless a path says otherwise, because
         # the only way to reach the finally with `_closed` false is an early
-        # return (which sets its own outcome) or an exception (#469 review).
+        # return (which sets its own outcome) or an exception (#469).
         _outcome = "failed"
         _closed = False
         # A held stub whose turn ends before _compose_held (an exception) has
@@ -1928,8 +1928,7 @@ class Agent(CorvidaePlugin):
                     self._dispatched_calls.pop((channel.id, item.tool_call_id), None)
                     # The same value the start decision used, so a pair can
                     # never be half-logged: either this item buffered and opened
-                    # no stage, or it opened one and runs to its close (#469
-                    # review).
+                    # no stage, or it opened one and runs to its close (#469).
                     if _buffered:
                         logger.debug(
                             "tool result buffered, pending: %d",
@@ -1938,7 +1937,7 @@ class Agent(CorvidaePlugin):
                         )
                         # No outcome to record: an absorbed item opened no
                         # stage, so the finally logs nothing for it. Setting
-                        # `_outcome` here was dead (#469 review).
+                        # `_outcome` here was dead (#469).
                         return
 
 
@@ -2116,7 +2115,7 @@ class Agent(CorvidaePlugin):
             _phases["other"] = max(0, _total - sum(_phases.values()))
             # Set before the log: a raise while building `extra` would otherwise
             # reach the finally with the flag still false and close a second
-            # time (#469 round 7).
+            # time (#469).
             _closed = True
             logger.info(
                 "queue item timing",
@@ -2170,7 +2169,7 @@ class Agent(CorvidaePlugin):
                         "role": item.role.value,
                         "total_ms": round((time.monotonic() - _t0) * 1000),
                         # The same keys the success record carries, so one
-                        # reader handles both shapes (#469 round 7).
+                        # reader handles both shapes (#469).
                         **{f"{k}_ms": round(v * 1000) for k, v in _phases.items()},
                         "outcome": _outcome,
                         "prompt_tokens": None,
@@ -2377,7 +2376,7 @@ class Agent(CorvidaePlugin):
         trace_id = get_attribution().get("trace_id")
         seq = next(self._fork_seq)
         # Attribution before the start record: a raise in set_attribution would
-        # otherwise orphan a start with no close (#469 round 4).
+        # otherwise orphan a start with no close (#469).
         token = set_attribution(channel_id=channel.id, mode="fork")
         started = time.monotonic()
         logger.info(

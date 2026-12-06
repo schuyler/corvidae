@@ -740,3 +740,18 @@ async def test_wrapped_should_send_response_gates_run_concurrently(h):
     # Sequential dispatch deadlocks on the rendezvous; the timeout turns
     # that into a TimeoutError well inside the suite's 15 s budget.
     assert await asyncio.wait_for(h.gate.send(channel), timeout=2) is True
+
+
+async def test_reopening_the_window_after_one_withheld_message_says_was(w, caplog):
+    """A single withheld message reads "1 message was", not "1 message were"."""
+    channel = w.channel("signal:aci1")
+    for _ in range(4):
+        await w.gate.send(channel)  # three sent, one withheld
+
+    await w.clock.advance(61)
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG, logger="corvidae.outbound_cap"):
+        assert await w.gate.send(channel) is True
+
+    [warning] = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert "1 message was withheld" in warning, warning
