@@ -170,10 +170,10 @@ DEFAULT_IDLE_CONSOLIDATE_AFTER = 1800.0
 
 # How long wait_for_background_tasks waits before giving up (#1363). Longer
 # than any healthy drain — the point is to fail with a message rather than
-# hang into whatever deadline the caller happens to have. Below pytest's
-# global 15 s timeout, so a hung drain fails its test with this message
-# instead of being killed by pytest-timeout.
-BACKGROUND_WAIT_TIMEOUT_S = 10.0
+# hang into whatever deadline the caller happens to have. This timeout plus
+# CANCEL_GRACE_S stays below pytest's global 15 s timeout, so a hung drain
+# fails its test with this message instead of being killed by pytest-timeout.
+BACKGROUND_WAIT_TIMEOUT_S = 8.0
 
 # How long the timeout handler gives cancelled tasks to finish declining
 # before it gives up on them and raises anyway (#1435).
@@ -2671,8 +2671,9 @@ class MemoryPlugin(CorvidaePlugin):
         caller until whatever bounded it outside — in the suite, pytest's
         global timeout, which kills the run and discards every later verdict.
         A ``TimeoutError`` naming the tasks still running turns that into a
-        failing test with a message: the default is below pytest's global
-        timeout, so it fires first. ``None`` waits as long as the tasks take
+        failing test with a message: the default timeout plus the cancel grace
+        (``CANCEL_GRACE_S``) stays below pytest's global 15 s timeout, so it
+        fires first. ``None`` waits as long as the tasks take
         (the offline batch tools ask for that explicitly). On the deadline the
         tasks are cancelled, because the cancelled drain's ``gather``
         propagates to them; they do not keep running detached.

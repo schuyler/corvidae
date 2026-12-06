@@ -2177,7 +2177,7 @@ class NoShellForGuestsPlugin(CorvidaePlugin):
 
 ## Async considerations
 
-All broadcast hooks are `async`, so every implementation of one must be `async def` too: startup refuses a plain `def` on an async hookspec, naming the hook, the plugin and the fix (#1096). On a hook that is not fail-soft (a gate or a resolve hook), a plain implementation returns a value `asyncio.gather` rejects, which fails the whole call and loses every sibling's result; fail-soft dispatch would tolerate it, but the refusal applies to every async hook so the rule is the same everywhere. Corvidae uses apluggy's `pm.ahook.*` for async dispatch; for observe hooks the kernel replaces that accessor with a fail-soft one (see [Hook exception safety](#hook-exception-safety)).
+All broadcast hooks are `async`, so every implementation of one must be `async def` too: startup refuses a plain `def` on an async hookspec, naming the hook, the plugin and the fix (#1096). On a hook that is not fail-soft (a gate, a resolve hook or a fail-hard lifecycle hook such as `on_init` or `on_start`), a plain implementation returns a value `asyncio.gather` rejects, which fails the whole call and loses every sibling's result; fail-soft dispatch would tolerate it, but the refusal applies to every async hook so the rule is the same everywhere. Corvidae uses apluggy's `pm.ahook.*` for async dispatch; for observe hooks the kernel replaces that accessor with a fail-soft one (see [Hook exception safety](#hook-exception-safety)).
 
 For hooks with `firstresult=True` (`resolve_compaction`, `resolve_conversation`, `resolve_llm_error`), `pm.ahook.<hook>(...)` returns a single value (or None) directly:
 

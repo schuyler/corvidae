@@ -2472,8 +2472,12 @@ configured, it sends a file of up to 25 MiB, with a caption, to a WhatsApp
 chat already in the channel registry. The file must resolve inside
 `whatsapp.send_media_root`. That root stops a mistyped path, not an injected
 model: `shell` and `write_file` can copy any file into it, so this is
-another exfiltration path (see "The short version"), limited to chats that
-have messaged the account.
+another exfiltration path (see "The short version"). Its only reach check is
+that the id is in the channel registry, not that the chat ever wrote to the
+account: an operator `channels:` entry, or `resolve_persisted_channel` (WhatsApp
+has no `resolve_channel` hook, so it builds a bare channel for any JID) reached
+through `notify_other_channel`, the scheduler or inotify, can put a
+`whatsapp:<jid>` channel for an arbitrary JID in the registry.
 
 ### 34. `view_image` reads any image path and sends it to a model (vision extra)
 
@@ -2481,8 +2485,9 @@ The `vision` extra's `view_image(path, prompt)` tool reads a file and sends
 it, base64-encoded, to the `vision` stage's profile as an image block, and
 returns the model's text. A relative path resolves against `$LEX_WORKSPACE`
 (default `/home/lex/workspace`); an absolute path is used as given. The only
-checks are an image file extension (`.png`, `.jpg`, `.jpeg`, `.webp`,
-`.gif`, `.bmp`) and a 10 MB cap; the content is not inspected.
+checks are that the path exists and is a regular, non-empty file, an image
+file extension (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`) and a 10 MB
+cap; the content is not inspected.
 
 This adds no read capability `read_file` and `shell` do not already have.
 What it adds is two things. The file's bytes go to whatever endpoint serves

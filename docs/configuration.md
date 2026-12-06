@@ -1555,7 +1555,7 @@ The plugin is optional; it is not installed by default. Add `rss-reader` to the 
 
 ## `vision` — image analysis
 
-Requires the vision extra (`--extra vision` on your `uv sync` line). There are no keys. `VisionPlugin` adds the `view_image(path, prompt)` tool, which sends an image file (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif` or `.bmp`, up to 10 MB) to the `vision` stage's profile and returns the model's text; map `llm.stages.vision` to a multimodal profile, or the default chat profile gets the call. An absolute path is used as given; a relative one resolves against the `LEX_WORKSPACE` environment variable (default `/home/lex/workspace`). To switch it off with the extra installed, list `vision` under `plugins.disabled`. See [threat-model.md](threat-model.md) finding 34.
+Requires the vision extra (`--extra vision` on your `uv sync` line). There are no keys. `VisionPlugin` adds the `view_image(path, prompt)` tool, which sends an image file (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif` or `.bmp`, up to 10 MB; the path must exist and be a regular, non-empty file) to the `vision` stage's profile and returns the model's text; map `llm.stages.vision` to a multimodal profile, or the default chat profile gets the call. An absolute path is used as given; a relative one resolves against the `LEX_WORKSPACE` environment variable (default `/home/lex/workspace`). To switch it off with the extra installed, list `vision` under `plugins.disabled`. See [threat-model.md](threat-model.md) finding 34.
 
 ---
 
