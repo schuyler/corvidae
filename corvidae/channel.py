@@ -68,6 +68,18 @@ class ReasoningHistory(str, enum.Enum):
     KEEP = "keep"
 
 
+class ToolTurnText(str, enum.Enum):
+    """What happens to the text of a turn whose tool calls will dispatch.
+
+    PROGRESS: sent to the channel as a progress message; stored as content.
+    REASONING: stored after the turn's reasoning_content and emitted as
+        thinking; content is left empty.
+    """
+
+    PROGRESS = "progress"
+    REASONING = "reasoning"
+
+
 #: Config key replaced by ``reasoning_history``; rejected so a stale
 #: agent.yaml fails loudly instead of silently getting the default.
 _REMOVED_REASONING_KEY = "keep_thinking_in_history"
@@ -92,9 +104,20 @@ def parse_reasoning_history(value: object) -> ReasoningHistory:
     )
 
 
+def parse_tool_turn_text(value: object) -> ToolTurnText:
+    """Return ``value`` as a ToolTurnText, or raise ValueError."""
+    if isinstance(value, str):
+        try:
+            return ToolTurnText(value)
+        except ValueError:
+            pass
+    choices = ", ".join(m.value for m in ToolTurnText)
+    raise ValueError(f"tool_turn_text must be one of {choices}; got {value!r}")
+
+
 def _check_reasoning_keys(section: dict, where: str) -> None:
-    """Reject the removed key and an invalid reasoning_history in a config
-    section (the ``agent`` block or one ``channels`` entry)."""
+    """Reject the removed key and an invalid reasoning_history or
+    tool_turn_text in a config section (the ``agent`` block or one ``channels`` entry)."""
     if _REMOVED_REASONING_KEY in section:
         raise ValueError(
             f"{where}: {_REMOVED_REASONING_KEY} was removed; use "
@@ -105,6 +128,11 @@ def _check_reasoning_keys(section: dict, where: str) -> None:
             parse_reasoning_history(section["reasoning_history"])
         except ValueError as exc:
             raise ValueError(f"{where}: {exc}") from exc
+    if section.get("tool_turn_text") is not None:
+        try:
+            parse_tool_turn_text(section["tool_turn_text"])
+        except ValueError as exc:
+            raise ValueError(f"{where}: {exc}") from exc
 
 
 def validate_agent_config(agent: dict) -> None:
@@ -112,8 +140,8 @@ def validate_agent_config(agent: dict) -> None:
 
     Raises:
         ValueError: on the removed keep_thinking_in_history key, an
-            invalid reasoning_history value, or an invalid agent.forks
-            section.
+            invalid reasoning_history or tool_turn_text value, or an
+            invalid agent.forks section.
     """
     _check_reasoning_keys(agent, "agent")
     _check_register_prompt(agent.get("register_prompt"), "agent.register_prompt")
@@ -130,8 +158,8 @@ def validate_agent_config(agent: dict) -> None:
 #: key is rejected (#205). Keep in step with the ChannelConfig fields below.
 CHANNEL_ENTRY_KEYS: tuple[str, ...] = (
     "register_prompt", "max_context_tokens", "max_turns",
-    "max_tool_calls_per_turn", "reasoning_history", "tools",
-    "check_allowance",
+    "max_tool_calls_per_turn", "reasoning_history", "tool_turn_text",
+    "tools", "check_allowance",
 )
 
 #: Channel key replaced by ``register_prompt`` (#316): the identity is
@@ -200,6 +228,7 @@ class ChannelConfig:
     register_prompt: str | list[str] | None = None
     max_context_tokens: int | None = None
     reasoning_history: str | None = None
+    tool_turn_text: str | None = None
     max_turns: int | None = None
     # Seconds a veto check may delay a reply (#1162). Not merged by
     # resolve(): corvidae.checks.resolve_check_allowance reads it, then the
@@ -248,6 +277,11 @@ class ChannelConfig:
                 if self.reasoning_history is not None
                 else agent_defaults.get("reasoning_history", ReasoningHistory.DROP)
             ),
+            "tool_turn_text": (
+                self.tool_turn_text
+                if self.tool_turn_text is not None
+                else agent_defaults.get("tool_turn_text", ToolTurnText.REASONING)
+            ),
             "max_turns": (
                 self.max_turns if self.max_turns is not None
                 else agent_defaults.get("max_turns", 10)
@@ -274,6 +308,10 @@ class ChannelConfig:
             resolved["reasoning_history"]
         )
 
+        resolved["tool_turn_text"] = parse_tool_turn_text(
+            resolved["tool_turn_text"]
+        )
+
         logger.debug(
             "channel config resolved",
             extra={"channel_id": "(unknown)", "resolved": resolved},
@@ -286,7 +324,7 @@ class ChannelConfig:
 #: is unioned by Channel.disabled_tools instead).
 _SCALAR_FIELDS = (
     "register_prompt", "max_context_tokens", "reasoning_history",
-    "max_turns", "max_tool_calls_per_turn",
+    "tool_turn_text", "max_turns", "max_tool_calls_per_turn",
 )
 
 #: The suffix that turns a ``channels:`` key into a transport-wide entry.
@@ -691,6 +729,7 @@ def parse_channel_config(config: dict) -> ParsedChannels:
             register_prompt=overrides.get("register_prompt"),
             max_context_tokens=overrides.get("max_context_tokens"),
             reasoning_history=overrides.get("reasoning_history"),
+            tool_turn_text=overrides.get("tool_turn_text"),
             max_turns=overrides.get("max_turns"),
             check_allowance=overrides.get("check_allowance"),
             max_tool_calls_per_turn=overrides.get("max_tool_calls_per_turn"),

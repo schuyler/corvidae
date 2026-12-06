@@ -142,7 +142,7 @@ class TestPrecedence:
         forgets fails here."""
         from dataclasses import fields
 
-        from corvidae.channel import ReasoningHistory
+        from corvidae.channel import ReasoningHistory, ToolTurnText
 
         values = {
             "register_prompt": "WIDE",
@@ -150,6 +150,7 @@ class TestPrecedence:
             "reasoning_history": "keep",
             "max_turns": 2,
             "max_tool_calls_per_turn": 4,
+            "tool_turn_text": "progress",
         }
         # check_allowance is not merged by resolve(); its wide-entry path is
         # tested with resolve_check_allowance (tests/test_check_allowance.py).
@@ -164,6 +165,7 @@ class TestPrecedence:
         assert resolved["reasoning_history"] is ReasoningHistory.KEEP
         assert resolved["max_turns"] == 2
         assert resolved["max_tool_calls_per_turn"] == 4
+        assert resolved["tool_turn_text"] is ToolTurnText.PROGRESS
 
     def test_wide_beats_agent_and_agent_fills_the_rest(self):
         registry = _registry({"channels": {"signal:*": {"max_turns": 3}}})

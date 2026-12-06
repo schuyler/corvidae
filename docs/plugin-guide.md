@@ -2137,7 +2137,7 @@ For `should_send_response`, the Agent catches any exception, logs it at WARNING 
 
 ## Output gating
 
-`should_send_response(channel, text, emission, trace_id, annotations)` is the outbound mirror of `should_process_message`: return `False` to withhold, `None` for no opinion. `emission` is `final` (the reply), `progress` (text alongside dispatching tool calls), `thinking` (reasoning) or `error` (the LLM-error fallback); treat anything else as no opinion. `text` is exactly what would be sent. Where each fires and what a veto does to the stored row and the window is in [design.md](design.md#the-output-gate); in short, a vetoed final is kept in the window as `MessageType.UNSENT` and never sent, and any other veto suppresses only that send.
+`should_send_response(channel, text, emission, trace_id, annotations)` is the outbound mirror of `should_process_message`: return `False` to withhold, `None` for no opinion. `emission` is `final` (the reply), `progress` (the text of a dispatching tool-call turn, only under `tool_turn_text: progress`; under the default `reasoning` that text is a `thinking` emission), `thinking` (reasoning) or `error` (the LLM-error fallback); treat anything else as no opinion. `text` is exactly what would be sent. Where each fires and what a veto does to the stored row and the window is in [design.md](design.md#the-output-gate); in short, a vetoed final is kept in the window as `MessageType.UNSENT` and never sent, and any other veto suppresses only that send.
 
 **The final firing has a time limit (#1162).** Your `final` check runs alongside every other one, and the reply waits for verdicts no longer than the channel's check allowance ([configuration.md](configuration.md#check-allowance): 90 s on Signal, Discord, IRC and Zulip, 10 s on Web, ACP and CLI, else `agent.check_allowance_min`, 5 s by default). A check that takes longer is not cancelled, but its verdict no longer holds anything back: the reply has gone out. Return `corvidae.hooks.Refusal(reason)` instead of `False` when you can say why. A refusal that arrives late reaches the agent at the channel's next turn as a CONTEXT row, framed as data like all held text, around a `[late check: <plugin>]` text carrying your reason, so the agent can correct itself; a late bare `False` arrives as `no reason given`. A refusal that must hold on every channel has to decide within the minimum. Keep per-channel state safe against a check that is still running when the next turn starts. A refusal that arrives in time ends the wait for the other checks at once. A plugin that adds its own veto hook can run it the same way with `corvidae.checks.gather`.
 
@@ -2659,7 +2659,8 @@ Implements one hook:
 The `set_settings` tool accepts a `settings` dict. Supported keys include
 LLM inference parameters (`temperature`, `top_p`, `top_k`,
 `frequency_penalty`, `presence_penalty`, `max_tokens`, `seed`), framework
-parameters (`max_turns`, `max_context_tokens`, `reasoning_history`),
+parameters (`max_turns`, `max_context_tokens`, `reasoning_history`,
+`tool_turn_text`),
 and dotted plugin tunables (`critique.*`, `appraisal.*`; see
 configuration.md). Pass `null` for a key to clear the override and revert to
 the static config value. `system_prompt` is always blocked. Additional keys

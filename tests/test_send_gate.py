@@ -241,6 +241,7 @@ class TestFinalVeto:
 
     async def test_dispatching_turn_never_faces_the_final_gate(self, env):
         plugin, channel, db = env
+        channel.runtime_overrides["tool_turn_text"] = "progress"
         gate = SpyGate()
         plugin.pm.register(gate, name="spy_gate")
         tool_calls: list[str] = []
@@ -370,6 +371,22 @@ class TestMaxTurns:
         assert isinstance(assistant[0]["content"], str)
 
     @_MAX_TURNS_ZERO
+    async def test_text_stays_content_and_is_the_final_reply(self, env):
+        plugin, channel, db = env
+        _install_tool(plugin, [])
+        plugin._client = _client(
+            _make_mixed_response("Here is what I have", [_make_tool_call("call-1", "my_tool", {"x": "a"})]),
+        )
+        plugin._mark_started()
+
+        await _say(plugin, channel)
+
+        assert sent_texts(plugin.pm, OutboundMessage) == ["Here is what I have"]
+        rows = await _rows(db, channel.id)
+        assistant = [m for m, t in rows if m.get("role") == "assistant"]
+        assert assistant[0]["content"] == "Here is what I have"
+
+    @_MAX_TURNS_ZERO
     async def test_vetoed_max_turns_fallback_is_unsent(self, env):
         plugin, channel, db = env
         plugin.pm.register(SpyGate(veto={"final"}), name="spy_gate")
@@ -410,6 +427,7 @@ async def _run_tool_turn(plugin, channel):
 class TestProgressAndThinkingVetoes:
     async def test_progress_suppressed_tools_dispatch_row_intact(self, env):
         plugin, channel, db = env
+        channel.runtime_overrides["tool_turn_text"] = "progress"
         plugin.pm.register(SpyGate(veto={"progress"}), name="spy_gate")
         tool_calls: list[str] = []
         _install_tool(plugin, tool_calls)
@@ -454,6 +472,7 @@ class TestProgressAndThinkingVetoes:
 
     async def test_both_vetoes_reload_identically(self, env):
         plugin, channel, db = env
+        channel.runtime_overrides["tool_turn_text"] = "progress"
         plugin.pm.register(SpyGate(veto={"progress", "thinking"}), name="spy_gate")
         _install_tool(plugin, [])
         plugin._client = _tool_turn_client()
@@ -500,6 +519,7 @@ class TestFailOpen:
     @pytest.mark.parametrize("emission", ["final", "progress", "thinking", "error"])
     async def test_raising_gate_sends_every_emission(self, env, emission, caplog):
         plugin, channel, db = env
+        channel.runtime_overrides["tool_turn_text"] = "progress"
         plugin.pm.register(SpyGate(raises=True), name="spy_gate")
         _install_tool(plugin, [])
         if emission == "error":
@@ -542,6 +562,7 @@ class TestNoOpinion:
     @pytest.mark.parametrize("with_gate", [False, True], ids=["no-gate", "no-opinion-gate"])
     async def test_final_progress_thinking_all_sent(self, env, with_gate):
         plugin, channel, db = env
+        channel.runtime_overrides["tool_turn_text"] = "progress"
         gate = SpyGate()
         if with_gate:
             plugin.pm.register(gate, name="spy_gate")

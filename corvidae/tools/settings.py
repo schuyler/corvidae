@@ -25,6 +25,7 @@ from corvidae.channel import (
     INFERENCE_KEYS,
     parse_positive_int,
     parse_reasoning_history,
+    parse_tool_turn_text,
 )
 from corvidae.hooks import CorvidaePlugin, hookimpl
 from corvidae.tool import Tool, tool_to_schema
@@ -34,7 +35,9 @@ logger = logging.getLogger(__name__)
 # The ChannelConfig fields set_settings may change. system_prompt and
 # disabled_tools are deliberately absent: the model must not rewrite its
 # own prompt or widen its own tool set.
-TUNABLE_FRAMEWORK_KEYS = frozenset({"max_turns", "max_context_tokens", "reasoning_history"})
+TUNABLE_FRAMEWORK_KEYS = frozenset(
+    {"max_turns", "max_context_tokens", "reasoning_history", "tool_turn_text"}
+)
 
 # Every undotted key set_settings accepts. Dotted keys are plugin tunables
 # (corvidae.tuning) and are never forwarded to the LLM.
@@ -100,7 +103,9 @@ class RuntimeSettingsPlugin(CorvidaePlugin):
             LLM inference parameters (temperature, top_p, top_k,
             frequency_penalty, presence_penalty, max_tokens, seed), framework
             parameters (max_turns, max_context_tokens, reasoning_history:
-            drop | exchange | keep), and dotted plugin tunables. Any other
+            drop | exchange | keep, tool_turn_text: progress | reasoning,
+            which sends the text of a turn whose tool calls dispatch as
+            progress or keeps it as reasoning), and dotted plugin tunables. Any other
             key is rejected. Pass null for a key to clear that override and
             revert to the static config value.
             Returns the current settings after the update."""
@@ -146,6 +151,13 @@ class RuntimeSettingsPlugin(CorvidaePlugin):
                     parse_reasoning_history(settings["reasoning_history"])
                 except ValueError as exc:
                     logger.warning("set_settings: invalid reasoning_history rejected: %s", exc)
+                    return f"Error: {exc}"
+
+            if settings.get("tool_turn_text") is not None:
+                try:
+                    parse_tool_turn_text(settings["tool_turn_text"])
+                except ValueError as exc:
+                    logger.warning("set_settings: invalid tool_turn_text rejected: %s", exc)
                     return f"Error: {exc}"
 
             # Same reason for the framework integers (#755): they reach
