@@ -20,12 +20,12 @@ class _RaisesOnStr:
         return "<raises-on-str>"
 
 
-def test_a_non_scalar_key_is_counted_not_fatal() -> None:
+def test_a_non_scalar_key_is_not_fatal() -> None:
     row = {("not", "a", "string"): "value", "content": "hello"}
     assert message_tokens(row) >= 0
 
 
-def test_a_value_whose_str_raises_is_counted_not_fatal(
+def test_a_value_whose_str_raises_does_not_raise(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     row = {"role": "user", "content": _RaisesOnStr()}
@@ -35,7 +35,7 @@ def test_a_value_whose_str_raises_is_counted_not_fatal(
     assert any("could not serialize" in r.getMessage() for r in caplog.records)
 
 
-def test_a_cyclic_row_is_counted_not_fatal(caplog: pytest.LogCaptureFixture) -> None:
+def test_a_cyclic_row_is_not_fatal(caplog: pytest.LogCaptureFixture) -> None:
     row: dict = {"role": "user"}
     cycle: list = [row]
     row["content"] = cycle
@@ -53,7 +53,7 @@ def test_a_row_that_serializes_normally_logs_nothing(
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
-def test_a_row_whose_repr_also_raises_is_still_counted() -> None:
+def test_a_row_whose_repr_also_raises_does_not_raise() -> None:
     class _Hostile(dict):
         def __repr__(self) -> str:
             raise RuntimeError("repr is broken too")

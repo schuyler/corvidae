@@ -2461,9 +2461,10 @@ several worker threads at once. A rotation that fails (a read-only directory)
 is logged once per streak at WARNING, naming the file, and the file keeps
 growing past the cap until rotation works again; finding the file under the cap
 on a later write ends the streak, so a later failure warns again. The live
-file is moved aside first, to `.rotating` (#606), so a rotation that cannot
-rename it leaves `.1`–`.N` as they were rather than shifting them on every
-retry. `parse_rotation` validates
+file is moved aside first, to `.rotating` (#606), and moved back if a shift
+or the final rename fails (an immutable or foreign-owned backup), so a failed
+rotation keeps its records and appending continues; backups already shifted
+stay shifted. `parse_rotation` validates
 the two keys in `on_init`; a bad value is a config error. Nothing reads a
 rotated segment; `message_log` is the durable record (principle 4).
 
@@ -5296,7 +5297,7 @@ JSON array in arrival order (`ensure_ascii=False`) when more did. A flush over
 the endpoint's rate cap (`max_notifications` per `per_seconds`) is held and
 retried when a slot frees, and past `max_buffered` the oldest delivery is
 dropped, counted, logged at `WARNING` with the running total, and reported to
-the model as a `dropped=<n>` annotation on the next flush that gets through
+the model as a `dropped=<n>` annotation on the next flush that gets through.
 The flush timer is at most one
 `asyncio.Task` per endpoint (a re-armed retry replaces the old one), cancelled in `on_stop` with a `WARNING` naming
 how much was lost. At flush the plugin resolves each target channel with

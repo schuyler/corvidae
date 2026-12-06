@@ -100,9 +100,10 @@ class RotatingAppender:
                 # than a file over its cap; rotation is retried on each write.
                 if not self._rotation_failing:
                     logger.warning(
-                        "could not rotate JSONL file %s (%s: %s); appending past its "
-                        "%d-byte cap until rotation works — check the directory's "
-                        "permissions and free space",
+                        "could not rotate JSONL file %s (%s: %s); keeping its records "
+                        "and appending past the %d-byte cap until rotation works — "
+                        "check the directory's permissions and free space, and "
+                        "that its backups are renamable",
                         self._path, type(exc).__name__, exc, self._max_bytes,
                         exc_info=True,
                     )
@@ -133,20 +134,26 @@ class RotatingAppender:
     def _rotate_chain(self) -> None:
         """Shift ``x.n`` -> ``x.n+1``, then ``x`` -> ``x.1``, dropping ``x.N``.
 
-        The live file moves aside first. If that rename fails (#606, an
-        append-only file), nothing else has moved, so a retry on every write
-        cannot shift the backups or delete the oldest one.
+        The live file moves aside first. If a later step fails (an immutable or
+        foreign-owned backup), it is moved back, so ``write_line`` reopens the
+        file with its records and no retry overwrites them. Backups already
+        shifted stay shifted.
         """
         name = self._path.name
         pending = self._path.with_name(f"{name}.rotating")
         os.replace(self._path, pending)
-        # Oldest first, so each rename lands on a name just vacated; the first
-        # one overwrites the oldest backup.
-        for n in range(self._backup_count - 1, 0, -1):
-            src = self._path.with_name(f"{name}.{n}")
-            if src.exists():
-                os.replace(src, self._path.with_name(f"{name}.{n + 1}"))
-        os.replace(pending, self._path.with_name(f"{name}.1"))
+        try:
+            # Oldest first, so each rename lands on a name just vacated; the
+            # first one overwrites the oldest backup.
+            for n in range(self._backup_count - 1, 0, -1):
+                src = self._path.with_name(f"{name}.{n}")
+                if src.exists():
+                    os.replace(src, self._path.with_name(f"{name}.{n + 1}"))
+            os.replace(pending, self._path.with_name(f"{name}.1"))
+        except OSError:
+            # Restore the live file; the caller logs the failure.
+            os.replace(pending, self._path)
+            raise
 
     def close(self) -> None:
         """Flush and close the handle; a later write reopens the file."""

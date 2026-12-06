@@ -198,3 +198,40 @@ def test_a_second_failure_streak_warns_again(tmp_path, caplog, monkeypatch):
     appender.close()
     assert first_streak == 1, "one warning per streak"
     assert second_streak == 2, "the second streak is reported, not silent"
+
+
+def test_a_failed_backup_shift_keeps_every_record(tmp_path, monkeypatch):
+    """A backup that cannot be renamed (an immutable or foreign-owned file)
+    must not cost records: the live file is put back, so repeated failed
+    rotations keep appending to it instead of overwriting the moved-aside copy."""
+    import corvidae.jsonl_rotate as mod
+
+    path = tmp_path / "chan.jsonl"
+    appender = RotatingAppender(path, max_bytes=100, backup_count=3)
+    real_replace = mod.os.replace
+    stuck = path.with_name(f"{path.name}.2")
+
+    def deny_the_second_backup(src, dst, *args, **kwargs):
+        # EPERM on `.2`'s rename, as `chflags uchg` gives.
+        if str(src) == str(stuck):
+            raise PermissionError(1, "Operation not permitted", str(src))
+        return real_replace(src, dst, *args, **kwargs)
+
+    # Fill enough that `.2` exists, then jam it and keep writing.
+    written = [f"record-{i:03d}-{'x' * 20}" for i in range(40)]
+    for line in written[:12]:
+        appender.write_line(line)
+    assert stuck.exists()
+    monkeypatch.setattr(mod.os, "replace", deny_the_second_backup)
+    for line in written[12:]:
+        appender.write_line(line)
+    appender.close()
+    monkeypatch.undo()
+
+    kept = []
+    for f in tmp_path.iterdir():
+        kept.extend(f.read_text().splitlines())
+    # Backups past `backup_count` drop by design before the jam; after it, the
+    # records written while jammed must all survive.
+    missing = [line for line in written[12:] if line not in kept]
+    assert not missing, f"records lost by failed rotations: {missing}"
