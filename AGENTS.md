@@ -152,7 +152,7 @@ When the thing reviewed is a PR:
 
 * Review only PRs labeled `needs-review`; ask before touching any other.
 * Set the outcome label with the verdict: `merge-ready` only on a clean verdict (`SOUND`, `APPROVE WITH FOLLOW-UPS`) covering the current head; a PR that fails review gets `needs-revision` and a verdict comment saying what to fix. Remove the old stage label in the same step.
-* Your review counts as the blind round only if you are an agent other than the author and worked from the diff, the requirement and the severity rules only. It never counts as the owner's permission to merge; say so in the verdict.
+* Your review counts as the blind round only if you are an agent other than the author and worked only from what "Launching a review" lists. It never counts as the owner's permission to merge; say so in the verdict.
 * Record every review and label change on GitHub as soon as it is decided: post the verdict comment and the label change together. A review that is not on the PR did not happen.
 
 ## Severity
