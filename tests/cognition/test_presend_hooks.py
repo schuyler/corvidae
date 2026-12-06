@@ -222,7 +222,11 @@ async def test_r7_in_time_refusal_is_reported_as_a_held_record(tmp_path):
         [record] = _held_records(env)
         assert record["trace_id"] == TRACE
         assert record["channel_id"] == env.channel.id
-        assert record["record"] == {"held": {"objections": [OBJECTION]}}
+        assert record["record"] == {"held": {
+            "objections": [OBJECTION],
+            "objections_count": 1,
+            "lenses": [],
+        }}
     finally:
         await _teardown(env)
 
