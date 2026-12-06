@@ -558,10 +558,9 @@ columns are unfilled today, and where text is stored.
 
 Sampling is not the only text in the log, and an operator sizing disk should not
 treat it as one: every row stores its `instruction`, which for appraisal's and
-critique's forks carries quoted conversation text. `evict` would drop only
-`fork_block` text and never a row, but nothing calls it, so there is no
-`.max_bytes` key and the log is bounded only by what the operator deletes.
-`set_label` is uncalled too, so no row carries a label.
+critique's forks carries quoted conversation text. There is no `.max_bytes`
+key, so the log is bounded only by what the operator deletes. Nothing writes
+`label`, so no row carries one.
 
 ---
 
@@ -1353,7 +1352,7 @@ Requires the goals-notify extra (`--extra goals-notify` on your `uv sync` line),
 
 Requires the webhook-notify extra (`--extra webhook-notify` on your `uv sync` line) and the `webhook` ingress. Deliveries on a listed endpoint are sent to every channel listed for it as notifications: the payload as compact JSON, fenced, with `origin=webhook:<endpoint>` in the header; an over-long payload is cut and spilled to a file (see `daemon.notification_spill_*`). Restart to apply a change.
 
-**Throttling is on by default (#793).** A delivery on an endpoint with no open window opens one for `batch_seconds`, and everything that arrives in the window is sent as **one** notification: a single delivery as before, more than one as a compact JSON array in arrival order with a `deliveries=<n>` annotation. A burst of forty CI events therefore costs one turn per target channel, not forty. On top of that, at most `max_notifications` flushes go out per endpoint per `per_seconds`; a flush over the cap is held and its deliveries stay buffered up to `max_buffered`, beyond which the oldest are dropped. The next flush that gets through carries `dropped=<n>`, so a drop reaches the model and not just the log (a drop count always rides on a flush that carries deliveries; a drop-only notification exists only as a defensive path); every drop also logs a `WARNING` naming the endpoint and the running count. To restore the pre-#793 behaviour, set `batch_seconds: 0` and a high `max_notifications`.
+**Throttling is on by default (#793).** A delivery on an endpoint with no open window opens one for `batch_seconds`, and everything that arrives in the window is sent as **one** notification: a single delivery as before, more than one as a compact JSON array in arrival order with a `deliveries=<n>` annotation. A burst of forty CI events therefore costs one turn per target channel, not forty. On top of that, at most `max_notifications` flushes go out per endpoint per `per_seconds`; a flush over the cap is held and its deliveries stay buffered up to `max_buffered`, beyond which the oldest are dropped. The next flush that gets through carries `dropped=<n>`, so a drop reaches the model and not just the log; every drop also logs a `WARNING` naming the endpoint and the running count. To restore the pre-#793 behaviour, set `batch_seconds: 0` and a high `max_notifications`.
 
 ```yaml
 webhook_notify:

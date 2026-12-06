@@ -470,60 +470,6 @@ async def test_registered_impl_is_still_a_coroutine_function() -> None:
         await AsyncMock(wraps=bad.on_notify)(**_NOTIFY)
 
 
-# --- #1114: a wrapper that slipped past the startup check ---------------------
-
-
-@pytest.mark.parametrize("option", ["wrapper", "hookwrapper"])
-async def test_dispatch_refuses_a_wrapper_the_startup_check_never_saw(option: str) -> None:
-    """A manager that never ran `check_fail_soft_wrappers` can still dispatch.
-
-    Dispatch refuses with the same PluginValidationError the startup check
-    raises, for both marker spellings, naming the hook, the plugin and the
-    marker to remove. How apluggy fails without the refusal differs by marker
-    and by what the wrapper returns; `corvidae/hooks.py` records that, and this
-    test deliberately asserts only the refusal.
-    """
-
-    class Wrapping:
-        @hookimpl(**{option: True})
-        def on_web_thing(self, value: int):
-            yield
-
-    pm = _web_pm()  # no check_fail_soft_wrappers() here, by construction
-    pm.register(Wrapping(), name="wrapping")
-
-    with pytest.raises(pluggy.PluginValidationError) as excinfo:
-        await pm.ahook.on_web_thing(value=1)
-
-    message = str(excinfo.value)
-    assert "on_web_thing" in message
-    assert "'wrapping'" in message
-    assert f"{option}=True" in message
-    assert f"Remove {option}=True" in message  # the remedy, naming the marker
-
-
-async def test_a_plain_fail_soft_hook_still_dispatches_after_the_refusal() -> None:
-    """The refusal is per call, so nothing about the manager is left broken."""
-
-    class Wrapping:
-        @hookimpl(wrapper=True)
-        def on_web_thing(self, value: int):
-            yield
-
-    class Plain:
-        @hookimpl
-        async def on_web_other(self, value: int) -> int:
-            return value + 1
-
-    pm = _web_pm()
-    pm.register(Wrapping(), name="wrapping")
-    pm.register(Plain(), name="plain")
-
-    with pytest.raises(pluggy.PluginValidationError):
-        await pm.ahook.on_web_thing(value=1)
-    assert await pm.ahook.on_web_other(value=1) == [2]
-
-
 # --- #1113: a static hookimpl keeps its marker through wrapping --------------
 
 

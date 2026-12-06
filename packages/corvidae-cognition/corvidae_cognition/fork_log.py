@@ -89,19 +89,11 @@ SCHEMA: tuple[str, ...] = (
 )""",
 )
 
-#: Built after the migration: an index over a late column cannot exist before
-#: that column does.
 INDEXES: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS fork_log_ts ON fork_log (ts)",
     "CREATE INDEX IF NOT EXISTS fork_log_stage_ts ON fork_log (stage, ts)",
     "CREATE INDEX IF NOT EXISTS fork_log_label ON fork_log (label, stage)",
 )
-
-#: Labels a finding can carry. ``ignored`` is deliberately absent: no timer
-#: writes a label, so a finding nobody resolved stays unlabeled and the census
-#: reports its age instead of a rate.
-LABELS = frozenset({"accepted", "declined", "superseded"})
-
 
 def prompt_sha256(messages: Sequence[dict]) -> bytes:
     """The hash of a rendered prompt: the messages, in order, as sent.
@@ -169,9 +161,7 @@ class ForkLog:
         #: a hole the queries cannot see, so the caller escalates it.
         self.write_failures = 0
         self._opened = False
-        #: Held by every write from its chain check to its commit, so a
-        #: concurrent evict or mark_unreconstructable cannot change a parent
-        #: between a record's check and its insert (#1211).
+        #: Held by every write from its chain check to its commit (#1211).
         self._write_lock = asyncio.Lock()
 
     async def open(self) -> None:
@@ -179,11 +169,10 @@ class ForkLog:
         if self._opened:
             return
 
-        # Schema unit: tables, late-column migration and indexes together.
+        # Schema unit: tables and indexes together.
         def schema(cur: WriteCursor) -> None:
             for stmt in SCHEMA:
                 cur.execute(stmt)
-            self._migrate(cur)
             for stmt in INDEXES:
                 cur.execute(stmt)
 
@@ -191,78 +180,7 @@ class ForkLog:
         await persistence.write(
             schema, owner="fork_log", deadline_s=MAX_WRITE_DEADLINE_S
         )
-        # The repair walks the whole table, so it is its own unit: a large
-        # table must not make every open overrun. It is idempotent, so a
-        # failed or revoked run is retried at the next open.
-        try:
-            await persistence.write(
-                self._repair_block_counts,
-                owner="fork_log",
-                deadline_s=MAX_WRITE_DEADLINE_S,
-            )
-        except Exception:
-            logger.warning(
-                "fork_log: the block_count repair did not finish; it is"
-                " idempotent and retries at the next open",
-                exc_info=True,
-            )
         self._opened = True
-
-    #: Columns added after the first release. ``CREATE TABLE IF NOT EXISTS``
-    #: does nothing to a table that already exists, so a database written by an
-    #: older build never gains them and every write fails with
-    #: "no column named ..." -- silently, because writers swallow errors.
-    LATE_COLUMNS = {
-        "point": "TEXT",
-        "trace_id": "TEXT",
-        "block_count": "INTEGER NOT NULL DEFAULT 0",
-        "lens_id": "TEXT",
-        "profile": "TEXT",
-        "model": "TEXT",
-        "question_sha256": "BLOB",
-        "question_text": "TEXT",
-        "instruction": "TEXT",
-        "window_first_rowid": "INTEGER",
-        "window_last_rowid": "INTEGER",
-        "window_cut": "INTEGER",
-        "renderer_sha": "TEXT",
-        "findings_json": "TEXT",
-        "verdict": "TEXT",
-        "label": "TEXT",
-        "label_reason": "TEXT",
-        "latency_ms": "REAL",
-        "prompt_tokens": "INTEGER",
-        "completion_tokens": "INTEGER",
-        "cached_tokens": "INTEGER",
-        "snapshot_sha256": "TEXT",
-        "system_sha256": "TEXT",
-        "chain_parent": "INTEGER",
-        "chain_from": "INTEGER NOT NULL DEFAULT 0",
-        "reconstructable": "INTEGER NOT NULL DEFAULT 1",
-    }
-
-    def _migrate(self, cur: WriteCursor) -> None:
-        """Add the late columns an older table lacks; runs inside the schema unit."""
-        have = {row[1] for row in cur.execute("PRAGMA table_info(fork_log)").rows}
-        for name, decl in self.LATE_COLUMNS.items():
-            if name not in have:
-                cur.execute(f"ALTER TABLE fork_log ADD COLUMN {name} {decl}")
-                logger.info("fork_log: added column %s to an existing table", name)
-
-    @staticmethod
-    def _repair_block_counts(cur: WriteCursor) -> None:
-        """Fix block_count on rows written before it existed.
-
-        A defaulted column lies about rows written before it existed: they
-        claim zero blocks, which the length check would read as damage. This
-        runs every open so a rewound row is repaired too; it is idempotent.
-        """
-        cur.execute(
-            "UPDATE fork_log SET block_count = coalesce(chain_from, 0) +"
-            " (SELECT count(*) FROM fork_digest"
-            "  WHERE fork_digest.fork_id = fork_log.id)"
-            " WHERE block_count = 0"
-        )
 
     async def close(self) -> None:
         """Nothing to close: the connections belong to the persistence plugin."""
@@ -296,14 +214,6 @@ class ForkLog:
         async with self._write_lock:
             await self._persistence().write(store, owner="fork_log")
         return sha
-
-    async def read_block(self, sha: str) -> str | None:
-        db = await self._reader()
-        async with db.execute(
-            "SELECT text FROM fork_block WHERE sha256 = ?", (sha,)
-        ) as cur:
-            row = await cur.fetchone()
-        return None if row is None else zlib.decompress(row[0]).decode()
 
     async def record(
         self,
@@ -408,8 +318,7 @@ class ForkLog:
         """Insert one fork row and its digests in one unit; returns its id."""
         async with self._write_lock:
             # The chain check reads parent digests on the reader, before the
-            # unit: they are written once and never change, and the write
-            # lock keeps evict/mark_unreconstructable from racing the check.
+            # unit: they are written once and never change.
             tail: Sequence[bytes] = ()
             if digests:
                 tail = await self._check_digests(
@@ -532,214 +441,6 @@ class ForkLog:
         memo[fork_id] = resolved
         return resolved
 
-    async def mark_unreconstructable(self, fork_ids: Iterable[int]) -> None:
-        await self.open()
-        ids = [(i,) for i in fork_ids]
-
-        # One unit for the whole batch.
-        def mark(cur: WriteCursor) -> None:
-            cur.executemany(
-                "UPDATE fork_log SET reconstructable = 0 WHERE id = ?", ids
-            )
-
-        async with self._write_lock:
-            await self._persistence().write(mark, owner="fork_log")
-
-    async def set_label(
-        self, fork_id: int, label: str, *, reason: str | None = None
-    ) -> None:
-        """Set a terminal label. Refuses anything not in :data:`LABELS`."""
-        if label not in LABELS:
-            raise ValueError(
-                f"fork_log: unknown label {label!r}; one of {sorted(LABELS)}"
-            )
-        await self.open()
-
-        # One UPDATE: set the terminal label.
-        def set_it(cur: WriteCursor) -> None:
-            cur.execute(
-                "UPDATE fork_log SET label = ?, label_reason = ? WHERE id = ?",
-                (label, reason, fork_id),
-            )
-
-        async with self._write_lock:
-            await self._persistence().write(set_it, owner="fork_log")
-
-    async def counts(self, since: float | None = None) -> list[dict[str, Any]]:
-        """Rows per stage and label, with the oldest unlabeled row's age.
-
-        Each row is a dict keyed by column name (the shared reader returns
-        plain tuples).
-        """
-        db = await self._reader()
-        sql = (
-            "SELECT stage, coalesce(label, 'unlabeled') AS label, count(*) AS n,"
-            " min(CASE WHEN label IS NULL THEN ts END) AS oldest_unlabeled"
-            " FROM fork_log"
-        )
-        args: tuple = ()
-        if since is not None:
-            sql += " WHERE ts >= ?"
-            args = (since,)
-        sql += " GROUP BY stage, label ORDER BY stage, n DESC"
-        async with db.execute(sql, args) as cur:
-            names = [d[0] for d in cur.description]
-            return [dict(zip(names, r)) for r in await cur.fetchall()]
-
-    async def bytes_used(self) -> int:
-        db = await self._reader()
-        total = 0
-        for sql in (
-            "SELECT coalesce(sum(length(findings_json)), 0) +"
-            " coalesce(sum(length(instruction)), 0) +"
-            " coalesce(sum(length(question_text)), 0) AS n FROM fork_log",
-            "SELECT coalesce(sum(length(text)), 0) AS n FROM fork_block",
-        ):
-            async with db.execute(sql) as cur:
-                row = await cur.fetchone()
-                total += int(row[0] or 0)
-        return total
-
-    async def evict(self, max_bytes: int) -> int:
-        """Drop text until the log fits ``max_bytes``; returns bytes freed.
-
-        Fixed order, and rows are never dropped: sampled snapshots first, then
-        the remaining block text oldest-first. Labels, hashes, findings and
-        question text stay.
-        """
-        await self.open()
-        # One lock for the whole pass: _drop_block writes too and must not
-        # interleave with a record's chain check.
-        async with self._write_lock:
-            db = await self._reader()
-            persistence = self._persistence()
-            used = await self.bytes_used()
-            if used <= max_bytes:
-                return 0
-            freed = 0
-            async with db.execute(
-                "SELECT id, snapshot_sha256 FROM fork_log"
-                " WHERE snapshot_sha256 IS NOT NULL ORDER BY ts"
-            ) as cur:
-                snapshots = list(await cur.fetchall())
-            for fork_id, snapshot_sha in snapshots:
-                if used <= max_bytes:
-                    break
-                dropped = await self._drop_block(snapshot_sha)
-
-                # Forget the dropped snapshot on its row.
-                def forget(cur: WriteCursor, fork_id: int = fork_id) -> None:
-                    cur.execute(
-                        "UPDATE fork_log SET snapshot_sha256 = NULL WHERE id = ?",
-                        (fork_id,),
-                    )
-
-                await persistence.write(forget, owner="fork_log")
-                used -= dropped
-                freed += dropped
-            if used > max_bytes:
-                async with db.execute(
-                    "SELECT sha256 FROM fork_block ORDER BY created_at"
-                ) as cur:
-                    blocks = list(await cur.fetchall())
-                for (sha,) in blocks:
-                    if used <= max_bytes:
-                        break
-                    dropped = await self._drop_block(sha)
-                    if not dropped:
-                        continue
-                    used -= dropped
-                    freed += dropped
-
-                    # Only the rows that named this text lose reconstructability.
-                    def unmark(cur: WriteCursor, sha: str = sha) -> None:
-                        cur.execute(
-                            "UPDATE fork_log SET reconstructable = 0"
-                            " WHERE system_sha256 = ?",
-                            (sha,),
-                        )
-
-                    await persistence.write(unmark, owner="fork_log")
-            return freed
-
-    async def _drop_block(self, sha: str) -> int:
-        """Delete one stored block; the caller holds ``_write_lock``."""
-        db = await self._reader()
-        async with db.execute(
-            "SELECT bytes, text FROM fork_block WHERE sha256 = ?", (sha,)
-        ) as cur:
-            row = await cur.fetchone()
-        if row is None:
-            return 0
-
-        # One DELETE: drop the block's text.
-        def drop(cur: WriteCursor) -> None:
-            cur.execute("DELETE FROM fork_block WHERE sha256 = ?", (sha,))
-
-        await self._persistence().write(drop, owner="fork_log")
-        return len(row[1])
-
-
-def _as_count(value, *, where: str = "fork") -> int | None:
-    """A token count, or None for "the envelope did not give one we can read".
-
-    Same rule as ``_as_ms``: a value sqlite3 cannot bind costs the whole row —
-    verdict and prompt digest included — so a Mock, a string, a ``bool`` (an
-    ``int`` subclass: True would store as 1) or a count above the rowid width
-    becomes NULL instead. NULL is also what an envelope with no counts means, so
-    a rejected non-None value logs a warning rather than hiding behind it.
-    """
-    if value is None:
-        return None
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, int)
-        or value < 0
-        or value > 2**63 - 1
-    ):
-        logger.warning(
-            "fork_log: %s produced a token count that is not a number we can "
-            "store (%s: %r); storing NULL and keeping the row",
-            where, type(value).__name__, value,
-        )
-        return None
-    return value
-
-
-def _as_ms(value, *, where: str = "fork") -> float | None:
-    """The one number the latency column may hold, or None for untimed.
-
-    A type guard, not a unit guard: a float of seconds passes and is stored as
-    if it were milliseconds, because nothing here can tell 0.042 s from 0.042 ms.
-    What it does reject is anything sqlite3 could not bind or could not average —
-    a Mock from a stub result, a timedelta, ``bool`` (an ``int`` subclass, so
-    True would store as 1 ms), and non-finite or negative spans, which are not
-    durations. Rejection becomes NULL, the column's honest "no timing here",
-    rather than a wrong number or a dropped row; and because NULL is also what
-    an untimed result means, a discarded non-None value logs a warning so a
-    broken producer does not hide behind the same NULL as an honest one.
-    """
-    if value is None:
-        return None
-    rejected = (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or value != value  # NaN: SQLite has no NaN and stores it as NULL
-        or value in (float("inf"), float("-inf"))
-        or value < 0
-        # A count above the rowid width is an OverflowError at bind time, which
-        # would cost the whole row — the outcome this guard exists to prevent.
-        or value > 2**63 - 1
-    )
-    if rejected:
-        logger.warning(
-            "fork_log: %s produced a latency that is not a duration (%s: %r); "
-            "storing NULL and keeping the row",
-            where, type(value).__name__, value,
-        )
-        return None
-    return value
-
 
 class ForkRecorder:
     """A plugin's view of the fork log: per-channel chains.
@@ -820,13 +521,9 @@ class ForkRecorder:
                 verdict=getattr(result, "text", None),
                 trace_id=trace_id,
                 # The counts live in the response's usage envelope, not on the
-                # result (#1387). Only an int is accepted, for the same reason
-                # latency_ms is checked: a stub whose attributes are all Mocks
-                # would otherwise reach sqlite3 and lose the whole row.
-                prompt_tokens=_as_count(
-                    usage.get("prompt_tokens"), where=f"{stage}/{point}"),
-                completion_tokens=_as_count(
-                    usage.get("completion_tokens"), where=f"{stage}/{point}"),
+                # result (#1387).
+                prompt_tokens=usage.get("prompt_tokens"),
+                completion_tokens=usage.get("completion_tokens"),
                 # cached_tokens stays unset: providers spell it differently
                 # (`prompt_tokens_details.cached_tokens`,
                 # `cache_read_input_tokens`, `cached_tokens`), and `usage_log`
@@ -834,13 +531,8 @@ class ForkRecorder:
                 # read is unsettled for the fork log and is the owner's ruling,
                 # not this branch's.
                 # Cost of the fork rides in from Agent.fork's own measurement
-                # (#1204). Only a number is accepted: a stub whose attributes
-                # are all Mocks would otherwise reach sqlite3 and lose the
-                # whole row — verdict and prompt included — for one bad field.
-                latency_ms=_as_ms(
-                    getattr(result, "latency_ms", None),
-                    where=f"{stage}/{point}",
-                ),
+                # (#1204).
+                latency_ms=getattr(result, "latency_ms", None),
                 system_prompt=getattr(conv, "system_prompt", None),
             )
             self._last[channel.id] = (fork_id, own)

@@ -311,25 +311,7 @@ class TaskQueue:
         is already closing, the notification is dropped — the durable
         records were written before this call.
         """
-        coro = None
-        try:
-            coro = on_complete(task, result)
-            fut = asyncio.ensure_future(coro)
-        except Exception:
-            # Never throw from here: the caller is a CancelledError handler
-            # that must propagate CancelledError, and shutdown must not be
-            # masked by a notification problem. The durable records were
-            # written before this call.
-            if coro is not None:
-                close = getattr(coro, "close", None)
-                if close is not None:
-                    close()  # don't leave an unawaited-coroutine warning
-            logger.warning(
-                "detached task-notify dispatch failed",
-                extra={"task_id": task.task_id},
-                exc_info=True,
-            )
-            return
+        fut = asyncio.ensure_future(on_complete(task, result))
         self._detached_notices.add(fut)
         fut.add_done_callback(lambda f: self._notice_done(f, task))
 

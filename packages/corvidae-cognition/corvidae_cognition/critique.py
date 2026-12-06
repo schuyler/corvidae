@@ -135,17 +135,8 @@ def _dispatched_prompt_sha(channel) -> bytes | None:
     they are the same prompt. And if the window moves between dispatch and
     write-off, the key matches no row -- a miss, never a false match.
     """
-    try:
-        blocks = _window_blocks(channel)
-        if not blocks:
-            return None
-        return prompt_sha256(blocks)
-    except Exception:
-        # A window that cannot be hashed is a key this line does not have. The
-        # write-off still says everything else it said, and the miss stays out of
-        # the caller: #1333 is the catalogue of row shapes that make serializing
-        # raise.
-        return None
+    blocks = _window_blocks(channel)
+    return prompt_sha256(blocks) if blocks else None
 
 
 # --------------------------------------------------------------------------

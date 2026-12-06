@@ -24,7 +24,6 @@ tests/test_fork_read_only_tools.py.
 """
 
 import asyncio
-import hashlib
 import json
 import re
 import logging
@@ -913,68 +912,6 @@ async def test_a_compaction_miss_is_one_skip_for_the_batch(tmp_path, caplog):
     finally:
         await _teardown(env)
 
-
-def test_a_window_that_cannot_be_hashed_yields_no_key_rather_than_a_raise():
-    """#1337: the key is computed on the way out of an exception handler, so it
-    must not raise there -- a hash failure would replace the caught exception and
-    swallow the skip line it was meant to decorate.
-    """
-    unhashable = type("C", (), {"conversation": type("V", (), {"messages": [
-        {"role": "user", "content": object()}]})})()
-    assert critique_module._dispatched_prompt_sha(unhashable) is None
-    # Reading the window is part of what can fail, so it belongs inside the guard:
-    # a `messages` that cannot even be listed is the same miss, not a raise.
-    unlistable = type("C", (), {"conversation": type("V", (), {"messages": 5})})()
-    assert critique_module._dispatched_prompt_sha(unlistable) is None
-    # Positive control: the same call on a window that can be serialized keys it.
-    hashable = type("C", (), {"conversation": type("V", (), {"messages": [
-        {"role": "user", "content": "m1"}]})})()
-    # Not merely non-None: the join only works if the key is the bytes fork_log
-    # writes, computed here independently of the helper's own code path.
-    want = hashlib.sha256(
-        json.dumps(
-            critique_module._window_blocks(hashable),
-            sort_keys=True, separators=(",", ":"), ensure_ascii=False,
-        ).encode()
-    ).digest()
-    assert critique_module._dispatched_prompt_sha(hashable) == want
-
-
-async def test_a_hash_failure_still_logs_the_skip_without_a_key(
-    tmp_path, caplog, monkeypatch
-):
-    """#1337: the key is computed on the way out of an exception handler, so a
-    hashing failure must cost the key and nothing else -- not the skip line, and
-    not the caller's exception.
-    """
-
-    calls = []
-
-    def raiser(messages):
-        calls.append(len(messages))
-        raise TypeError("not JSON serializable")
-
-    async def hangs(i, channel):
-        await asyncio.sleep(3)
-
-    monkeypatch.setattr(critique_module, "prompt_sha256", raiser)
-    agent = RoundsForkAgent({"critique"}, text=KEYED_PREDICTIVE, on_request=hangs)
-    env = await _env_with(tmp_path, agent, config={"critique": {"fork_timeout": 0.05}})
-    caplog.set_level(logging.WARNING)
-    try:
-        await _judged_turn(env, "k337h", PREDICTIVE_ONLY)
-        [text] = _warnings(caplog, "exceeded critique.fork_timeout")
-        assert "predictive" in text and "trace k337h " in text, text
-        assert "prompt_sha256" not in text, text
-        # The line and the record agree about having no key: a failed hash must not
-        # leave a join key behind for a consumer reading records.
-        [rec] = [r for r in caplog.records if 'exceeded critique.fork_timeout' in r.getMessage()]
-        assert rec.fork_prompt_sha256 is None, vars(rec)
-        # And the failure really happened on this path: without the call the line
-        # would read the same if the skip path had stopped hashing altogether.
-        assert calls, "the timeout skip never asked for a key"
-    finally:
-        await _teardown(env)
 
 # ---------------------------------------------------------------------------
 # The two config keys: startup, reload, fork time

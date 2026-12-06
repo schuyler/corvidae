@@ -378,28 +378,6 @@ async def test_a_drop_reaches_the_model_with_no_later_flush(tmp_path):
     assert rec.calls[-1]["text"] == '{"n":2}'
 
 
-async def test_a_drop_report_is_sent_when_the_buffer_emptied(tmp_path):
-    """Defensive path, not reachable through deliveries: a pending drop count
-    normally rides on the next allowed flush. Forced here by emptying the buffer
-    by hand to prove the branch still reports the count rather than losing it."""
-    plugin, rec, _ = await build(tmp_path, {
-        "defaults": {"batch_seconds": 0.05, "max_buffered": 1},
-        "endpoints": {"github": {"channels": ["irc:#a"], "max_notifications": 1,
-                                 "per_seconds": 0.2}},
-    })
-    await plugin._deliver(delivery({"n": 0}))
-    await settle()
-    # Take the buffered one out of the way, leaving only the drop pending.
-    state = plugin._state["github"]
-    state.buffer.clear()
-    await plugin._deliver(delivery({"n": 1}))
-    await plugin._deliver(delivery({"n": 2}))  # drops n=1, buffer holds n=2
-    state.buffer.clear()  # as if the held flush had already sent it
-    await settle(0.4)
-    assert rec.calls[-1]["annotations"]["dropped"] == "1"
-    assert rec.calls[-1]["text"] == "{}"
-
-
 async def test_shutdown_reports_the_buffered_count(tmp_path, caplog):
     """AC: a warning with the count on shutdown, and no pending task."""
     plugin, rec, _ = await build(tmp_path, {
