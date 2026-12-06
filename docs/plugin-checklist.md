@@ -256,7 +256,8 @@ For an in-repo plugin (step 2) the same code goes in
   raise or disable it; mark the one slow test).
 - Never `except Exception: pass`. Log with the traceback, pass through, or
   re-raise.
-- Type hints on everything; a comment on every block saying why it is there.
+- Type hints on everything. Comments state a non-obvious constraint or reason;
+  they don't narrate the code or carry process history.
 - **Error text** has two audiences. The human sees what failed and what to do
   next, and **names the identifier** (the path, channel, tool, config key).
   The log line carries the exception type and traceback. Try the cheap rescue
