@@ -88,6 +88,21 @@ class TestBoundedWait:
             assert task.get_name() in message
             assert task.cancelled() is True
 
+    async def test_the_message_names_only_tasks_still_running(self):
+        """A task that finished normally before the deadline is not named as
+        still running."""
+        async def never():
+            await asyncio.Event().wait()
+
+        plugin = make_plugin()
+        for name, coro in (("fast", asyncio.sleep(0)), ("stuck", never())):
+            task = asyncio.create_task(coro, name=name)
+            plugin._tasks.add(task)
+            task.add_done_callback(plugin._tasks.discard)
+        with pytest.raises(TimeoutError) as caught:
+            await plugin.wait_for_background_tasks(timeout=0.05)
+        assert str(caught.value).endswith("after 0.05s: stuck")
+
     async def test_a_task_spawned_during_the_drain_is_cancelled_too(self):
         """The escape #1435 reports: the drain gathers a snapshot, so a task
         added to ``_tasks`` while it is awaited was never in the cancelled

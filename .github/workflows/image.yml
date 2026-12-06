@@ -91,8 +91,7 @@ jobs:
           printf '%s\n' "$TAGS"
 
   # Separate job so pull-request runs never hold packages: write (#983). It
-  # rebuilds from the cache the build job just wrote, so the second pass is
-  # layers-only.
+  # loads the tarball the build job saved, so nothing is rebuilt.
   publish:
     needs: build
     if: github.event_name != 'pull_request'

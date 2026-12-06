@@ -916,8 +916,8 @@ class DiscordPlugin(TransportPlugin):
 
         The transport value is the default. A `discord.channels.<id>` entry
         overrides it, and a thread looks up its parent's entry before falling
-        back to the default, so a thread whose parent is not listed stays
-        mention-only rather than silently becoming conversational.
+        back to the default, so a thread whose parent is not listed follows
+        `discord.require_mention`.
         """
         own = str(getattr(channel, "id", ""))
         if own in self._channel_require_mention:

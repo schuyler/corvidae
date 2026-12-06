@@ -31,6 +31,10 @@ therefore advance the watermark past its own publication date — acceptable for
 archive-replay suppression, lossy for backlog delivery on rarely-edited feeds. A brand-new feed has no watermark: its first poll delivers
 normally, capped by max_items_per_poll.
 
+Each poll delivers its candidates oldest first, up to max_items_per_poll, so
+items beyond the cap arrive on later polls whatever order the feed lists them
+in.
+
 Freshness bound: ``max_age`` (optional duration, e.g. ``7d``) is a hard ceiling
 on an item's age. Anything published earlier than now minus the bound is never
 delivered, and neither is an item whose date cannot be read — it cannot be shown
@@ -382,8 +386,15 @@ class RSSPlugin(CorvidaePlugin):
         if not new_items:
             return
 
-        # Cap items per poll BEFORE marking seen, so items beyond the cap
-        # are retried on the next poll cycle.
+        # Deliver oldest first, then cap: the watermark advances to the newest
+        # delivered date, so capping a newest-first feed in feed order would
+        # step past the older items left over and they would never arrive.
+        # Undated items sort first; the seen list, not the watermark, governs
+        # them. The sort is stable, so equal dates keep feed order.
+        new_items.sort(
+            key=lambda c: _parse_item_date(c[1].get("published", ""))
+            or datetime.min.replace(tzinfo=timezone.utc)
+        )
         new_items = new_items[: self._max_items]
 
         # Mark only the delivered items as seen.
@@ -449,7 +460,7 @@ class RSSPlugin(CorvidaePlugin):
             if len(seen[url]["seen"]) > 500:
                 seen[url]["seen"] = seen[url]["seen"][-500:]
         self._save_seen(seen)
-        logger.info("rss: delivered %d new items", len(new_items))
+        logger.info("rss: delivered %d new items", len(delivered))
 
     def _load_seen(self) -> dict[str, dict[str, object]]:
         """Per-feed state: {"seen": [guids], "watermark": iso-or-None}.

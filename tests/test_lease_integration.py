@@ -415,6 +415,9 @@ async def test_r6_message_is_not_held_for_the_channels_own_fork(make_stack) -> N
     assert stack.session.texts() == ["A1", f"SILENT:{stack.a.id}", "A2"]
 
 
+# Above the 30 s `until` budget below, so that budget and its message apply
+# instead of the global 15 s pytest timeout.
+@pytest.mark.timeout(40)
 async def test_r7_real_subagent_on_one_head_finishes_with_its_parent(make_stack) -> None:
     """R7: heads 1, the real subagent tool: the parent channel and its
     subagent do not deadlock; the subagent's run is keyed by its task id and

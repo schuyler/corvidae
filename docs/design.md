@@ -3201,8 +3201,8 @@ Results are kept in two places: an in-memory bounded deque (last
 `task_result`) and, when `daemon.task_results_path` is set, a JSONL audit
 file — one record per completion, `{"ts", "task_id", "channel",
 "description", "result"}` — that outlives the deque and a daemon restart.
-`TaskQueue.get_result(task_id)` serves the fast path from the deque and
-falls back to a file scan; the `task_result` tool runs the deque leg on the
+`TaskQueue.get_result_from_deque(task_id)` serves the fast path and
+`TaskQueue.get_result_from_file(task_id)` falls back to a file scan; the `task_result` tool runs the deque leg on the
 event-loop thread and the file leg off it, because the worker appends to (and
 evicts from) the deque on the loop thread and CPython's deque iterator raises
 if it is mutated during iteration. The file has no rotation or cap; operators
@@ -5775,8 +5775,10 @@ declare ([Plugin-declared hookspecs](#plugin-declared-hookspecs)).
 hook, the plugin and the fix, since a wrapper would receive a failed
 implementation as a value (a wrapper on `on_init` or `on_start` is allowed).
 `check_async_hookimpls(pm)` then refuses a plain `def` implementation of an
-async hookspec for the same reason one step earlier: its return value fails
-`asyncio.gather` and every sibling's result is lost (#1096). Wrappers are
+async hookspec (#1096): on a hook that is not fail-soft its return value fails
+`asyncio.gather` and every sibling's result is lost. Fail-soft dispatch would
+tolerate it, but the check refuses it on every async hook so the rule is
+uniform. Wrappers are
 exempt there, since apluggy drives them as generators. The hook
 arg-binding guard checks every impl against the full set of specs. Then `validate_dependencies(pm)` runs
 to verify every plugin's `depends_on` set names a registered plugin.

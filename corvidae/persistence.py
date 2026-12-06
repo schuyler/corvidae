@@ -65,8 +65,8 @@ def busy_timeout_ms_from_config(config: dict) -> int:
 
     Types are checked before conversion: ``int()`` would accept ``True`` as 1 ms
     and truncate ``1.5``, and ``int(float("inf"))`` raises OverflowError, which
-    must not abort startup. A digit string is accepted because that is what a
-    YAML scalar yields. 0 and negatives are rejected: they disable busy
+    must not abort startup. A digit string is accepted too, which is what a
+    quoted YAML value yields. 0 and negatives are rejected: they disable busy
     handling, which is worse than the 5 s default this replaces.
     """
     daemon = config.get("daemon")
