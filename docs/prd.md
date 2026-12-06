@@ -765,7 +765,10 @@ Per transport:
    Keeping the current exchange's strips assistant messages before the last
    `role: user` message, matching the Qwen template boundary; the database
    always keeps reasoning. Any other value, or the retired setting, fails
-   at startup and on reload.
+   at startup and on reload. The text of a turn whose tool calls dispatch
+   is stored and emitted as reasoning by default, so it is not kept as
+   visible content, where it becomes an in-context example; per channel,
+   it can instead be sent as progress and stored as content.
 7. The operator sets, to `system` or `user`, the role under which every
    non-leading system message is sent (held CONTEXT, notifications
    without a tool-call id, framed orphan results, framed late results). It
@@ -975,8 +978,9 @@ Per transport:
    per channel (except the identity, which is agent-wide, §3.3.8):
    model and inference parameters (`model` and `logprobs` among them),
    which go into the request body; the framework's own settings (the turn
-   limit, the context-token limit and reasoning-history handling,
-   validated); and dotted plugin tunables. The request-body keys the agent loop builds itself
+   limit, the context-token limit, reasoning-history handling and the
+   handling of a tool-call turn's text, validated); and dotted plugin
+   tunables. The request-body keys the agent loop builds itself
    (`messages`, `tools`, `tool_choice`, `stream`) are never overridden: an
    override there would replace the loop's work on every turn rather than
    change the agent. The agent changes its tool set through §3.5.2
@@ -2051,3 +2055,4 @@ record that holds the reasoning.
 | The pre-send check has two outcomes, send or hold back for a revision, and never withholds: the revising turn may still decline, so a lens never silences a reply on its own | §3.7 Output gate 7; #1149; owner, 2026-11-23 |
 | Consecutive queued messages coalesce into one turn owned by the last message's trace; typing clears on any final, sent or withheld; the channel queue never coalesces notification items | §3.1.19; #398, #296; owner, 2026-11-03 |
 | A fork may call tools its plugin declares read-only, meaning no stored state changed and nothing sent beyond the configured model providers; no tool is read-only by default; a critique fork calls them only after the exchange, capped by an operator-set count with a small default; the calls are not offered to the pre-tool-use check, a choice made for speed that the threat model records and that is open to revisiting; every lens above "none" runs at a point, "none" winning ties; provenance stays a check, not a lens, until tool-using forks are measured | principle 9; §3.5.12; §3.7 Critique 1, 4; §3.8.1; #1190; owner, 2026-11-23 |
+| Text the model writes beside dispatching tool calls is stored as reasoning and emitted as thinking by default, because visible content becomes an in-context example and the model keeps narrating; a per-channel setting selects progress | §3.3.6; §3.5.6; §3.7 Output gate 3; #1447; owner, 2026-12-06 |

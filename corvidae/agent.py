@@ -58,6 +58,7 @@ from corvidae.channel import (
     ChannelConfig,
     ChannelRegistry,
     INFERENCE_KEYS,
+    ToolTurnText,
     resolve_persisted_channel,
     resolve_system_prompt,
 )
@@ -2029,6 +2030,22 @@ class Agent(CorvidaePlugin):
             assistant_message = result.message
             display_text: str | None = None
             unsent = False
+            if (
+                will_dispatch
+                and result.text
+                and resolved["tool_turn_text"] == ToolTurnText.REASONING
+            ):
+                # The text becomes reasoning in the row, the window and the
+                # thinking emission; _handle_response then sees no text (#1447).
+                reasoning = result.message.get("reasoning_content")
+                assistant_message = {
+                    **result.message,
+                    "content": "",
+                    "reasoning_content": (
+                        f"{reasoning}\n\n{result.text}" if reasoning else result.text
+                    ),
+                }
+                result = replace(result, message=assistant_message, text="")
             if not will_dispatch:
                 if result.tool_calls:
                     # Max-turns: these calls never dispatch, so a row that kept

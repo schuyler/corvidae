@@ -212,8 +212,8 @@ Fixed with an allowlist in code. `set_settings` accepts an undotted key
 only if it is an inference parameter (`INFERENCE_KEYS` in `channel.py`:
 `temperature`, `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`,
 `max_tokens`, `seed`) or one of the framework keys `max_turns`,
-`max_context_tokens` and `reasoning_history`. Any other undotted key
-refuses the whole call before anything changes, a `null` (clear)
+`max_context_tokens`, `reasoning_history` and `tool_turn_text`. Any other
+undotted key refuses the whole call before anything changes, a `null` (clear)
 included, and the error names the rejected keys and the accepted set.
 Independently, `Agent._llm_overrides` forwards only `INFERENCE_KEYS` into
 the request body, so an override that reaches `runtime_overrides` some
@@ -1196,10 +1196,11 @@ What each kind of unlock costs:
   walk thresholds somewhere no single message could, slowly enough that no
   one turn looks wrong: finding 2 in slow motion. Not built yet (#292).
 - **Framework settings** (`max_turns`, `max_context_tokens`,
-  `reasoning_history`; open by default today). `max_context_tokens` sets
-  the compaction threshold. Set above the server's context, compaction
-  never fires in time: once the window outgrows what the server accepts,
-  every turn on that channel fails until the override is cleared. Set far
+  `reasoning_history`, `tool_turn_text`; open by default today).
+  `max_context_tokens` sets the compaction threshold. Set above the
+  server's context, compaction never fires in time: once the window
+  outgrows what the server accepts, every turn on that channel fails
+  until the override is cleared. Set far
   below it, compaction runs on nearly every turn, rewriting history into
   summaries. Below `min_messages_to_compact + 1` rows' worth, compaction
   never runs and the fallback drops the oldest rows from the in-memory
@@ -1213,7 +1214,11 @@ What each kind of unlock costs:
   `reasoning_history: keep` fills the window with reasoning and brings
   compaction sooner; `drop` (the shipped default) strips the reasoning a
   tool chain in progress relies on, which degrades Qwen-family tool use
-  where the operator chose `exchange`.
+  where the operator chose `exchange`. An injected turn could set
+  `tool_turn_text: progress`, which sends the model's narration between
+  tool calls to the chat transports that display progress (Signal,
+  Discord, IRC, Zulip) and keeps it in the window as visible content;
+  `agent.immutable_settings` pins it.
 - **Everything else in `agent.yaml`** (kernel, client, scheduler and
   transport settings: `llm.*` endpoints and keys, `plugins.disabled`,
   `scheduler.jobs`, the per-destination cap on messages the agent starts

@@ -39,7 +39,8 @@ What is capped, and what is not
   ``should_send_response`` sees every gate's result and counts the emission
   only if none vetoed it, so a ``NO_REPLY`` vetoed elsewhere spends no budget.
 * By default only ``final`` emissions count, so a tool-using reply that sends
-  "let me look that up" (a ``progress`` emission) is not penalised.
+  "let me look that up" (a ``progress`` emission, sent under
+  ``tool_turn_text: progress``) is not penalised.
   ``outbound_cap.count_progress`` counts those too.
 * Known gaps, accepted for the MVP (#791): sends that bypass the gate are not
   capped — ``send_signal_attachment``, ``signal_react``, tool-status events and

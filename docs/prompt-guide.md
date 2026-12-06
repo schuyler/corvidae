@@ -60,7 +60,7 @@ channels:
 
 Each layer replaces the ones below it; to keep a shipped default and add a line, copy its text into your own file. An explicit `""` or `[]` means no register. A register file that can't be read logs a WARNING and the conversation starts on the identity alone. See [configuration.md](configuration.md#registers) for the key forms and reload behaviour.
 
-Runtime overrides (via the `set_settings` tool) can change sampling parameters, `max_turns`, `max_context_tokens`, `reasoning_history` and dotted plugin tunables. The `system_prompt` key is always blocked, `register_prompt` is refused, and any other undotted key, such as `messages`, is refused, so the model can't replace the conversation through the request body. The plugin prompt keys (`critique.prompt.*`, `appraisal.stage2_prompt`) are writable but are not `resolve_tunable` keys, and no live stage reads either: stage 2 and the lenses run only as forks, and skip on a miss (#320); see [threat-model.md](threat-model.md), findings 1 and 2.
+Runtime overrides (via the `set_settings` tool) can change sampling parameters, `max_turns`, `max_context_tokens`, `reasoning_history`, `tool_turn_text` and dotted plugin tunables. The `system_prompt` key is always blocked, `register_prompt` is refused, and any other undotted key, such as `messages`, is refused, so the model can't replace the conversation through the request body. The plugin prompt keys (`critique.prompt.*`, `appraisal.stage2_prompt`) are writable but are not `resolve_tunable` keys, and no live stage reads either: stage 2 and the lenses run only as forks, and skip on a miss (#320); see [threat-model.md](threat-model.md), findings 1 and 2.
 
 ### When it is resolved
 
@@ -137,7 +137,7 @@ Nothing is removed from the middle of the window, so a plugin never clears its e
 
 After the LLM responds, two steps affect what `build_prompt()` returns on the **next** turn:
 
-**Step 8 — Append assistant message.** The assistant message dict (including any `reasoning_content` from a reasoning model) is appended to `conv.messages` and persisted.
+**Step 8 — Append assistant message.** The assistant message dict (including any `reasoning_content` from a reasoning model) is appended to `conv.messages` and persisted. On a turn whose tool calls dispatch, under the default `tool_turn_text: reasoning`, its text has already been moved into `reasoning_content` and `content` is empty, so later prompts carry it as reasoning, subject to step 9.
 
 **Step 9 — `after_persist_assistant` hook.** Plugins may mutate the in-memory message dict after the DB record is written. `ThinkingPlugin` uses this hook to strip `reasoning_content` from the in-memory dict when `reasoning_history` is `drop`. The DB copy is already written and is not affected. Under `exchange`, the message keeps its reasoning until a later user message completes the exchange; `ThinkingPlugin.before_agent_turn` (step 6) then strips it. Because `build_prompt()` reads `conv.messages` directly, the prompt reflects whatever the policy left in the window.
 

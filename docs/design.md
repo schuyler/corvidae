@@ -265,7 +265,7 @@ owner's plugin name after the prefix.
 | `on_start` | broadcast | daemon startup, after config load |
 | `on_stop` | broadcast | SIGINT/SIGTERM |
 | `on_message` | broadcast | inbound message from any transport; the transport mints and passes `trace_id` (required, no default) |
-| `send` | broadcast (imperative) | outbound delivery. `Agent` sends `OutboundMessage` (replies, error text), `OutboundThinking` (when the LLM response carries `reasoning_content`), `OutboundProgress` (intermediate text alongside tool calls) and `OutboundToolStatus` (tool call dispatched); `TaskPlugin` sends `OutboundToolStatus` on completion. Transports receive it through `TransportPlugin.send`, which filters by `owns(channel)` and dispatches by event type |
+| `send` | broadcast (imperative) | outbound delivery. `Agent` sends `OutboundMessage` (replies, error text), `OutboundThinking` (when the LLM response carries `reasoning_content`, or tool-turn text under `tool_turn_text: reasoning`), `OutboundProgress` (the text of a dispatching tool-call turn, under `tool_turn_text: progress`) and `OutboundToolStatus` (tool call dispatched); `TaskPlugin` sends `OutboundToolStatus` on completion. Transports receive it through `TransportPlugin.send`, which filters by `owns(channel)` and dispatches by event type |
 | `register_tools` | broadcast (sync) | startup tool collection |
 | `register_llm_stages` | broadcast (sync, imperative) | `LLMPlugin.on_start`, once, before it creates clients: plugins add `stages[name] = kind` (`chat` or `embedding`) for each model-calling stage they own |
 | `on_agent_response` | broadcast | after agent loop produces a text response, including a final the gate vetoed (or an empty one): the assistant row is already in the window, tagged `UNSENT` when not sent (`final_was_unsent`), and the transport send comes after. Discord, Signal, Zulip, ACP and CLI implement it to release per-turn state for an unsent final; `SilencePlugin` records declines; `MemoryPlugin` runs its turn consolidation trigger from it, awaiting nothing, since the send waits on the hook |
@@ -319,6 +319,7 @@ class ChannelConfig:
     register_prompt: str | list[str] | None = None   # appended after agent.system_prompt
     max_context_tokens: int | None = None
     reasoning_history: str | None = None   # drop | exchange | keep
+    tool_turn_text: str | None = None      # progress | reasoning
     max_turns: int | None = None
 ```
 
@@ -327,15 +328,16 @@ values resolved. Resolution order: built-in defaults → agent-level YAML →
 matching transport-wide entries, least specific first → per-channel YAML →
 runtime overrides (set by `set_settings` tool).
 Defaults: `max_context_tokens=24000`, `reasoning_history="drop"`,
-`max_turns=10`. `resolve` normalizes `reasoning_history` to the
-`ReasoningHistory` enum and raises `ValueError` on any other value.
+`tool_turn_text="reasoning"`, `max_turns=10`. `resolve` normalizes
+`reasoning_history` to the `ReasoningHistory` enum and `tool_turn_text` to
+the `ToolTurnText` enum, and raises `ValueError` on any other value.
 `validate_agent_config` (startup and config reload) and `load_channel_config`
 reject an invalid value or the removed `keep_thinking_in_history` key up front.
 The same holds on the override path: `set_settings` validates a
-`reasoning_history` and both framework integers (`max_turns`,
-`max_context_tokens`, through `parse_positive_int`) before it writes any
-override, since a stored bad value would reach every consumer of the budget
-as given and fail the channel's first comparison with an int (#755).
+`reasoning_history` or `tool_turn_text`, which would otherwise make every
+later config resolve raise, and both framework integers (`max_turns`,
+`max_context_tokens`, through `parse_positive_int`, #755) before it writes
+any override.
 
 **Channel** — identifies a transport + scope combination:
 
@@ -1523,6 +1525,11 @@ that trace.
    above (error hook, error gate, error send; no turn retry). The user-facing
    cause names the channel and says the reply was cut off mid-reasoning twice
    and to resend or rephrase.
+8a. **Tool-turn text.** When the result's tool calls will dispatch, its text
+    is non-empty and the resolved `tool_turn_text` is `reasoning`, the text is
+    appended to `reasoning_content` (after a blank line when there is
+    reasoning) and `content` is emptied, so the row, the window copy and the
+    thinking emission carry it and step 11 has no progress text to send.
 8b. **The final send gate.** When the result's tool calls will not
     dispatch (no tool calls, or `turn_counter >= max_turns`), resolves the
     display text once (the max-turns fallback on that branch) and fires
@@ -1542,7 +1549,8 @@ that trace.
     appends a not-sent marker for each vetoed emission
 11. **`_handle_response`** — decision point:
     - **Tool calls, under limit** (`turn_counter < max_turns`):
-      increment counter, send the intermediate text as `OutboundProgress`
+      increment counter, send the intermediate text (under
+      `tool_turn_text: progress`) as `OutboundProgress`
       unless `should_send_response(emission="progress")` vetoes it (then
       a marker is appended instead), dispatch tool calls as Tasks, return
       without sending a response
@@ -3949,7 +3957,7 @@ The `settings` dict is intended for:
   `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`, `max_tokens`,
   `seed`
 - Framework keys (`TUNABLE_FRAMEWORK_KEYS`, `tools/settings.py`):
-  `max_turns`, `max_context_tokens`, `reasoning_history`
+  `max_turns`, `max_context_tokens`, `reasoning_history`, `tool_turn_text`
 - Dotted plugin tunables (`critique.*`, `appraisal.*`; see configuration.md)
 
 Undotted keys are allowlisted (GitHub issue #206): any undotted key outside
@@ -3959,9 +3967,11 @@ conversation (`messages`), repoint the server (`model`) or rewrite the
 tool list (`tools`, `tool_choice`), and a blocklist can't name every key a
 server honors; see [threat-model.md](threat-model.md), finding 1. As a
 second line, `Agent._llm_overrides` forwards only `INFERENCE_KEYS` into
-the request body. Values are not validated, except `reasoning_history`,
-which is rejected unless it is `drop`, `exchange`, or `keep` — a stored bad
-value would make every later config resolve raise.
+the request body. Values are not validated, except `reasoning_history` and
+`tool_turn_text`, which are rejected unless they are `drop`, `exchange`, or
+`keep` and `progress` or `reasoning` respectively (a stored bad value would
+make every later config resolve raise), and `max_turns` and
+`max_context_tokens`, which must be positive integers.
 
 Pass `null` for a key to clear that override and revert to the static config value.
 
