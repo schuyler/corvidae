@@ -678,7 +678,7 @@ def _rollback_quiet(conn):
 def _repair_cmd(ctx, do_apply):
     """Reconcile goal status with the retired_at partition (#205).
 
-    Pre-migration rows carry a lying status: retired_at is set but status
+    Rows retired before #1119 carry a lying status: retired_at is set but status
     was left at the DDL default 'open'. The beat list filters on
     retired_at (so the board is correct), but direct SQL on status misleads.
     The retired_at column is the ground truth; this command makes status

@@ -2444,6 +2444,54 @@ DELETE FROM fork_block WHERE sha256 NOT IN (
 Pruning `fork_block` against `fork_digest` would delete every block: those are
 per-block digests, not pointers into the block store.
 
+### 33. WhatsApp: a new transport, and a tool that sends files out (#1220)
+
+The `whatsapp` extra adds a transport (`packages/corvidae-whatsapp`) that
+talks to a Baileys sidecar over a unix socket; the sidecar holds the linked
+WhatsApp session and is the only thing that talks to WhatsApp
+(whatsapp-ops.md).
+
+**Who reaches the agent.** Default-deny, as on Signal: a message reaches the
+agent only when its sender's digits match an entry in `whatsapp.allow`, and
+the check runs before a channel is created or any media is fetched. Unlike
+Signal, a refusal is logged at WARNING with the sender's JID. Channels are
+keyed by chat, so an allowlisted sender in a group opens a channel for the
+group: other members' messages are refused, but the agent's replies go to
+the whole group. The plugin trusts the sender JID the sidecar reports, so
+whoever can connect to the socket can speak as any allowlisted number; the
+socket is the operator's to protect (whatsapp-ops.md gives it mode 0600).
+
+**Inbound media.** For an admitted message the plugin asks the sidecar for
+the file and puts `[<kind>: <path>]` in the text, so the agent can open it
+with its own tools. A path that does not resolve inside `whatsapp.media_dir`
+is refused, so a sidecar bug cannot point the agent at an arbitrary file.
+The file's content is a sender's, untrusted like their text.
+
+**`send_whatsapp_media`.** Registered only when a `whatsapp:` block is
+configured, it sends a file of up to 25 MiB, with a caption, to a WhatsApp
+chat already in the channel registry. The file must resolve inside
+`whatsapp.send_media_root`. That root stops a mistyped path, not an injected
+model: `shell` and `write_file` can copy any file into it, so this is
+another exfiltration path (see "The short version"), limited to chats that
+have messaged the account.
+
+### 34. `view_image` reads any image path and sends it to a model (vision extra)
+
+The `vision` extra's `view_image(path, prompt)` tool reads a file and sends
+it, base64-encoded, to the `vision` stage's profile as an image block, and
+returns the model's text. A relative path resolves against `$LEX_WORKSPACE`
+(default `/home/lex/workspace`); an absolute path is used as given. The only
+checks are an image file extension (`.png`, `.jpg`, `.jpeg`, `.webp`,
+`.gif`, `.bmp`) and a 10 MB cap; the content is not inspected.
+
+This adds no read capability `read_file` and `shell` do not already have.
+What it adds is two things. The file's bytes go to whatever endpoint serves
+the `vision` stage, which leaves the host when that profile is a hosted one
+(finding 12). And an image a sender supplied (a Signal attachment, WhatsApp
+media) reaches the model as an image, so text drawn in it is an injection
+carrier that the model's description brings back into the window as a tool
+result.
+
 ## Privilege separation
 
 There isn't any. Transports, the LLM loop, tool execution, the SQLite

@@ -185,6 +185,7 @@ A change to a base is a change to every profile that extends it, but only at the
 | `appraisal` | chat | The appraisal forks: stage 2 and the before-send scoring. |
 | `critique` | chat | Each stylistic lens and the provenance check. |
 | `embedding` | embedding | Memory embedding, retrieval and retention. |
+| `vision` | chat | `view_image`'s image analysis call (vision extra). |
 
 Every call a stage makes goes to its profile, on every path: fork, view call, windowless call and subagent. A fork renders what it renders without the map; only its endpoint, model and `extra_body` come from the stage's profile. `usage_log` and the metrics name the stage's profile on every call, forks included.
 
@@ -1524,6 +1525,7 @@ A malformed block fails startup naming the key and the value. The whole section 
 | `rss.max_age` | string | — | Hard ceiling on an item's age: anything published earlier than now minus this duration is never delivered, and neither is an item whose date cannot be read. Omit to deliver everything the watermark and seen list allow, which drains a newly added feed's archive at `rss.max_items_per_poll` items per cycle. Skipped items are not recorded as seen, so lowering or removing this re-offers them one cycle's worth at a time. |
 | `rss.max_payload_chars` | integer | `2000` | Max characters per item (title + link + summary). |
 | `rss.state_file` | path | `state/rss/seen.json` | Where seen guids are tracked. |
+| `rss.prompt` | string | `""` | Text prepended to each item's notification, followed by a blank line. It counts against `rss.max_payload_chars` with the item, so a long prompt leaves less room for the title, link and summary. Empty means no prompt. |
 
 ```yaml
 rss:
@@ -1548,6 +1550,14 @@ The plugin is optional; it is not installed by default. Add `rss-reader` to the 
 **Extras are chosen at build time** with `EXTRAS`, space separated, using the names in `[project.optional-dependencies]` in `pyproject.toml` (all but `dev` are installed by default): `--build-arg EXTRAS="cognition discord"` for a subset, or `--build-arg EXTRAS=""` for the bare kernel. `corvidae acp` isn't a container use: your editor starts it against a local checkout. Signal needs signal-cli running outside the container with its socket mounted in; see [signal-ops.md](signal-ops.md).
 
 **A container is not a sandbox for the tools.** It limits the daemon and its tools to what you mounted and what the network lets them reach. It does not separate the tools from the daemon: `shell` still runs unsandboxed, as the same user in the same container, next to `sessions.db` and the web token. Running tools somewhere narrower is a different feature, tracked in [#532](https://github.com/schuyler/corvidae/issues/532).
+
+---
+
+## `vision` — image analysis
+
+Requires the vision extra (`--extra vision` on your `uv sync` line). There are no keys. `VisionPlugin` adds the `view_image(path, prompt)` tool, which sends an image file (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif` or `.bmp`, up to 10 MB) to the `vision` stage's profile and returns the model's text; map `llm.stages.vision` to a multimodal profile, or the default chat profile gets the call. An absolute path is used as given; a relative one resolves against the `LEX_WORKSPACE` environment variable (default `/home/lex/workspace`). To switch it off with the extra installed, list `vision` under `plugins.disabled`. See [threat-model.md](threat-model.md) finding 34.
+
+---
 
 ## System locale
 

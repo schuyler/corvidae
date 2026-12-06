@@ -12,8 +12,6 @@ query, with no channel history, so the fork doesn't carry the frame of the
 conversation that produced the thing it's reviewing. It reuses the subagent's
 ``run_agent_loop`` (multi-turn + tools) and Task enqueue (background,
 non-blocking); the only difference from the subagent is the system prompt.
-
-Design note: docs/fork-tool.md.
 """
 
 from __future__ import annotations

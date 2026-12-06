@@ -495,42 +495,13 @@ class MyPlugin(CorvidaePlugin):
 
 The `config` parameter is optional in `on_config_reload` hookimpls. Pluggy forwards only the arguments declared in the hookimpl signature, so a hookimpl that omits `config` is called with no arguments.
 
-#### Pre-flight checks: deliberate deviation vs. accidental mess
+#### Pre-flight checks
 
-`on_init` runs in the restart pre-flight (a second process alongside the
-live daemon), so it is the right place for validation that must pass
-before a restart is allowed. When a pre-flight check compares current
-state to an expected state, it should distinguish **deliberate
-deviation** from **accidental mess**:
-
-| Condition | Action |
-|-----------|--------|
-| Dirty tree (uncommitted changes) | **Refuse** — genuine risk of lost work |
-| Clean tree, expected state | **Pass** |
-| Clean tree, unexpected state (e.g., non-main branch) | **Pass** with a WARNING log line — deliberate and reproducible |
-| Missing checkout / not a repo | **Refuse** — genuine problem |
-
-A clean, reproducible state on a different branch is deliberate: the
-agent or operator chose to run this code. A dirty tree is not: a
-restart could lose work.
-
-The question to ask of any pre-flight check that compares current state
-to an expected state: **is this deviation deliberate and safe?** Refuse
-only when the answer is no. The git-branch row above is the one example
-worked out in full here; the table is meant to be read as that question
-applied to a checkout, not as a rule already proven across cases.
-
-**Status of this pattern.** The mechanism it relies on is in-tree:
-`corvidae_restart.preflight` runs the daemon's startup through
-`on_init` in a subprocess and returns exit code 0 or 1, so anything
-`on_init` raises blocks the restart — that is the code a plugin author
-is writing against. The *policy* above (which conditions deserve refusal
-versus a WARNING) is proposed from outside this repo and is **not
-implemented by any bundled plugin**: verified against `packages/` on
-2026-11-21, no plugin there inspects a git checkout at all. Treat it as a
-recommendation to apply when your plugin has a state-vs-expectation check to
-make, not
-as existing behaviour to imitate.
+`on_init` runs in the restart pre-flight: `corvidae_restart.preflight` runs
+the daemon's startup through `on_init` in a subprocess alongside the live
+daemon and returns exit code 0 or 1, so anything `on_init` raises blocks the
+restart. That makes `on_init` the place for validation that must pass before
+a restart is allowed.
 
 ### Messaging
 
@@ -2206,7 +2177,7 @@ class NoShellForGuestsPlugin(CorvidaePlugin):
 
 ## Async considerations
 
-All broadcast hooks are `async`, so every implementation of one must be `async def` too: startup refuses a plain `def` on an async hookspec, naming the hook, the plugin and the fix (#1096). A plain implementation returns a value `asyncio.gather` rejects, which fails the whole call and loses every sibling's result. Corvidae uses apluggy's `pm.ahook.*` for async dispatch; for observe hooks the kernel replaces that accessor with a fail-soft one (see [Hook exception safety](#hook-exception-safety)).
+All broadcast hooks are `async`, so every implementation of one must be `async def` too: startup refuses a plain `def` on an async hookspec, naming the hook, the plugin and the fix (#1096). On a hook that is not fail-soft (a gate or a resolve hook), a plain implementation returns a value `asyncio.gather` rejects, which fails the whole call and loses every sibling's result; fail-soft dispatch would tolerate it, but the refusal applies to every async hook so the rule is the same everywhere. Corvidae uses apluggy's `pm.ahook.*` for async dispatch; for observe hooks the kernel replaces that accessor with a fail-soft one (see [Hook exception safety](#hook-exception-safety)).
 
 For hooks with `firstresult=True` (`resolve_compaction`, `resolve_conversation`, `resolve_llm_error`), `pm.ahook.<hook>(...)` returns a single value (or None) directly:
 

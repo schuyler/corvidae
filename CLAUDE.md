@@ -86,9 +86,12 @@ if it skips). It doesn't run the harness or `--run-eval`.
 
 A fifth workflow, `.github/workflows/image.yml`, builds the container image on
 PRs whose paths match its filter and publishes it to GHCR from `main` and `v*`
-tags. Its build job is read-only; publishing is a separate job that only runs
-off pull requests, and only PR runs may cancel each other, so a commit already
-on `main` keeps its `sha-<commit>` tag.
+tags. Its build job is read-only and runs once per commit, and only PR runs
+cancel each other. Publishing is a separate job that only runs off pull
+requests and is serialised per ref in one concurrency group. GitHub keeps one
+running and one pending job per group and replaces the pending one when
+another queues, so when three pushes to `main` land during one publish, the
+middle commit is never published and gets no `sha-<commit>` tag.
 
 `tool.pytest.ini_options` sets a global `timeout = 15`. Every async test inherits
 it — this is the hang safety net AGENTS.md calls for, so don't disable it. If a

@@ -12,8 +12,8 @@ system prompt, which lives only in the live window -- is stored once per
 version in ``fork_block``, keyed by its own hash. A sampled fraction of forks
 also stores the whole rendered list there, as a check on the reconstruction.
 
-Storage is bounded by configuration: :meth:`ForkLog.evict` drops text in a
-fixed order and never drops a row.
+Storage is unbounded: no configuration caps it, and nothing deletes rows or
+text, so the log grows until the operator prunes it.
 """
 
 from __future__ import annotations

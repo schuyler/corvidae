@@ -529,15 +529,13 @@ _CREDENTIAL_MARKERS = ("@", "?", "://")
 # without it a long run with no "://" backtracks quadratically (100k chars
 # took ~7 s on the event loop).
 _URL_IN_TEXT = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>]+")
-# Reconnect backoff ladder for servers that failed at startup; the same
-# 10 s doubling to 300 s as the IRC, Signal and Discord transports.
 # Liveness: a connected server is pinged this often, and a ping this slow is
-# a dead session (#477). The interval is deliberately longer than any call
-# timeout, so an ordinary slow tool call is never mistaken for a dead
-# transport.
+# a dead session (#477).
 _LIVENESS_PING_SECONDS = 30.0
 _LIVENESS_PING_TIMEOUT = 10.0
 
+# Reconnect backoff ladder for servers that failed at startup; the same
+# 10 s doubling to 300 s as the IRC, Signal and Discord transports.
 _INITIAL_BACKOFF = 10
 _BACKOFF_MULTIPLIER = 2
 _BACKOFF_CAP = 300
