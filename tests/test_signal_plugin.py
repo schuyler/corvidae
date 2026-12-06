@@ -1665,37 +1665,38 @@ class TestOutboundSend:
         finally:
             await _stop_plugin(h)
 
-
     async def test_progress_text_is_not_delivered(self, tmp_path):
         """Intermediate assistant text does not go out as a message.
 
         The transport falls through to the base no-op: the conversation
         carries final replies, and the typing indicator -- not prose
         between tool calls -- carries liveness. Discord and IRC still
-        deliver theirs; this pin is Signal's. The positive control at
-        the end proves the harness observes a delivery, so the absence
-        assertion cannot pass on a blind harness.
+        deliver theirs; this pin is Signal's. The positive control proves
+        the harness observes a delivery; the absence scan runs last,
+        over every frame the turn recorded.
         """
         h = await _start_plugin(tmp_path)
         try:
             channel = h.registry.get_or_create("signal", AUTH_ACI)
             await h.plugin.send(channel=channel, event=OutboundProgress(text="interim probe"))
             await asyncio.sleep(0.2)
-            # Absence across every recorded frame, not just "send"-method
-            # ones: a regression that renamed or rerouted the frame still
-            # fails here.
-            assert not any(
-                "interim probe" in json.dumps(f) for f in h.server.received
-            ), h.server.received
-            # Positive control: the same path delivers a final reply and
-            # the fake server records it -- the file's next_request loop,
-            # skipping any non-send frames.
+            # Positive control first: the same path delivers a final reply
+            # and the fake server records it -- the file's next_request
+            # loop, skipping any non-send frames. Running it before the
+            # absence scan widens the scan's window to every frame the
+            # turn produced.
             await h.plugin.send(channel=channel, event=OutboundMessage(text="final reply"))
             while True:
                 frame = await h.server.next_request(timeout=5)
                 if frame.get("method") == "send":
                     break
             assert "final reply" in (_extract_text(frame) or "")
+            # Absence last, across every recorded frame: not just
+            # "send"-method ones, and after the control, so anything the
+            # turn recorded late is inside the scan too.
+            assert not any(
+                "interim probe" in json.dumps(f) for f in h.server.received
+            ), h.server.received
         finally:
             await _stop_plugin(h)
 
