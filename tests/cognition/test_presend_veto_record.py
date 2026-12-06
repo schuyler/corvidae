@@ -88,3 +88,16 @@ async def test_a_refusal_that_arrived_late_records_nothing(monkeypatch):
     assert ahook.records == []
     assert held.wakes == []
 
+
+
+async def test_a_caller_that_names_no_lenses_records_an_empty_list(monkeypatch):
+    """Appraisal scores the before-send set rather than one lens, so it calls
+    `refuse()` with no lenses (`appraisal.py:922`); the field is then `[]`
+    rather than absent, which is what a per-lens query counts against."""
+    hold, ahook, held, channel = build(monkeypatch)
+    hold.reporter = "appraisal"
+    await hold.refuse(channel, "trace-4", "draft", {}, ["objection"])
+    await hold.on_final(channel, "trace-4", "draft", {})
+    [record] = ahook.records
+    assert record["record"]["held"]["lenses"] == []
+    assert record["record"]["held"]["objections_count"] == 1
