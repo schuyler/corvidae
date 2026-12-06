@@ -166,16 +166,18 @@ _FORKS_OFF_TURN_RETRY = "the next idle or compaction trigger retries"
 
 # Seconds a channel must be inactive before the idle trigger consolidates
 # its un-consolidated tail.
+DEFAULT_IDLE_CONSOLIDATE_AFTER = 1800.0
+
 # How long wait_for_background_tasks waits before giving up (#1363). Longer
 # than any healthy drain — the point is to fail with a message rather than
-# hang into whatever deadline the caller happens to have.
+# hang into whatever deadline the caller happens to have. Below pytest's
+# global 15 s timeout, so a hung drain fails its test with this message
+# instead of being killed by pytest-timeout.
+BACKGROUND_WAIT_TIMEOUT_S = 10.0
+
 # How long the timeout handler gives cancelled tasks to finish declining
 # before it gives up on them and raises anyway (#1435).
 CANCEL_GRACE_S = 5.0
-
-BACKGROUND_WAIT_TIMEOUT_S = 60.0
-
-DEFAULT_IDLE_CONSOLIDATE_AFTER = 1800.0
 
 # Window tokens of un-consolidated conversation that start a turn consolidation.
 DEFAULT_CONSOLIDATE_AFTER_TOKENS: int = 4000
@@ -1049,12 +1051,13 @@ def _merge_overlapping_segments(
 
     ``own_ranges[i]`` is the (min id, max id) of segment i's own rows. Two
     passes: the first groups consecutive segments by running max; the second
-    re-merges neighbouring groups whose id-ranges still overlap — a late segment
-    can carry an id below an earlier group's max (a severe clock step-back), and
-    pass 1's running max only looks forward, so a single left-to-right re-merge
-    closes the gap (non-overlap is transitive across view-ordered groups, so one
-    pass suffices). In-order ranges never overlap, so no merge happens and each
-    segment is its own group.
+    re-merges groups whose id-ranges still overlap — a late segment can carry an
+    id below an earlier group's max (a severe clock step-back), and pass 1's
+    running max only looks forward. The second pass keeps the merged groups on
+    a stack and folds each new group back into the top while their ranges
+    overlap, so a low range reaches back past as many groups as it overlaps.
+    In-order ranges never overlap, so no merge happens and each segment is its
+    own group.
     """
     groups: list[list[int]] = []
     current: list[int] = []
@@ -1070,15 +1073,20 @@ def _merge_overlapping_segments(
             group_max = hi
     if current:
         groups.append(current)
-    merged: list[tuple[list[int], int]] = []  # (indices, g_max)
+    # Stack of (indices, g_min, g_max); fold the new group into the top while
+    # they overlap, widening its min so the next top down is checked too.
+    merged: list[tuple[list[int], int, int]] = []
     for g in groups:
+        g_idx = list(g)
         g_min = min(own_ranges[i][0] for i in g)
         g_max = max(own_ranges[i][1] for i in g)
-        if merged and g_min <= merged[-1][1]:
-            merged[-1] = (merged[-1][0] + g, max(merged[-1][1], g_max))
-        else:
-            merged.append((list(g), g_max))
-    return [idx for idx, _ in merged]
+        while merged and g_min <= merged[-1][2]:
+            top_idx, top_min, top_max = merged.pop()
+            g_idx = top_idx + g_idx
+            g_min = min(g_min, top_min)
+            g_max = max(g_max, top_max)
+        merged.append((g_idx, g_min, g_max))
+    return [idx for idx, _, _ in merged]
 
 
 async def build_catchup_segments(
@@ -2663,7 +2671,8 @@ class MemoryPlugin(CorvidaePlugin):
         caller until whatever bounded it outside — in the suite, pytest's
         global timeout, which kills the run and discards every later verdict.
         A ``TimeoutError`` naming the tasks still running turns that into a
-        failing test with a message. ``None`` waits as long as the tasks take
+        failing test with a message: the default is below pytest's global
+        timeout, so it fires first. ``None`` waits as long as the tasks take
         (the offline batch tools ask for that explicitly). On the deadline the
         tasks are cancelled, because the cancelled drain's ``gather``
         propagates to them; they do not keep running detached.
@@ -2678,10 +2687,6 @@ class MemoryPlugin(CorvidaePlugin):
             # every other caller gets the deadline above.
             await self._drain_background_tasks()
             return
-        # Names taken before the drain: by the time the deadline fires, the
-        # cancelled tasks have run their done callbacks and left the set, so
-        # reading it inside the handler would name nothing.
-        seen = {task.get_name() for task in self._tasks}
         # `asyncio.wait`, not `wait_for`: wait_for waits for the futures it
         # cancelled to finish, so a task that swallows CancelledError makes it
         # unbounded in turn — the hang this method exists to remove, one level
@@ -2692,6 +2697,8 @@ class MemoryPlugin(CorvidaePlugin):
             return
         drain.cancel()
         # Not awaited: the drain is exactly the thing that may never finish.
+        # Read before any cancellation runs, so these are exactly the tasks
+        # still running at the deadline.
         leftovers = [task for task in self._tasks if not task.done()]
         for task in leftovers:
             task.cancel()
@@ -2702,8 +2709,7 @@ class MemoryPlugin(CorvidaePlugin):
                     "memory: %d background task(s) ignored cancellation",
                     len(still_running),
                 )
-        seen.update(task.get_name() for task in leftovers)
-        pending_names = ", ".join(sorted(seen))
+        pending_names = ", ".join(sorted(task.get_name() for task in leftovers))
         raise TimeoutError(
             f"memory: background tasks still running after {timeout}s: {pending_names}"
         )

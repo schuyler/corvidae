@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -859,30 +860,6 @@ async def test_watermark_skips_older_dated_items_even_when_unseen(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_watermark_advances_only_after_delivery(tmp_path):
-    feed = _dated_feed([
-        (3, "Wed, 18 Nov 2026 00:00:00 GMT"),
-        (2, "Mon, 16 Nov 2026 00:00:00 GMT"),
-        (1, "Sat, 14 Nov 2026 00:00:00 GMT"),
-    ])
-    plugin = _watermark_plugin(tmp_path, max_items=1)
-    with patch("rss_reader.resolve_persisted_channel", AsyncMock(return_value=MagicMock())), \
-         patch("httpx.AsyncClient", return_value=_mock_http(feed)):
-        await plugin._poll_once()
-    assert plugin._spill.notify.call_count == 1
-    saved = json.loads((tmp_path / "seen.json").read_text())
-    st = saved["https://example.com/feed"]
-    assert st["watermark"] == "2026-11-18T00:00:00+00:00"
-    plugin._spill.notify.reset_mock()
-    with patch("rss_reader.resolve_persisted_channel", AsyncMock(return_value=MagicMock())), \
-         patch("httpx.AsyncClient", return_value=_mock_http(feed)):
-        await plugin._poll_once()
-    assert not plugin._spill.notify.called  # post #2,3 are older than the watermark
-    saved = json.loads((tmp_path / "seen.json").read_text())
-    assert saved["https://example.com/feed"]["watermark"] == "2026-11-18T00:00:00+00:00"
-
-
-@pytest.mark.asyncio
 async def test_undated_items_stay_governed_by_seen_ledger(tmp_path):
     plugin = _watermark_plugin(tmp_path, state={
         "https://example.com/feed": {
@@ -993,14 +970,34 @@ async def test_watermark_from_delivered_only_newest_beyond_cap(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_mixed_batch_watermark_from_successful_only(tmp_path):
-    # first delivery succeeds, second raises: watermark = the SUCCESSFUL item's date only.
+async def test_newest_first_backlog_beyond_cap_drains_oldest_first(tmp_path):
+    # newest-first feed C>B>A, cap 2: every item arrives across polls, oldest
+    # first, so the watermark never passes an undelivered item.
+    content = _dated_feed([
+        (3, "Wed, 18 Nov 2026 00:00:00 GMT"),
+        (2, "Mon, 16 Nov 2026 00:00:00 GMT"),
+        (1, "Sat, 14 Nov 2026 00:00:00 GMT"),
+    ])
+    plugin = _watermark_plugin(tmp_path, max_items=2)
+    with patch("rss_reader.resolve_persisted_channel", AsyncMock(return_value=MagicMock())), \
+         patch("httpx.AsyncClient", return_value=_mock_http(content)):
+        for _ in range(3):
+            await plugin._poll_once()
+    titles = [c.kwargs["text"].split("\n")[0] for c in plugin._spill.notify.call_args_list]
+    assert titles == ["[RSS] Post 1", "[RSS] Post 2", "[RSS] Post 3"]
+
+
+@pytest.mark.asyncio
+async def test_mixed_batch_watermark_from_successful_only(tmp_path, caplog):
+    # first delivery succeeds, second raises: watermark = the SUCCESSFUL item's
+    # date only, and the log counts only the delivered item.
     content = _dated_feed([
         (1, "Sat, 14 Nov 2026 00:00:00 GMT"),
         (2, "Tue, 24 Nov 2026 00:00:00 GMT"),
     ])
     plugin = _watermark_plugin(tmp_path)
     plugin._spill.notify = AsyncMock(side_effect=[None, RuntimeError("boom")])
+    caplog.set_level(logging.INFO, logger="rss_reader")
     with patch("rss_reader.resolve_persisted_channel", AsyncMock(return_value=MagicMock())), \
          patch("httpx.AsyncClient", return_value=_mock_http(content)):
         await plugin._poll_once()
@@ -1008,6 +1005,7 @@ async def test_mixed_batch_watermark_from_successful_only(tmp_path):
     st = saved["https://example.com/feed"]
     assert st["watermark"] == "2026-11-14T00:00:00+00:00"
     assert "https://example.com/1" in st["seen"] and "https://example.com/2" not in st["seen"]
+    assert "rss: delivered 1 new items" in caplog.text
 
 
 @pytest.mark.asyncio

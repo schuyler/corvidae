@@ -31,16 +31,14 @@ import logging
 from corvidae.attribution import get_attribution
 from corvidae.hooks import CorvidaePlugin, final_was_unsent, hookimpl, owning_transport
 from corvidae.prompts import resolve_prompt
-from corvidae.shutdown import DEFAULT_SHUTDOWN_TIMEOUTS, stop_bound_seconds
+from corvidae.shutdown import (
+    DEFAULT_SHUTDOWN_TIMEOUTS,
+    parse_shutdown_timeouts,
+    stop_bound_seconds,
+)
 from corvidae.tool import Tool, ToolContext, tool_to_schema
 
 logger = logging.getLogger("corvidae.silence")
-
-# Bound on draining in-flight outcome writes at shutdown (#851): an unbounded
-# drain can spend a short daemon.shutdown_timeout on its own and push the
-# daemon onto the forced-exit path. Same helper as the web transport and the
-# session writer, so every plugin's stop share is derived the same way.
-RECORD_DRAIN_BOUND_S = stop_bound_seconds(DEFAULT_SHUTDOWN_TIMEOUTS.graceful)
 
 # Same literal as critique.py's NO_REPLY_MARKER, which critique's own veto keys on.
 NO_REPLY = "NO_REPLY"
@@ -157,6 +155,11 @@ class SilencePlugin(CorvidaePlugin):
         # on_agent_response, which is the first place that knows whether the
         # turn's final was sent (#901).
         self._ended: dict[str, str] = {}
+        # Bound on draining in-flight outcome writes at shutdown (#851): an
+        # unbounded drain can spend a short daemon.shutdown_timeout on its own
+        # and push the daemon onto the forced-exit path. on_init sizes it from
+        # the configured timeout with the same helper as the web transport.
+        self._drain_bound: float = stop_bound_seconds(DEFAULT_SHUTDOWN_TIMEOUTS.graceful)
 
     @hookimpl
     async def on_init(self, pm, config: dict) -> None:
@@ -167,6 +170,10 @@ class SilencePlugin(CorvidaePlugin):
         system prompt when it starts, and a restart rebuilds every one.
         """
         await super().on_init(pm, config)
+        # This plugin's share of daemon.shutdown_timeout, for on_stop's drain.
+        self._drain_bound = stop_bound_seconds(
+            parse_shutdown_timeouts(config.get("daemon")).graceful
+        )
         block = config.get("silence")
         # The runtime reports a ValueError from on_init as "Config error:
         # <detail> — check <path>", so the message carries the detail only.
@@ -259,7 +266,7 @@ class SilencePlugin(CorvidaePlugin):
     async def on_stop(self) -> None:
         """Let in-flight outcome writes land, but not past this plugin's share."""
         try:
-            async with asyncio.timeout(RECORD_DRAIN_BOUND_S):
+            async with asyncio.timeout(self._drain_bound):
                 while self._record_tasks:
                     await asyncio.gather(
                         *set(self._record_tasks), return_exceptions=True
@@ -269,7 +276,7 @@ class SilencePlugin(CorvidaePlugin):
                 "silence: %d outcome write(s) still running after %.2fs at "
                 "shutdown; abandoning them so the daemon stays off the "
                 "forced-exit path",
-                len(self._record_tasks), RECORD_DRAIN_BOUND_S,
+                len(self._record_tasks), self._drain_bound,
             )
 
     @hookimpl

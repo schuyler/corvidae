@@ -360,6 +360,19 @@ def test_merge_overlapping_segments_is_transitive():
     # In-order ranges never overlap: each segment is its own group.
     assert _merge_overlapping_segments([(1, 1), (2, 2), (3, 3)], 0) == [[0], [1], [2]]
 
+
+def test_merge_overlapping_segments_folds_back_past_several_groups():
+    """A late low range that overlaps a group two back folds every group in
+    between, so no two groups' id-ranges overlap whatever the input order."""
+    own_ranges = [(1, 10), (11, 20), (21, 25), (5, 6)]
+    groups = _merge_overlapping_segments(own_ranges, 0)
+    spans = [
+        (min(own_ranges[i][0] for i in g), max(own_ranges[i][1] for i in g))
+        for g in groups
+    ]
+    for (_, hi), (lo, _) in zip(spans, spans[1:]):
+        assert hi < lo, f"overlapping groups {groups} with spans {spans}"
+
 # ---------------------------------------------------------------------------
 # R1: linear work at 10k rows, counted
 # ---------------------------------------------------------------------------
