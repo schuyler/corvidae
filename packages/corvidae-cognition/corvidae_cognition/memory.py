@@ -1574,8 +1574,9 @@ def merge_refs(*lists: str | None) -> str:
     A near-duplicate merge holds two memories' identifiers, and consolidation
     carries the predecessors' forward: dropping one because the newer prose
     omitted it is exactly the loss this column exists to prevent. NULL and
-    malformed input are skipped rather than raised on, since old rows read
-    NULL after the migration and a write must not fail over an audit column.
+    malformed input are skipped rather than raised on, since rows written
+    before the column existed read NULL and a write must not fail over an
+    audit column.
     """
     out: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
@@ -4812,6 +4813,8 @@ class MemoryPlugin(CorvidaePlugin):
             add_column_if_missing_sync(
                 cur, "memory", "merged_foreign", "INTEGER NOT NULL DEFAULT 0"
             )
+            # Identifier refs (#1381), nullable; old rows read NULL.
+            add_column_if_missing_sync(cur, "memory", "refs", "TEXT")
             cur.execute(MEMORY_PROMPT_DDL)
             cur.execute(WATERMARK_DDL)
             cur.execute(EMBEDDING_META_DDL)

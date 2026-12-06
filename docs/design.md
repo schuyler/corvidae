@@ -796,6 +796,8 @@ CREATE TABLE exchange_log (
     appraisal TEXT,                 -- JSON; written by AppraisalPlugin stage 2 (old rows also hold stage1/stage1_out)
     outcomes TEXT                   -- JSON; merged by multiple writers
 );
+-- Tables from before #1001 also have provenance_snapshot TEXT (the window's
+-- CONTEXT as critique saw it); `corvidae redact` clears it on those rows.
 ```
 
 **Eval harness.** Deterministic metric functions (`recall_at_k`, `mrr`,
@@ -2386,7 +2388,11 @@ creates schema; schema is daemon-owned.
   largest `message_rowid <= X`) has every `appraisal.stage2.past_claims`
   claim and query replaced with the tombstone text. The number of claims
   and queries is kept for calibration, and the other appraisal fields are
-  untouched. Exchanges with a NULL `message_rowid` aren't reached. The
+  untouched. On a table from before #1001, which still has the
+  `provenance_snapshot` column, every exchange in the channel with
+  `message_rowid` at or above the smallest redacted id also has its snapshot
+  set to NULL, since any later window may have carried that text as CONTEXT.
+  Exchanges with a NULL `message_rowid` aren't reached. The
   CLI prints `<N> <name> rows` per scrubber, here `<N> exchange_log rows`
   (distinct exchanges changed; a re-run that
   changes nothing counts zero), and the result dict carries the counts

@@ -451,6 +451,42 @@ class TestOutcomesDetail:
             await db.close()
 
 
+class TestProvenanceSnapshot:
+    """Tables from before #1001 carry provenance_snapshot, a copy of the
+    window's CONTEXT; redact must still clear it on those rows."""
+
+    async def _snapshots(self, db) -> dict[str, str | None]:
+        """trace_id -> provenance_snapshot for every exchange."""
+        async with db.execute(
+            "SELECT trace_id, provenance_snapshot FROM exchange_log"
+        ) as cursor:
+            return dict(await cursor.fetchall())
+
+    async def test_redact_clears_snapshots_from_the_redacted_id_on(self):
+        db, ids = await _db_with_dialog()
+        try:
+            # Give the table its pre-#1001 shape, with a snapshot on every row
+            # that carries the text of a1.
+            await db.execute("ALTER TABLE exchange_log ADD COLUMN provenance_snapshot TEXT")
+            await db.execute(
+                "UPDATE exchange_log SET provenance_snapshot = 'CONTEXT: Brannan Street'"
+            )
+            await db.commit()
+
+            await redact_messages(db, [ids["a1"]])
+
+            # Any #a window from a1 on may have carried a1 as CONTEXT; t1
+            # predates it and irc:#b's windows never held it.
+            assert await self._snapshots(db) == {
+                "t1": "CONTEXT: Brannan Street",
+                "t2": None,
+                "tx": "CONTEXT: Brannan Street",
+                "tb": "CONTEXT: Brannan Street",
+            }
+        finally:
+            await db.close()
+
+
 class TestRegistration:
     def test_exchange_log_scrubber_is_registered(self):
         # The kernel finds the scrubber only through the entry point.

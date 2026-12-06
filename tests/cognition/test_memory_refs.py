@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import json
 
+import aiosqlite
 import pytest
 from _optional_extras import optional_extra
 
 with optional_extra("corvidae_cognition"):
-    from corvidae_cognition.memory import extract_refs, merge_refs
+    from corvidae_cognition.memory import MEMORY_DDL, extract_refs, merge_refs
 
 from .test_memory_consolidation import (
     build_consolidation_env,
@@ -126,6 +127,37 @@ class TestConsolidationKeepsPointers:
             "on the record, or the loss is silent again"
         )
         await db.close()
+
+
+class TestPreRefsDatabase:
+    async def test_a_table_from_before_refs_gains_the_column_and_stores(self, tmp_path):
+        """A memory.db created before #1381 has no ``refs`` column; schema
+        setup must add it, or every consolidation's INSERT fails."""
+        path = str(tmp_path / "s.db")
+        # The memory table as it stood before #1381: the current DDL without
+        # the refs line, and without the comma that preceded it.
+        pre_refs_ddl = "\n".join(
+            line for line in MEMORY_DDL.splitlines() if "refs TEXT" not in line
+        ).replace("DEFAULT 0, -- 1 = holds", "DEFAULT 0 -- 1 = holds")
+        async with aiosqlite.connect(path) as raw:
+            await raw.execute("PRAGMA journal_mode=wal")
+            await raw.execute(pre_refs_ddl)
+            await raw.commit()
+
+        memory, persistence, stub, channel, db = await build_consolidation_env(db_path=path)
+        try:
+            # One consolidation over the old table: its INSERT names refs.
+            stub.embed_result = [[1.0, 0, 0, 0]]
+            stub.chat_text = entries_reply([("I filed #1313", ["wifi"])])
+            await drive_one_consolidation(memory, persistence, channel)
+
+            assert await fetch_refs(db) == [[{"kind": "issue", "id": "1313"}]], (
+                "consolidation on a pre-refs memory table must store the memory "
+                "with its refs"
+            )
+        finally:
+            await memory.on_stop()
+            await db.close()
 
 
 async def drive_one_consolidation(memory, persistence, channel, offset: int = 0):
