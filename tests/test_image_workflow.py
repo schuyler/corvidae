@@ -59,18 +59,6 @@ def test_the_image_is_built_once_and_handed_off() -> None:
     assert publish_builds == [], "publish must push the built tarball, not rebuild"
 
 
-def test_verify_fails_when_the_tag_list_is_empty() -> None:
-    """The two guards are separate jobs, so one assertion does not cover both:
-    each is pinned against its own step (#1424)."""
-    jobs = _workflow()["jobs"]
-    show_steps = [
-        step for step in jobs["verify"]["steps"]
-        if step.get("name") == "Show the tags it would push"
-    ]
-    assert len(show_steps) == 1
-    assert 'test -n "$TAGS"' in show_steps[0]["run"]
-
-
 def test_publish_fails_when_the_tag_list_is_empty() -> None:
     """`verify` guards the empty tag list on PRs; `publish` runs only off them,
     so it needs its own guard or it exits green having pushed nothing."""

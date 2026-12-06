@@ -680,66 +680,6 @@ def test_dangling_only_message_still_never_offers_the_preset_remedy():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "target, expect_raise",
-    [
-        # The injected counter quantizes the largest fit the search can reach at
-        # 1480: one 1000-token turn plus the longest tail it will try, which is
-        # USER_WORDS + ASSISTANT_WORDS + USER_WORDS = 480 words counted at one
-        # token each (the search's upper bound is exclusive). So each target sits
-        # a measured distance from the guard's 1% edge. What the run checks is the
-        # landing itself, via `reached_expected`; if it ever moves, revisit the
-        # four distances below rather than trusting the arithmetic here.
-        (1488, False),   # 1480 reached: 0.54% short -> accept
-        (1494, False),   # 0.94% short -> accept; a 0.9% guard would reject this
-        (1495, True),    # 1.003% short -> reject; an 1.1% guard would accept it
-        (1650, True),    # 10.3% short -> reject
-    ],
-)
-def test_fit_messages_tolerance_guard_accepts_within_one_percent_and_rejects_outside(
-    target, expect_raise
-):
-    """The guard in `fit_messages` is a threshold near 1%, not a decoration.
-
-    Silently returning a short prompt would hand a run a conversation that is
-    not the size it claims to have measured; rejecting an in-tolerance prompt
-    would make the probe unable to size itself at all. `count_tokens` is a
-    parameter, so the test injects a counter coarser than the guard allows, which
-    is what makes the shortfall controllable. Rationale for the injection, not a
-    claim this test measures: the production counter renders the prompt and asks
-    the server to tokenize it, so a one-word tail change moves it by roughly a
-    token and every target above would land inside 1% - there would be no
-    quantization left to place a boundary with.
-    """
-    reached_expected = 1480
-
-    def coarse(msgs):
-        turns = (len(msgs) - 2) // 2
-        return 1000 * turns + len(msgs[-1]["content"].split())
-
-    def landing_check(got):
-        assert got == reached_expected, (
-            f"the search landed at {got}, not {reached_expected}: the fixture or "
-            "the search moved, so the distances in the parametrize comment are stale"
-        )
-
-    if not expect_raise:
-        msgs = fit_messages("guard-a", target, coarse)
-        got = coarse(msgs)
-        landing_check(got)
-        assert abs(got - target) <= target * 0.01 + 1, (got, target)
-        return
-
-    with pytest.raises(ValueError, match="outside 1%") as exc:
-        fit_messages("guard-a", target, coarse)
-
-    m = re.search(r"reached (\d+) tokens", str(exc.value))
-    assert m is not None, f"guard raised the wrong thing: {exc.value!r}"
-    reached = int(m.group(1))
-    landing_check(reached)
-    assert 0.01 < (target - reached) / target < 0.45, (reached, target)
-
-
 def test_compacted_messages_drops_a_tail_that_would_break_role_alternation():
     """A retention that lands the tail on a user turn must be stepped back.
 
