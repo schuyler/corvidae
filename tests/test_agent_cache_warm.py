@@ -80,13 +80,15 @@ def _turn_result():
 
 
 @asynccontextmanager
-async def _warm_env(*, knob=None, compact=None, warm_fails=False):
+async def _warm_env(*, knob=None, compact=None, warm_fails=False, force_null=False):
     """Agent on the real tracker and a FakeClock, with the turn patched out.
 
     ``knob`` goes into the config passed to _start_plugin as the daemon
     section (the agent.yaml root shape); ``compact`` is a resolve_compaction
     hook plugin registered before the turn; ``warm_fails`` makes every chat
-    call raise, for the retry test.
+    call raise, for the retry test; ``force_null`` puts the knob
+    present-but-null (YAML ``cache_warm_seconds:`` with no value), which
+    must warn-and-default rather than raise.
     """
     plugin, channel, db = await build_plugin_and_channel()
     clock, tracker = install_kernel_clock(plugin.pm)
@@ -107,7 +109,9 @@ async def _warm_env(*, knob=None, compact=None, warm_fails=False):
     plugin.pm.register(llm, name="llm")
     plugin.pm.register(tools, name="tools")
     config = {}
-    if knob is not None:
+    if force_null:
+        config["daemon"] = {KNOB: None}
+    elif knob is not None:
         config["daemon"] = {KNOB: knob}
     await plugin._start_plugin(config)
     if compact is not None:
@@ -161,6 +165,9 @@ async def test_warm_call_after_compaction_shrink():
         assert len(messages) >= 1
         # build_prompt's first row is the leading system message.
         assert messages[0].get("role") == "system"
+        # Warm success popped the pending flag itself (the direct pin; the
+        # count check below stays behavioral, and T7 pins the re-arm).
+        assert env["channel"].id not in env["plugin"]._warm_pending
 
         # Flag cleared: the repeat re-arm fires but finds nothing pending.
         await clock.advance(WATCH_PERIOD + 5)
@@ -211,6 +218,7 @@ async def test_inert_without_tracker():
                 channel=channel, sender="u", text="hi", trace_id=mint_trace_id()
             )
             await drain(plugin, channel)
+            assert mock_turn.await_count == 1
         # No clock exists to advance; the assertion is that the turn ran and
         # nothing raised on the missing tracker.
     finally:
@@ -313,3 +321,18 @@ async def test_rebind_same_length_marks():
         baseline = await _run_turn(env)
         await env["clock"].advance(WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == baseline + 1
+
+
+async def test_knob_present_null_warns_and_defaults(caplog):
+    """Present-but-null (YAML ``cache_warm_seconds:`` with no value) reads as
+    None, not absence: warn naming the knob and use the default — the
+    isinstance guard catches it before float() could raise."""
+    async with _warm_env(force_null=True, compact=_ShrinkCompact()) as env:
+        baseline = await _run_turn(env)
+        clock, client = env["clock"], env["client"]
+
+        await clock.advance(DEFAULT_PERIOD - 5)
+        assert client.chat.await_count == baseline
+        await clock.advance(10)
+        assert client.chat.await_count == baseline + 1
+    assert KNOB in caplog.text
