@@ -1670,21 +1670,25 @@ class TestOutboundSend:
         """Intermediate assistant text does not go out as a message.
 
         The transport falls through to the base no-op: the conversation
-        carries final replies, and the typing indicator -- not prose
-        between tool calls -- carries liveness. Discord and IRC still
-        deliver theirs (their overrides are untouched by this diff);
-        this pin is Signal's. A spy pins the mechanism -- the event
-        reaches the base handler -- and the positive control proves the
-        harness observes delivery; the absence scan runs last, over
-        every frame the turn recorded.
+        carries final replies, and liveness stays with the typing
+        indicator, whose machinery this diff does not touch. Discord and
+        IRC still deliver theirs -- their overrides are outside this
+        diff -- and this pin is Signal's. A spy pins the mechanism: the
+        event reaches the base handler and the real base body still
+        runs. The positive control proves the harness observes delivery;
+        the absence scan runs last, over every frame the turn recorded.
         """
         h = await _start_plugin(tmp_path)
         try:
             channel = h.registry.get_or_create("signal", AUTH_ACI)
             seen = []
+            real_send_progress = TransportPlugin.send_progress
 
             async def spy(self, channel, event):
                 seen.append(event)
+                # Delegate: the real base body still runs, so a base that
+                # starts delivering would surface in the absence scan too.
+                await real_send_progress(self, channel, event)
 
             monkeypatch.setattr(TransportPlugin, "send_progress", spy)
             probe = OutboundProgress(text="interim probe")
