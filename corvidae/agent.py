@@ -29,6 +29,7 @@ import asyncio
 import dataclasses
 import itertools
 import json
+import math
 import os
 import logging
 import time
@@ -914,9 +915,13 @@ class Agent(CorvidaePlugin):
         """Resolve daemon.cache_warm_seconds: absent -> default; 0 -> disabled;
         invalid -> warn and use the default (never raise on config)."""
         raw = daemon_cfg.get("cache_warm_seconds", DEFAULT_CACHE_WARM_SECONDS)
-        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        if (
+            isinstance(raw, bool)
+            or not isinstance(raw, (int, float))
+            or not math.isfinite(raw)
+        ):
             logger.warning(
-                "daemon.cache_warm_seconds is not a number: %r; using %s",
+                "daemon.cache_warm_seconds is not a finite number: %r; using %s",
                 raw, DEFAULT_CACHE_WARM_SECONDS,
             )
             return DEFAULT_CACHE_WARM_SECONDS
@@ -2009,6 +2014,7 @@ class Agent(CorvidaePlugin):
                 # 5. Compact if approaching context limit
                 _t_compact_start = time.monotonic()
                 _rows_before_compact = len(conv.messages)
+                _window_before = conv.messages
                 try:
                     await self.pm.ahook.resolve_compaction(
                         channel=channel, conversation=conv,
@@ -2019,13 +2025,19 @@ class Agent(CorvidaePlugin):
                 else:
                     # resolve_compaction's return is ignored (hooks.py:1424 —
                     # the resolve grammar says who compacts), so the warm
-                    # marker is the shrink itself (issue 993). The guard
-                    # matches _idle's convention: warm state exists only once
-                    # _start_plugin has run (the watch registers there too),
-                    # and turns driven on a never-started agent must not raise.
+                    # marker is the compaction's own footprint: any length
+                    # change, or a rebind — replace_with_summary always
+                    # rebinds, so a net-zero rewrite is caught too (issue
+                    # 993). The guard matches _idle's convention: warm state
+                    # exists only once _start_plugin has run (the watch
+                    # registers there too), and turns driven on a
+                    # never-started agent must not raise.
                     if (
                         self._warm_pending is not None
-                        and len(conv.messages) < _rows_before_compact
+                        and (
+                            len(conv.messages) != _rows_before_compact
+                            or conv.messages is not _window_before
+                        )
                     ):
                         self._warm_pending[channel.id] = conv
                 _phases["compact"] = time.monotonic() - _t_compact_start

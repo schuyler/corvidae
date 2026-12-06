@@ -59,6 +59,17 @@ class _TruthyNoShrink:
         return True
 
 
+class _RebindSameLength:
+    """Rebinds conv.messages to a new list of the same rows — a net-zero
+    compaction rewrite. replace_with_summary always rebinds, so the marker's
+    identity clause catches this where a length comparison would not."""
+
+    @hookimpl
+    async def resolve_compaction(self, conversation, max_tokens):
+        conversation.messages = list(conversation.messages)
+        return None
+
+
 def _turn_result():
     return AgentTurnResult(
         message={"role": "assistant", "content": "answer"},
@@ -148,6 +159,8 @@ async def test_warm_call_after_compaction_shrink():
         messages = call.args[0]
         assert isinstance(messages, list)
         assert len(messages) >= 1
+        # build_prompt's first row is the leading system message.
+        assert messages[0].get("role") == "system"
 
         # Flag cleared: the repeat re-arm fires but finds nothing pending.
         await clock.advance(WATCH_PERIOD + 5)
@@ -240,3 +253,63 @@ async def test_failed_warm_keeps_flag_and_retries():
         # cleared — that is the retry semantics the issue asked for.
         await clock.advance(WATCH_PERIOD + 5)
         assert client.chat.await_count == baseline + 3
+
+
+async def test_knob_zero_disables():
+    """0 disables: no watch is registered, so even a shrink-marked window
+    never warms."""
+    async with _warm_env(knob=0, compact=_ShrinkCompact()) as env:
+        baseline = await _run_turn(env)
+        await env["clock"].advance(DEFAULT_PERIOD + 5)
+        assert env["client"].chat.await_count == baseline
+
+
+async def test_knob_negative_warns_and_uses_default(caplog):
+    """A negative period is invalid config: warn naming the knob and fall
+    back to the default period — never raise, never silently disable."""
+    async with _warm_env(knob=-5, compact=_ShrinkCompact()) as env:
+        baseline = await _run_turn(env)
+        clock, client = env["clock"], env["client"]
+
+        await clock.advance(DEFAULT_PERIOD - 5)
+        assert client.chat.await_count == baseline
+        await clock.advance(10)
+        assert client.chat.await_count == baseline + 1
+    assert KNOB in caplog.text
+
+
+async def test_knob_absent_uses_default():
+    """Absent knob (no daemon section at all): enabled at the default
+    period — the timing proves 300 and not some other default."""
+    async with _warm_env(compact=_ShrinkCompact()) as env:
+        baseline = await _run_turn(env)
+        clock, client = env["clock"], env["client"]
+
+        await clock.advance(DEFAULT_PERIOD - 5)
+        assert client.chat.await_count == baseline
+        await clock.advance(10)
+        assert client.chat.await_count == baseline + 1
+
+
+async def test_nan_knob_warns_and_uses_default(caplog):
+    """NaN is not a finite number: warn and default (the isfinite branch),
+    so a YAML .nan cannot silently disable or register a broken period."""
+    async with _warm_env(knob=float("nan"), compact=_ShrinkCompact()) as env:
+        baseline = await _run_turn(env)
+        clock, client = env["clock"], env["client"]
+
+        await clock.advance(DEFAULT_PERIOD - 5)
+        assert client.chat.await_count == baseline
+        await clock.advance(10)
+        assert client.chat.await_count == baseline + 1
+    assert KNOB in caplog.text
+
+
+async def test_rebind_same_length_marks():
+    """A net-zero compaction rewrite (rebind, same row count) still marks:
+    replace_with_summary always rebinds, and the identity clause catches it
+    where a length comparison would not."""
+    async with _warm_env(knob=WATCH_PERIOD, compact=_RebindSameLength()) as env:
+        baseline = await _run_turn(env)
+        await env["clock"].advance(WATCH_PERIOD + 5)
+        assert env["client"].chat.await_count == baseline + 1
