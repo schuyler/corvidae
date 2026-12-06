@@ -282,7 +282,7 @@ class GithubWebhookPlugin(CorvidaePlugin):
             self._count("workflow_run without a run object", delivery.endpoint)
             return None
         # The supersession key and run number come first: every event carries
-        # them, while conclusion is null until a run completes (#847 review).
+        # them, while conclusion is null until a run completes (#847).
         branch = self._field(delivery, "workflow_run", "head_branch")
         number = self._field(delivery, "workflow_run", "run_number")
         if branch is None or number is None:

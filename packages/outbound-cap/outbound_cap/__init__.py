@@ -408,7 +408,7 @@ class OutboundCapPlugin(CorvidaePlugin):
                 self._withheld[channel_id] = self._withheld.get(channel_id, 0) + 1
                 counts.append(self._withheld[channel_id])
         # When both limits withheld, report the larger count: the smaller one
-        # understates how much has been held back (#821 review).
+        # understates how much has been held back (#821).
         held = max(counts) if counts else 0
 
         words = " and ".join(w for _which, w, _c in reasons)

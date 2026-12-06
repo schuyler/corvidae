@@ -186,7 +186,7 @@ def tool_to_schema(fn: Callable) -> dict:
             continue
         # Variadic parameters are not arguments the model supplies: a **kwargs
         # became a required string property and made every call to such a tool
-        # refuse (#1161 round 2).
+        # refuse (#1161).
         if param.kind in (
             inspect.Parameter.VAR_KEYWORD,
             inspect.Parameter.VAR_POSITIONAL,
@@ -334,8 +334,7 @@ def check_tool_args(schema: dict | None, args: dict) -> str | None:
 
     The wording of what is accepted is ``jsonschema``'s own: it already says
     "not one of ['fast', 'slow']" or "is not of type 'string'", and re-deriving
-    that from the schema by hand was where five review rounds of wrong "accepted"
-    answers came from (#1170). The one thing it does not say is which keys the
+    that from the schema by hand produced wrong "accepted" answers (#1170). The one thing it does not say is which keys the
     tool takes, so that is added for an unknown key.
 
     The rejected value goes in the tool result, back to the caller that sent it
@@ -361,7 +360,7 @@ def check_tool_args(schema: dict | None, args: dict) -> str | None:
     takes = ""
     if exc.validator == "additionalProperties":
         # The object the error is on, not the root: the path just printed names
-        # that level, so the key list has to belong to it (#1170 round 6).
+        # that level, so the key list has to belong to it (#1170).
         node = _at(schema, exc.absolute_path, schema)
         keys = sorted(str(k) for k in (node.get("properties") or {}))
         if keys:
@@ -734,7 +733,7 @@ class ToolContext:
     Attributes:
         channel: The channel this tool call is executing on. None when
             dispatch_tool_call is called without channel context (e.g.,
-            background task sub-agent loops in Phase 1).
+            background task sub-agent loops).
         tool_call_id: The LLM-assigned call ID for this invocation.
         task_queue: The TaskQueue for enqueueing background work. None
             when no TaskPlugin is registered.

@@ -1,4 +1,4 @@
-"""Operator-only redaction CLI for corvidae (WP1b.4).
+"""Operator-only redaction CLI for corvidae.
 
 Second-process discipline (bootstrap-mapping §4.12):
   - Own connection, PRAGMA busy_timeout = 5000

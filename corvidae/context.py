@@ -149,7 +149,7 @@ DEFAULT_CHARS_PER_TOKEN: float = 3.5
 #: pure function of the row, so the prompt stays stable across turns.
 # The first line of every summary is written by the kernel, not by the model:
 # it names the row. It stays legible; the text after it is what can forge a
-# header, so only that is defanged (#561 review).
+# header, so only that is defanged (#561).
 SUMMARY_LABEL = "[Summary of earlier conversation]"
 SUMMARY_BRACKET_RE = re.compile(r"^\[", re.MULTILINE)
 SUMMARY_BRACKET_DEFANGED = "[\u200b"

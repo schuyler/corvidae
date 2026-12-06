@@ -99,7 +99,7 @@ class Task:
 def _is_valid_results_path(value: object) -> bool:
     """True if ``value`` is a usable results path.
 
-    Canonical empty/whitespace -> invalid validation (review #594-9). Both
+    Canonical empty/whitespace -> invalid validation (#594). Both
     on_init (plugin path, after base_dir prepend) and TaskQueue.__init__
     (direct construction) use this, so the check lives in one place.
     """
@@ -128,7 +128,7 @@ class TaskQueue:
         # failure is logged and swallowed, never breaking completion.
         # An empty/whitespace path is treated as unset (Path("") would
         # silently become the current directory). Shared validation with
-        # on_init (review #594-9).
+        # on_init (#594).
         self.results_path: Path | None = (
             Path(results_path) if _is_valid_results_path(results_path) else None
         )
@@ -282,9 +282,9 @@ class TaskQueue:
                 self._active_tasks.remove(task)
             except ValueError:
                 pass
-            # Synchronous, and BEFORE on_complete, deliberately (review
-            # #594-2): (a) the append -> on_complete ordering (no await
-            # between them) is load-bearing for burst coalescing (#398 R5/R6);
+            # Synchronous, and BEFORE on_complete, deliberately
+            # (#594): (a) the append -> on_complete ordering (no await
+            # between them) is load-bearing for burst coalescing (#398);
             # (b) a synchronous write means on_complete firing implies the
             # record is durable, which the audit contract and the tests rely
             # on. Tradeoff: a stalled disk (NFS) blocks the event loop for the
@@ -364,7 +364,7 @@ class TaskQueue:
         maxlen, evicts from) self.completed on the loop thread, and CPython's
         deque iterator raises RuntimeError if the deque is mutated during
         iteration. Calling this off-loop (e.g. via to_thread) races that
-        mutation (review #594-1).
+        mutation (#594).
         """
         for tid, res in self.completed:
             if tid == task_id:
@@ -454,7 +454,7 @@ class TaskPlugin(CorvidaePlugin):
         # path (consistent with _max_workers/_completed_buffer, which are
         # unconditionally overwritten). on_init prepends base_dir; the
         # empty/whitespace validation is shared with the constructor via
-        # _is_valid_results_path (review #594-9).
+        # _is_valid_results_path (#594).
         self._results_path = None
         results_path = daemon_config.get("task_results_path")
         if _is_valid_results_path(results_path):
@@ -477,7 +477,7 @@ class TaskPlugin(CorvidaePlugin):
                 return "Task queue not initialized."
             q = plugin.task_queue
             # Deque leg on the loop thread (no race with the worker's
-            # append/evict); file leg off the loop thread (review #594-1).
+            # append/evict); file leg off the loop thread (#594).
             result = q.get_result_from_deque(task_id)
             if result is None:
                 result = await asyncio.to_thread(q.get_result_from_file, task_id)

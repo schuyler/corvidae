@@ -66,7 +66,7 @@ class WriteRevoked(Exception):
 
 
 class WriteClosed(WriteRevoked):
-    """A write arrived after the writer was closed (#1328, item 3).
+    """A write arrived after the writer was closed (#1328).
 
     Left to SQLite the caller sees "Cannot operate on a closed database", which
     names neither the writer's path nor the caller, and reads like a bug in the
@@ -296,7 +296,7 @@ class SessionWriter:
         # Units whose worker has not returned yet. `close()` must wait for all of
         # them, not just `_last_unit`: a cancelled task leaves its worker running,
         # and a later write replaces `_last_unit` with a finished unit, hiding it
-        # (#1326 review). Guarded by `_live_lock`, not the unit lock.
+        # (#1326). Guarded by `_live_lock`, not the unit lock.
         self._live: set[_Unit] = set()
         self._live_lock = threading.Lock()
         #: Set when a revocation gave up: the worker still holds the connection
@@ -385,7 +385,7 @@ class SessionWriter:
         self._refuse_if_abandoned(owner)
         if self._closed:
             # A writer closed by shutdown must refuse rather than let SQLite
-            # report "Cannot operate on a closed database" (#1328, item 3).
+            # report "Cannot operate on a closed database" (#1328).
             # Abandonment is checked first: it names the unit that caused it,
             # which is more use to the caller than "start a new one".
             raise WriteClosed(owner, self._path)
@@ -403,13 +403,13 @@ class SessionWriter:
             async with self._lock():
                 # Re-check once the route is ours: a unit that queued while the
                 # writer was healthy would otherwise enter `_run_unit` on a
-                # writer abandoned by the unit ahead of it (#1328, follow-up 1).
+                # writer abandoned by the unit ahead of it (#1328).
                 self._refuse_if_abandoned(owner)
                 # Re-check once the route is ours: a unit that entered while the
                 # writer was open queues behind close() during its bounded wait
                 # for the route, and would otherwise begin on a closed connection
                 # and get SQLite's "Cannot operate on a closed database" — the
-                # text WriteClosed exists to replace (#1328, item 3 review).
+                # text WriteClosed exists to replace (#1328).
                 if self._closed:
                     raise WriteClosed(owner, self._path)
                 return await self._run_unit(fn, owner, deadline_s)
@@ -512,7 +512,7 @@ class SessionWriter:
                 # wait would be unbounded. Its outcome is unknown, not rolled
                 # back — its own COMMIT may still land. The cause comes from the
                 # writer, so a rollback-failure refusal does not blame the
-                # plugin's statement (#1314 review).
+                # plugin's statement (#1314).
                 raise WriteAbandoned(
                     unit.owner, self._path, cause=self._abandon_cause
                 )
@@ -673,7 +673,7 @@ class SessionWriter:
         unit can be running — #1326's crash needs a statement running with no
         unit behind it, which the writer does not produce. What is unmeasured is
         whether a reopen here is safe in every remaining state, and a named
-        refusal is a better default than an unproven recovery (#1314 review).
+        refusal is a better default than an unproven recovery (#1314).
         """
         for attempt in (1, 2):
             try:
@@ -867,7 +867,7 @@ class SessionWriter:
             if unit is not None and unit.state == _RUNNING:
                 # The rollback shares the same budget as everything else in
                 # close(): a full bound here would make close() take up to twice
-                # the shutdown phase (#1326 review).
+                # the shutdown phase (#1326).
                 outcome = await self._blocking(
                     lambda: self._end_transaction(unit, bound_s=remaining())
                 )
@@ -900,7 +900,7 @@ class SessionWriter:
             # a cancelled task keeps its worker alive, and a later write replaces
             # `_last_unit` with a finished unit, so the stale one is only visible
             # here. Off the loop, because the wait can last the rest of the
-            # budget and the loop must keep turning (#1326 review).
+            # budget and the loop must keep turning (#1326).
             def stuck_owners() -> list[str]:
                 with self._live_lock:
                     live = list(self._live)
@@ -914,8 +914,8 @@ class SessionWriter:
             if stuck:
                 # Say only what is known: the worker has not returned. Whether
                 # its statement is still in flight cannot be told from here, and
-                # the common case is that the file is already free (#1326
-                # review, round 3). Report the time actually spent, not the
+                # the common case is that the file is already free (#1326).
+                # Report the time actually spent, not the
                 # bound that was allowed.
                 logger.error(
                     "write worker(s) %s had not returned %.2f s into shutdown "

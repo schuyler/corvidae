@@ -455,7 +455,7 @@ def _edit_file_sync(path: str, old_string: str, new_string: str, replace_all: bo
         # we read it, and os.replace would discard that write with no sign of it
         # having happened (#1266). The bytes themselves, not a size-and-timestamp
         # stamp: an in-place write of the same length can leave both unchanged
-        # (#1283 review).
+        # (#1283).
         try:
             now_bytes = target.read_bytes()
         except OSError as exc:

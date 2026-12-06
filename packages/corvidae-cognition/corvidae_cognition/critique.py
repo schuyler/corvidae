@@ -1,7 +1,6 @@
-"""CritiquePlugin — deferred self-critique off the response path (WP2.7).
+"""CritiquePlugin — deferred self-critique off the response path.
 
-The agent's fallible-generation antidote (bootstrap-mapping §2.4, §3.3;
-plans/implementation/phase-2.md WP2.7). After an exchange ends, critique runs
+The agent's fallible-generation antidote (bootstrap-mapping §2.4, §3.3). After an exchange ends, critique runs
 as a SILENT TaskQueue task (``deliver=False``) that never wakes the main model
 by itself: empty objections are recorded and nothing re-enters the window;
 non-empty objections re-enter as framed CONTEXT, held by the kernel's held-text
@@ -158,7 +157,7 @@ FORK_TIMEOUT_DEFAULT = 120.0
 # under load must not be able to quiet its own early-warning signal.
 SLOW_FORK_FRACTION = 0.5
 # Seconds between looks at the channel's waiting-message count while an idle
-# fork waits for the channel to clear (#1190 R5.3).
+# fork waits for the channel to clear (#1190).
 YIELD_POLL_SECONDS = 1.0
 PROVENANCE_ENABLED_DEFAULT = True   # critique.provenance.enabled
 # critique.lens.proactivity.enabled: static config, not a tunable, so the
@@ -791,7 +790,7 @@ FORK_BOUND_KEYS = (
 
 class _ForkStale(Exception):
     """Raised from the fork's yield callback when the channel compacted while
-    the fork ran: its lenses are a miss (#1190 R5.3)."""
+    the fork ran: its lenses are a miss (#1190)."""
 
 
 class CritiqueSpec:
@@ -871,7 +870,7 @@ class CritiquePlugin(CorvidaePlugin):
         # Lazy message_fts probe; built in on_start (None until then).
         self._probe: ReadOnlyProbe | None = None
         # Injectable RNG for the "none"-wins sampling draw — tests seed a
-        # random.Random; never the module-level random functions (WP2.7 p3).
+        # random.Random; never the module-level random functions.
         self._rng = random.Random()
         # Bounded map of trace id -> originating row's message_log
         # rowid, fed by on_message_persisted: a lens forks only while that
@@ -892,7 +891,7 @@ class CritiquePlugin(CorvidaePlugin):
         self._lenses: dict[str, _Added] = {}
         self._appraisal = False
         # The pre-send hold, built on first use (pm is known by then); used
-        # only while appraisal is absent (#1149 R9).
+        # only while appraisal is absent (#1149).
         self._presend_hold: PreSendHold | None = None
 
     @property
@@ -1308,7 +1307,7 @@ class CritiquePlugin(CorvidaePlugin):
         When the exchange answers a burst of unanswered user messages, the
         provenance search must not count the burst's own messages as earlier
         evidence. Without appraisal it also tells the pre-send hold which turn
-        is starting, before any early return (#1149 R6).
+        is starting, before any early return (#1149).
         """
         # The hold's turn note comes first so a turn without a trace still counts.
         if not self._appraisal:
@@ -1407,7 +1406,7 @@ class CritiquePlugin(CorvidaePlugin):
 
         Without appraisal the pre-send hold learns the final's outcome first,
         before any early return, so a declined revision still clears it; a
-        held trace is not judged (#1149 R8).
+        held trace is not judged (#1149).
         """
         # Hold outcome first (fallback only): True means this trace was held.
         # on_final does not suspend on its False paths, so _declined and
@@ -1449,7 +1448,7 @@ class CritiquePlugin(CorvidaePlugin):
     async def on_held_admitted(
         self, channel, source, trace_id, admitted_keys, duplicate_keys,
     ) -> None:
-        """Tell the pre-send hold a batch was offered (fallback only, #1149 R6)."""
+        """Tell the pre-send hold a batch was offered (fallback only, #1149)."""
         if not self._appraisal:
             await self._hold.on_admitted(channel, source, admitted_keys, duplicate_keys)
 
@@ -1985,8 +1984,8 @@ class CritiquePlugin(CorvidaePlugin):
         ran. Added lenses only wait (``_waking_lenses``); the per-lens wake
         split is done in ``_record_and_register``.
 
-        Attribution is set inside the body (usage rows join to the exchange
-        for WP2.10). Empty objections record the outcome and re-enter NOTHING
+        Attribution is set inside the body (usage rows join to the exchange).
+        Empty objections record the outcome and re-enter NOTHING
         (the silent mode exists for exactly this).
         """
         token = set_attribution(

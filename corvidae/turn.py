@@ -116,7 +116,7 @@ async def run_agent_turn(
         raise _malformed_response(client, response, "'choices[0].message' object")
 
     # Logprobs live on the choice envelope, which is otherwise discarded —
-    # extract them before keeping only the message (Phase 2, WP2.2).
+    # extract them before keeping only the message.
     logprobs = choice.get("logprobs")
     usage = response.get("usage")
     msg = choice["message"]

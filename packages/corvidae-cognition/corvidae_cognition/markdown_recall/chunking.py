@@ -10,7 +10,7 @@ from corvidae.channels.split import split_message
 
 from corvidae_cognition.markdown_recall.frontmatter import parse_frontmatter
 
-# Sizes are UTF-8 bytes (#1186 R4): bytes per token is far steadier across
+# Sizes are UTF-8 bytes (#1186): bytes per token is far steadier across
 # scripts than characters or whitespace words, and unspaced text has no words.
 # Converted from the old word sizes at ~6 bytes per word.
 TARGET_BYTES = 900  # was TARGET_WORDS = 150
@@ -23,7 +23,7 @@ HEADING_RE = re.compile(r'^(#{1,6})\s+(.+)$')
 
 # One sentence piece: lazily up to a boundary. A boundary is a Latin
 # terminal plus whitespace, a full-width terminal plus optional whitespace,
-# a newline, or the end of the text. No condition on what follows (#1186 R5).
+# a newline, or the end of the text. No condition on what follows (#1186).
 _SENTENCE_RE = re.compile(r'.*?(?:(?<=[.!?])\s+|(?<=[\u3002\uff01\uff1f])\s*|\n|\Z)')
 
 

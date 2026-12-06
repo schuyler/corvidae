@@ -8,7 +8,7 @@ through the held-text store (before_compose) (bootstrap-mapping §3.1).
 This module owns the memory schema:
   - ``memory``: one row per consolidated first-person record, linked back
     to the raw dialog by a ``message_log`` id range. Rows are never
-    deleted — demotion/redaction (Phase 1b) mutate columns.
+    deleted — demotion/redaction mutate columns.
     Each row is stamped with how it was made (issue #299): ``prompt_hash``
     (sha256 of the consolidation instruction text), ``mode`` (``fork`` |
     ``standalone`` | ``raw`` | ``direct``; ``raw`` is a range stored as its
@@ -468,7 +468,7 @@ class _StubChannel:
 
     Exposes only ``runtime_overrides`` (empty) and ``id`` — enough for
     ``resolve_tunable`` to fall through to the config/default surfaces
-    (sanctioned by WP2.3's duck-typed resolver).
+    (sanctioned by the duck-typed resolver).
     """
 
     def __init__(self, channel_id: str) -> None:
@@ -1513,7 +1513,7 @@ class RubricPrior:
         hint: float | None = None,
     ) -> float:
         # msg_id_range / channel are accepted for protocol conformance
-        # (WP2.5) but the rubric ignores both — it rates the dialog text.
+        # but the rubric ignores both — it rates the dialog text.
         # The consolidation reply's own rating, when it gave one, stands in
         # for the model call.
         if hint is not None:
@@ -1606,7 +1606,7 @@ CREATE TABLE IF NOT EXISTS memory (
     channel_id TEXT NOT NULL,
     created_at REAL NOT NULL,
     summary TEXT NOT NULL,              -- first-person, epistemic framing preserved
-    importance REAL NOT NULL,           -- the prior (WP1a.6); updated by use in Phase 1b
+    importance REAL NOT NULL,           -- the prior; updated by use
     valence REAL,                       -- no longer written (#1189); older rows keep theirs
     topic_tags TEXT,                    -- JSON array of strings
     participants TEXT,                  -- JSON array of sender strings
@@ -1614,9 +1614,9 @@ CREATE TABLE IF NOT EXISTS memory (
     msg_id_end INTEGER NOT NULL,
     retrieval_count INTEGER NOT NULL DEFAULT 0,
     last_retrieved_at REAL,
-    indexed INTEGER NOT NULL DEFAULT 1, -- 0 = demoted out of retrieval (Phase 1b)
-    superseded_by INTEGER,              -- near-dup merge target (Phase 1b)
-    redacted INTEGER NOT NULL DEFAULT 0,-- redact tombstone flag (Phase 1b)
+    indexed INTEGER NOT NULL DEFAULT 1, -- 0 = demoted out of retrieval
+    superseded_by INTEGER,              -- near-dup merge target
+    redacted INTEGER NOT NULL DEFAULT 0,-- redact tombstone flag
     embedded INTEGER NOT NULL DEFAULT 0,-- 0 = embedding pending/failed (backfillable)
     prompt_hash TEXT,                   -- sha256 of the instruction text; NULL = unknown/direct
     mode TEXT,                          -- fork | standalone | raw | direct; NULL = unknown (pre-stamp)
@@ -1872,7 +1872,7 @@ async def redact_retrieval_candidates(
         await db.commit()
     return total
 
-# Phase 1b: one-row table persisting the retention job's last-run timestamp
+# One-row table persisting the retention job's last-run timestamp
 # so restart loops don't re-run it on every start (trap #5).
 RETENTION_META_DDL = """
 CREATE TABLE IF NOT EXISTS retention_meta (
@@ -1880,7 +1880,7 @@ CREATE TABLE IF NOT EXISTS retention_meta (
 )
 """
 
-# Phase 1b: standalone (non-external-content) FTS5 over message_log content.
+# Standalone (non-external-content) FTS5 over message_log content.
 # Content-sync is done by triggers, NOT external-content; the update trigger
 # uses plain DELETE because the FTS5 'delete' command is only valid for
 # external-content tables (verified empirically, SQLite 3.47.1 — plain DELETE
@@ -1941,8 +1941,7 @@ def memory_section(memories: list[dict], *, full: bool) -> str | None:
 
 
 class MemoryPlugin(CorvidaePlugin):
-    """Plugin that owns the memory store schema (consolidation and retrieval
-    are layered on in later work packages of Phase 1a).
+    """Plugin that owns the memory store schema.
 
     Attributes:
         _vec_available: True when the sqlite-vec extension loaded and the
@@ -1997,7 +1996,7 @@ class MemoryPlugin(CorvidaePlugin):
         self._band_on: str = BAND_ON_CHOICES[0]
         self._relative_fallback_warned: bool = False
         self._recency_from: str = RECENCY_FROM_CHOICES[0]
-        # Phase 1b: near-dup merge threshold (WP1b.2)
+        # Near-dup merge threshold
         self._dup_threshold: float = 0.95
         # What each passive retrieval decided, until the store announces its
         # outcome: (channel id, trace id) -> the selection and the pool's profile.
@@ -2204,7 +2203,7 @@ class MemoryPlugin(CorvidaePlugin):
         self._candidates = _retrieval_choice(
             retrieval_cfg, "candidates", CANDIDATES_CHOICES
         )
-        # Phase 1b: near-dup merge threshold (WP1b.2)
+        # Near-dup merge threshold
         self._dup_threshold = float(self._memory_cfg.get("dup_threshold", 0.95))
 
     @hookimpl
@@ -2474,8 +2473,8 @@ class MemoryPlugin(CorvidaePlugin):
 
         Deliberate divergence note (OPT-1a-1): bootstrap-mapping §3.1
         prefers a single summarization call with two outputs (window
-        summary + memory record). This phase ships consolidation as its own
-        cheap-model call for plugin decoupling; Phase 0 metering makes the
+        summary + memory record). Consolidation is its own
+        cheap-model call for plugin decoupling; metering makes the
         double-pay measurable, and merging the calls is a named follow-up
         once the cost is known.
         """
@@ -2523,7 +2522,7 @@ class MemoryPlugin(CorvidaePlugin):
             # since, so this firing neither forks nor warns (#342, option B) --
             # and neither does the next one, which is why this reads rather than
             # pops: popping suppresses one firing and then retries, so a quiet
-            # channel would alternate skip/suppress forever (#342 review).
+            # channel would alternate skip/suppress forever (#342).
             # A new message raises max_id and a consolidation raises the
             # watermark; either breaks the pair and the next firing retries.
             skipped = self._idle_skips.get(channel_id)
@@ -2718,7 +2717,7 @@ class MemoryPlugin(CorvidaePlugin):
             await asyncio.sleep(0)
 
     # ------------------------------------------------------------------
-    # Phase 1b background tasks: message_fts backfill and retention job
+    # Background tasks: message_fts backfill and retention job
     # ------------------------------------------------------------------
 
     async def _backfill_message_fts(self) -> None:
@@ -2948,13 +2947,13 @@ class MemoryPlugin(CorvidaePlugin):
         range_desc = f"up to {range_end}"
         stored = "nothing was stored"
         # Set at every early return, so the close in the finally says why the
-        # range produced nothing (#469 review).
+        # range produced nothing (#469).
         close_outcome = "ok"
         records = 0
         # The close pairs with the start record, so both are gated on it: an
         # exception before the start (in _wait_for_inflight, _ensure_schema or
         # _get_watermark) logs no close, and t0 is taken where the start lands
-        # so duration_ms does not include the wait (#469 review).
+        # so duration_ms does not include the wait (#469).
         started = False
         t0 = 0.0
         try:
@@ -2966,18 +2965,18 @@ class MemoryPlugin(CorvidaePlugin):
             if db is None:
                 # No close_outcome: these two returns happen before the stage
                 # opens, and the close below is gated on `started`, so no
-                # record carries them (#469 round 4).
+                # record carries them (#469).
                 return
             watermark = await self._get_watermark(db, channel_id)
             if range_end <= watermark:
                 # Routine: two triggers race to a range, or a turn re-fires on
                 # one already consolidated. Nothing was done, so nothing is
-                # logged as a stage (#469 review).
+                # logged as a stage (#469).
                 return
             # The start of the consolidation stage (#469): exactly one per call,
             # closed by "memory consolidation timing" in the finally below. The
             # "memory consolidated" lines between them are per stored record, so
-            # a multi-segment catch-up has several (#469 review).
+            # a multi-segment catch-up has several (#469).
             started = True
             t0 = time.monotonic()
             logger.info(
@@ -3060,7 +3059,7 @@ class MemoryPlugin(CorvidaePlugin):
         except asyncio.CancelledError:
             # A cancelled consolidation still closes, and says so: the finally
             # below is gated on the start, and "ok" for a stage that never
-            # completed is a lie a reader cannot detect (#469 round 7).
+            # completed is a lie a reader cannot detect (#469).
             close_outcome = "cancelled"
             raise
         except Exception:
@@ -3349,7 +3348,7 @@ class MemoryPlugin(CorvidaePlugin):
         )
         memory_id = result.lastrowid
 
-        # WP1b.2 — near-dup check: query BEFORE inserting the new vec row
+        # Near-dup check: query BEFORE inserting the new vec row
         # so the new record is naturally excluded from the results.
         # Candidates come from the agent's whole memory (PRD §3.7 Memory 3,
         # GitHub issue #168): the nearest indexed record over the threshold
@@ -4046,7 +4045,7 @@ class MemoryPlugin(CorvidaePlugin):
                     # Only a KNN that answered feeds the hybrid path. On a
                     # refusal the rows come from FTS below, and they must be
                     # ranked by the decayed score: filling fts_order here would
-                    # send them through RRF instead (#637 review), which is the
+                    # send them through RRF instead (#637), which is the
                     # rule this branch exists to keep.
                     vec_ids = {row[0] for row in rows}
                     measured = set(vec_ids)
@@ -4846,7 +4845,7 @@ class MemoryPlugin(CorvidaePlugin):
                 cur, "retrieval_candidate", "fts_rank", "INTEGER"
             )
             cur.execute(RETRIEVAL_CANDIDATE_INDEX_DDL)
-            # Phase 1b: message_fts and retention_meta
+            # message_fts and retention_meta
             create_fts_table_sync(cur, "message_fts", MESSAGE_FTS_DDL)
             cur.execute(MESSAGE_FTS_INSERT_TRIGGER)
             cur.execute(MESSAGE_FTS_UPDATE_TRIGGER)
