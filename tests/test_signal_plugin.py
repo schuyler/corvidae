@@ -54,7 +54,7 @@ from corvidae.hooks import (
     resolve_reject_wins,
     _check_hook_arg_binding,
 )
-from corvidae.outbound import OutboundMessage
+from corvidae.outbound import OutboundMessage, OutboundProgress
 
 # The transport under test does not exist yet -- this import is expected to
 # fail until the green phase creates corvidae/channels/signal.py. That
@@ -1662,6 +1662,25 @@ class TestOutboundSend:
                 found = joined.find(para, cursor)
                 assert found >= 0, f"paragraph missing or truncated in delivery: {para!r}"
                 cursor = found + len(para)
+        finally:
+            await _stop_plugin(h)
+
+
+    async def test_progress_text_is_not_delivered(self, tmp_path):
+        """Intermediate assistant text does not go out as a message.
+
+        The transport falls through to the base no-op: the conversation
+        carries final replies, and the typing indicator -- not prose
+        between tool calls -- carries liveness. Discord and IRC still
+        deliver theirs; this pin is Signal's.
+        """
+        h = await _start_plugin(tmp_path)
+        try:
+            channel = h.registry.get_or_create("signal", AUTH_ACI)
+            await h.plugin.send(channel=channel, event=OutboundProgress(text="interim probe"))
+            await asyncio.sleep(0.2)
+            sends = [f for f in h.server.received if f.get("method") == "send"]
+            assert not any("interim probe" in json.dumps(f) for f in sends), sends
         finally:
             await _stop_plugin(h)
 

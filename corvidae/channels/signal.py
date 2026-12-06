@@ -26,7 +26,7 @@ from corvidae.channels.split import split_message
 from corvidae.channels.stale import format_stale_prefix
 from corvidae.context import MessageType
 from corvidae.hooks import TransportPlugin, final_was_unsent, get_dependency, hookimpl
-from corvidae.outbound import OutboundMessage, OutboundProgress
+from corvidae.outbound import OutboundMessage
 from corvidae.trace import mint_trace_id
 
 logger = logging.getLogger("corvidae.signal_plugin")
@@ -1496,13 +1496,6 @@ class SignalPlugin(TransportPlugin):
         if self._outstanding.get(channel.id, 0) > 0:
             self._outstanding[channel.id] = 0
             await self._send_typing(channel, stop=True)
-
-    async def send_progress(self, channel: Channel, event: OutboundProgress) -> None:
-        """Deliver intermediate assistant text through the same path as
-        send_message, but without the reply bookkeeping -- it is real
-        liveness (unlike raw tool traces), fires mid-turn, and does not
-        close out the outstanding count."""
-        await self._deliver(channel, event.text)
 
     # -----------------------------------------------------------------
     # Outbound files (#544)
