@@ -91,7 +91,7 @@ from corvidae.fork import (
     looks_like_tool_call,
     parse_forks_config,
 )
-from corvidae.idle import IdleTracker
+from corvidae.idle import IdleTracker, IdleWatch
 from corvidae.thinking import apply_reasoning_history
 from corvidae.checks import gather, resolve_check_allowance
 from corvidae.held import LATE_CHECK_SOURCE, STUB_ANNOTATION, Contribution, HeldContext
@@ -277,6 +277,10 @@ class _TurnRetry:
 #: Roles agent.mid_conversation_system_role accepts (GitHub issue #49).
 MID_CONVERSATION_SYSTEM_ROLES = ("system", "user")
 
+#: Default warm-watch period for daemon.cache_warm_seconds (issue 993);
+#: 0 disables the warm watch.
+DEFAULT_CACHE_WARM_SECONDS = 300.0
+
 
 def _resolve_mid_conversation_system_role(agent_config: dict) -> str:
     """Read agent.mid_conversation_system_role, warning on and ignoring an
@@ -322,6 +326,10 @@ class Agent(CorvidaePlugin):
     # Class-level default so an Agent built without __init__ (as some tests do)
     # still reads as having no tracker.
     _idle: IdleTracker | None = None
+    # Warm-on-idle (issue 993): same convention — an Agent built without
+    # __init__ reads as having no warm state and no watch.
+    _warm_pending: dict[str, ContextWindow] | None = None
+    _warm_watch: IdleWatch | None = None
 
     def __init__(self, pm=None) -> None:
         if pm is not None:
@@ -362,6 +370,10 @@ class Agent(CorvidaePlugin):
         # Kernel idle tracker (registered as "idle"), resolved in _start_plugin;
         # None when the plugin manager was built without one.
         self._idle: IdleTracker | None = None
+        # Warm-on-idle (issue 993): pending map and watch, both rebuilt in
+        # _start_plugin (None until then).
+        self._warm_pending: dict[str, ContextWindow] | None = None
+        self._warm_watch: IdleWatch | None = None
         # True between a completed on_start and on_stop; see `started`.
         self._started: bool = False
         # Set when the Agent has started or has stopped; on_message awaits it
@@ -897,6 +909,59 @@ class Agent(CorvidaePlugin):
             exc_info=True,
             extra={"channel": channel.id},
         )
+
+    def _warm_period(self, daemon_cfg: dict) -> float:
+        """Resolve daemon.cache_warm_seconds: absent -> default; 0 -> disabled;
+        invalid -> warn and use the default (never raise on config)."""
+        raw = daemon_cfg.get("cache_warm_seconds", DEFAULT_CACHE_WARM_SECONDS)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            logger.warning(
+                "daemon.cache_warm_seconds is not a number: %r; using %s",
+                raw, DEFAULT_CACHE_WARM_SECONDS,
+            )
+            return DEFAULT_CACHE_WARM_SECONDS
+        if raw < 0:
+            logger.warning(
+                "daemon.cache_warm_seconds is negative: %r; using %s",
+                raw, DEFAULT_CACHE_WARM_SECONDS,
+            )
+            return DEFAULT_CACHE_WARM_SECONDS
+        return float(raw)
+
+    async def _warm_if_pending(self, channel_id: str) -> None:
+        """Prefill-only warm call for a channel whose window shrank under
+        compaction (issue 993).
+
+        The window goes out as the next turn would build it, generation capped
+        to one token; the flag clears only on success, so a failed warm retries
+        on the watch's next repeat fire. Exceptions are contained here because
+        the tracker re-arms only when the callback returns. The request takes
+        the channel's lease (#363) — a warm extends this channel's prefix, like
+        a fork does.
+        """
+        conv = self._warm_pending.get(channel_id) if self._warm_pending else None
+        if conv is None:
+            return
+        attribution_token = set_attribution(stage="cache_warm", channel_id=channel_id)
+        try:
+            messages = conv.build_prompt(
+                mid_conversation_system_role=self._mid_conversation_system_role,
+            )
+            with lease_scope(channel_id):
+                await self._client.chat(messages, extra_body={"max_tokens": 1})
+        except Exception as exc:
+            logger.warning(
+                "cache warm failed for channel %s; flag kept for retry (%s)",
+                channel_id, exc,
+            )
+        else:
+            self._warm_pending.pop(channel_id, None)
+            logger.info(
+                "cache warm issued for channel %s (%d rows prefilled)",
+                channel_id, len(messages),
+            )
+        finally:
+            reset_attribution(attribution_token)
 
     def _warn_over_budget(
         self, channel: Channel, conv: ContextWindow, max_ctx: int,
@@ -1943,6 +2008,7 @@ class Agent(CorvidaePlugin):
 
                 # 5. Compact if approaching context limit
                 _t_compact_start = time.monotonic()
+                _rows_before_compact = len(conv.messages)
                 try:
                     await self.pm.ahook.resolve_compaction(
                         channel=channel, conversation=conv,
@@ -1950,6 +2016,18 @@ class Agent(CorvidaePlugin):
                     )
                 except Exception as exc:
                     self._warn_compaction_failed(channel, exc)
+                else:
+                    # resolve_compaction's return is ignored (hooks.py:1424 —
+                    # the resolve grammar says who compacts), so the warm
+                    # marker is the shrink itself (issue 993). The guard
+                    # matches _idle's convention: warm state exists only once
+                    # _start_plugin has run (the watch registers there too),
+                    # and turns driven on a never-started agent must not raise.
+                    if (
+                        self._warm_pending is not None
+                        and len(conv.messages) < _rows_before_compact
+                    ):
+                        self._warm_pending[channel.id] = conv
                 _phases["compact"] = time.monotonic() - _t_compact_start
 
             # 5b. Hard ceiling (#308, PRD §3.3.2): whatever compaction did or
@@ -2860,6 +2938,22 @@ class Agent(CorvidaePlugin):
                 "Runtime registers one, so this plugin manager was built by hand"
             )
 
+        # Warm-on-idle (issue 993): a compaction that shrinks the window marks
+        # the channel, and the next quiet tick past the period issues a
+        # prefill-only call so the next real turn finds a warm KV cache.
+        # daemon.cache_warm_seconds: absent -> default; 0 -> disabled;
+        # invalid -> warn and default (never raise on config).
+        self._warm_pending = {}
+        self._warm_watch = None
+        daemon_cfg = config.get("daemon")
+        if not isinstance(daemon_cfg, dict):
+            daemon_cfg = {}
+        period = self._warm_period(daemon_cfg)
+        if self._idle is not None and period > 0:
+            self._warm_watch = self._idle.watch_channels(
+                period, self._warm_if_pending, name="cache-warm"
+            )
+
         # Everything _process_queue_item needs is in place.
         self._mark_started()
 
@@ -2873,6 +2967,11 @@ class Agent(CorvidaePlugin):
 
     async def _stop_plugin(self) -> None:
         """Release LLM client reference (lifecycle owned by LLMPlugin)."""
+        if self._warm_watch is not None:
+            self._warm_watch.cancel()
+            self._warm_watch = None
+        if self._warm_pending is not None:
+            self._warm_pending.clear()
         self._client = None
 
     @hookimpl

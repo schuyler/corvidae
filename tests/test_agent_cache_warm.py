@@ -141,10 +141,13 @@ async def test_warm_call_after_compaction_shrink():
 
         await clock.advance(WATCH_PERIOD + 5)
         assert client.chat.await_count == baseline + 1
-        kwargs = client.chat.await_args.kwargs
-        assert kwargs.get("extra_body") == {"max_tokens": 1}
-        assert isinstance(kwargs.get("messages"), list)
-        assert len(kwargs["messages"]) >= 1
+        call = client.chat.await_args
+        # messages rides positionally (the fork path's convention: positional
+        # messages, kwargs for the rest); generation bound in extra_body.
+        assert call.kwargs.get("extra_body") == {"max_tokens": 1}
+        messages = call.args[0]
+        assert isinstance(messages, list)
+        assert len(messages) >= 1
 
         # Flag cleared: the repeat re-arm fires but finds nothing pending.
         await clock.advance(WATCH_PERIOD + 5)
@@ -231,5 +234,9 @@ async def test_failed_warm_keeps_flag_and_retries():
 
         await clock.advance(WATCH_PERIOD + 5)
         assert client.chat.await_count == baseline + 1
+        # repeat defaults to the period: the first advance fires once
+        # (settle+10); the second window (15→30) covers two more fires
+        # (settle+20, settle+30), each retrying because the flag never
+        # cleared — that is the retry semantics the issue asked for.
         await clock.advance(WATCH_PERIOD + 5)
-        assert client.chat.await_count == baseline + 2
+        assert client.chat.await_count == baseline + 3
