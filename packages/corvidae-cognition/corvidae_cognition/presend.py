@@ -64,6 +64,9 @@ class _Pending:
     #: The refused text; ``on_final`` matches it against the final's text.
     draft: str
     objections: list[str]
+    #: The lenses that objected (#1406). Empty when the owner cannot name them:
+    #: appraisal scores the before-send set, not one lens.
+    lenses: tuple[str, ...] = ()
 
 
 @dataclass
@@ -98,6 +101,7 @@ class PreSendHold:
 
     async def refuse(
         self, channel, trace_id: str, text: str, annotations: dict, objections: list[str],
+        lenses: tuple[str, ...] = (),
     ) -> Refusal:
         """Remember the refused draft and answer the refusal for the kernel.
 
@@ -110,7 +114,8 @@ class PreSendHold:
             origin = await self.pm.ahook.resolve_trace_origin(trace_id=trace_id)
         origin = origin or "user"
         # Store the pending refusal, bounded, newest last.
-        self._pending[trace_id] = _Pending(channel.id, origin, text, list(objections))
+        self._pending[trace_id] = _Pending(
+            channel.id, origin, text, list(objections), tuple(lenses))
         self._pending.move_to_end(trace_id)
         while len(self._pending) > PENDING_LRU_MAXSIZE:
             self._pending.popitem(last=False)
@@ -216,8 +221,17 @@ class PreSendHold:
             return True
         # State is set only after the wake-up succeeded.
         self._revisions[channel.id] = _Revision(origin=pending.origin)
+        # The hold's outcome (#1406): which lenses refused this draft, and how
+        # many objections, beside the text the record already carried. The
+        # count answers "was the veto worth its latency" without reading the
+        # strings, which #1214 may redact.
         await self.pm.ahook.on_trace_record(
             trace_id=trace_id, channel_id=channel.id, source=self.reporter,
-            origin=None, record={"held": {"objections": pending.objections}},
+            origin=None,
+            record={"held": {
+                "objections": pending.objections,
+                "objections_count": len(pending.objections),
+                "lenses": list(pending.lenses),
+            }},
         )
         return True

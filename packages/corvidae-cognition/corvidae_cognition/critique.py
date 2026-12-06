@@ -1366,13 +1366,14 @@ class CritiquePlugin(CorvidaePlugin):
                 if offered:
                     # sampled=False, as at idle: a fallback run is not a
                     # "none won" sample below threshold.
+                    lens = self._random_lens(offered)
                     objections = await self._run_before_send(
-                        channel, trace_id, text, annotations,
-                        [self._random_lens(offered)], False)
+                        channel, trace_id, text, annotations, [lens], False)
                     # Objections refuse the draft; the hold decides at the final.
                     if objections:
                         return await self._hold.refuse(
-                            channel, trace_id, text, annotations, objections)
+                            channel, trace_id, text, annotations, objections,
+                            lenses=(lens,))
             return None
         except Exception:
             logger.warning(
