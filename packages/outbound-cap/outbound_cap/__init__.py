@@ -122,11 +122,7 @@ def parse_count_progress(value: object, key: str = COUNT_PROGRESS_KEY) -> bool:
 
 def parse_window_limit(value: object, key: str = WINDOW_LIMIT_KEY) -> int | None:
     """Validate a ``max_messages_per_window`` value, or ``None`` for "not set"."""
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise _bad_int(key, value)
-    return value
+    return parse_max_messages(value, key)
 
 
 def parse_window_seconds(value: object, key: str = WINDOW_SECONDS_KEY) -> int | None:
@@ -136,11 +132,7 @@ def parse_window_seconds(value: object, key: str = WINDOW_SECONDS_KEY) -> int | 
     ignored rather than refused: it caps nothing, which is the fail-open
     direction, and an operator may set one before the other.
     """
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise _bad_int(key, value)
-    return value
+    return parse_max_messages(value, key)
 
 
 class OutboundCapPlugin(CorvidaePlugin):
@@ -234,17 +226,7 @@ class OutboundCapPlugin(CorvidaePlugin):
         itself.
         """
         # The kernel names the owning transport (#1193).
-        try:
-            return owning_transport(self._pm, channel) is not None
-        except Exception:  # pragma: no cover - a broken transport's owns()
-            # Fail open: treat the channel as owned so the cap still applies.
-            logger.warning(
-                "outbound_cap: could not find the transport that owns %s; "
-                "treating it as transport-owned so the cap applies",
-                getattr(channel, "id", None),
-                exc_info=True,
-            )
-            return True
+        return owning_transport(self._pm, channel) is not None
 
     @staticmethod
     def _check_window(block: dict) -> None:
@@ -388,9 +370,10 @@ class OutboundCapPlugin(CorvidaePlugin):
             if held:
                 self._warned.discard(f"{channel_id}\x00window")
                 logger.warning(
-                    "outbound_cap: the window on %s reopened; %d message%s were "
+                    "outbound_cap: the window on %s reopened; %d message%s %s "
                     "withheld by %s (%d in %ds)",
-                    channel_id, held, "" if held == 1 else "s", window_key,
+                    channel_id, held, "" if held == 1 else "s",
+                    "was" if held == 1 else "were", window_key,
                     window_limit, window_seconds,
                     extra={"channel": channel_id},
                 )

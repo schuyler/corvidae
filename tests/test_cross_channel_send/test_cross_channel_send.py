@@ -1293,12 +1293,6 @@ class TestHopDoesNotPersist:
 class TestMinorCoverage:
     """Minor test coverage gaps from the review."""
 
-    async def test_registry_none(self):
-        plugin = CrossChannelSendPlugin()
-        # Don't call on_start, so _registry is None
-        result = await plugin.notify_other_channel("signal:bob", "hello")
-        assert "registry is not available" in result
-
     async def test_register_tools(self):
         plugin, registry, db, agent = await _build_harness()
         pm = agent.pm

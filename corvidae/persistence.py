@@ -69,25 +69,18 @@ def busy_timeout_ms_from_config(config: dict) -> int:
     YAML scalar yields. 0 and negatives are rejected: they disable busy
     handling, which is worse than the 5 s default this replaces.
     """
-    daemon = config.get("daemon")
-    raw = (daemon if isinstance(daemon, dict) else {}).get(
+    raw = (config.get("daemon") or {}).get(
         "sqlite_busy_timeout_ms", DEFAULT_BUSY_TIMEOUT_MS
     )
     low, high = BUSY_TIMEOUT_BOUNDS
     value: int | None
-    if isinstance(raw, bool) or not isinstance(raw, (int, str)):
-        # bool first: True is an int subclass, and True is not a timeout.
-        value = None
-    elif isinstance(raw, str):
-        # Let int() decide: str.isdigit() is true for "²", and lstrip("+-")
-        # accepts "++5"; both then raise ValueError inside us, and this runs
-        # in on_start with no caller to catch it.
-        try:
-            value = int(raw.strip())
-        except ValueError:
-            value = None
-    else:
+    if isinstance(raw, str) and raw.isascii() and raw.isdigit():
+        value = int(raw)
+    elif isinstance(raw, int) and not isinstance(raw, bool):
+        # bool is an int subclass, and True is not a timeout.
         value = raw
+    else:
+        value = None
     if value is None or not low <= value <= high:
         logger.warning(
             "daemon.sqlite_busy_timeout_ms %r is unusable (want an integer from "
