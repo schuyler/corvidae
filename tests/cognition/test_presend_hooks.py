@@ -226,7 +226,6 @@ async def test_r7_in_time_refusal_is_reported_as_a_held_record(tmp_path):
             "objections": [OBJECTION],
             "objections_count": 1,
             "lenses": [],
-            "draft_rowid": None,
         }}
     finally:
         await _teardown(env)

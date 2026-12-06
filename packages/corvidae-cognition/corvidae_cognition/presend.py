@@ -54,25 +54,6 @@ REVISION_STUB_WITH_DECLINE = (
 #: Bound on the pending-refusal LRU; a stale entry ages out.
 PENDING_LRU_MAXSIZE = 64
 
-def _rowid_of(channel, text: str) -> int | None:
-    """The ``message_log`` rowid of the newest assistant row holding ``text``.
-
-    The window tags every persisted row with ``_db_id`` (``corvidae/agent.py``),
-    so the withheld draft's rowid is in hand without a store handle. None when
-    the row is not there or not yet persisted — the record then carries a null
-    rather than a guess (#1406).
-    """
-    conversation = getattr(channel, "conversation", None)
-    for message in reversed(getattr(conversation, "messages", None) or []):
-        if not isinstance(message, dict) or message.get("role") != "assistant":
-            continue
-        if message.get("content") != text:
-            continue
-        rowid = message.get("_db_id")
-        return rowid if isinstance(rowid, int) else None
-    return None
-
-
 
 
 @dataclass
@@ -252,7 +233,6 @@ class PreSendHold:
                 "objections": pending.objections,
                 "objections_count": len(pending.objections),
                 "lenses": list(pending.lenses),
-                "draft_rowid": _rowid_of(channel, pending.draft),
             }},
         )
         return True
