@@ -169,6 +169,10 @@ _FORKS_OFF_TURN_RETRY = "the next idle or compaction trigger retries"
 # How long wait_for_background_tasks waits before giving up (#1363). Longer
 # than any healthy drain — the point is to fail with a message rather than
 # hang into whatever deadline the caller happens to have.
+# How long the timeout handler gives cancelled tasks to finish declining
+# before it gives up on them and raises anyway (#1435).
+CANCEL_GRACE_S = 5.0
+
 BACKGROUND_WAIT_TIMEOUT_S = 60.0
 
 DEFAULT_IDLE_CONSOLIDATE_AFTER = 1800.0
@@ -2674,20 +2678,44 @@ class MemoryPlugin(CorvidaePlugin):
             # every other caller gets the deadline above.
             await self._drain_background_tasks()
             return
-        try:
-            await asyncio.wait_for(self._drain_background_tasks(), timeout)
-        except TimeoutError:
-            pending = ", ".join(
-                sorted(task.get_name() for task in self._tasks)
-            ) or "(none left: a done callback is still pending)"
-            raise TimeoutError(
-                f"memory: background tasks still running after {timeout}s: {pending}"
-            ) from None
+        # Names taken before the drain: by the time the deadline fires, the
+        # cancelled tasks have run their done callbacks and left the set, so
+        # reading it inside the handler would name nothing.
+        seen = {task.get_name() for task in self._tasks}
+        # `asyncio.wait`, not `wait_for`: wait_for waits for the futures it
+        # cancelled to finish, so a task that swallows CancelledError makes it
+        # unbounded in turn — the hang this method exists to remove, one level
+        # down (measured while fixing #1435).
+        drain = asyncio.create_task(self._drain_background_tasks())
+        _, pending = await asyncio.wait({drain}, timeout=timeout)
+        if not pending:
+            return
+        drain.cancel()
+        # Not awaited: the drain is exactly the thing that may never finish.
+        leftovers = [task for task in self._tasks if not task.done()]
+        for task in leftovers:
+            task.cancel()
+        if leftovers:
+            _, still_running = await asyncio.wait(leftovers, timeout=CANCEL_GRACE_S)
+            if still_running:
+                logger.warning(
+                    "memory: %d background task(s) ignored cancellation",
+                    len(still_running),
+                )
+        seen.update(task.get_name() for task in leftovers)
+        pending_names = ", ".join(sorted(seen))
+        raise TimeoutError(
+            f"memory: background tasks still running after {timeout}s: {pending_names}"
+        )
 
     async def _drain_background_tasks(self) -> None:
         """Await tracked tasks until none are left."""
         while self._tasks:
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
+            # Yield so a finished task's done callback (which discards it from
+            # the set) runs: gathering only already-done tasks returns without
+            # yielding, and the loop would spin without ever emptying (#1435).
+            await asyncio.sleep(0)
 
     # ------------------------------------------------------------------
     # Phase 1b background tasks: message_fts backfill and retention job
