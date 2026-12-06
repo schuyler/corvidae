@@ -62,7 +62,8 @@ In short, `corvidae redact` reaches:
   `<session db stem>.outcomes.jsonl` (appraisal `stage2.past_claims` and the
   `provenance` and `critique` detail text in the records of the trace that
   owns each redacted message); `exchange_log`, the same text in history rows
-  that databases written before the file still hold; and
+  that databases written before the file still hold, plus the
+  `provenance_snapshot` column of tables from before #1001; and
   `retrieval_candidate`.
 
 Every completed run, real or `--dry-run`, ends with a notice naming what it
