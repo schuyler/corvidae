@@ -41,9 +41,15 @@ class Held:
         self.wakes.append((origin, source, objections))
 
 
+class Window:
+    def __init__(self, messages=None):
+        self.messages = messages or []
+
+
 class Channel:
     id = "chan-1"
     pending_tool_call_ids: set = set()
+    conversation = Window()
 
 
 def build(monkeypatch):
@@ -68,6 +74,7 @@ async def test_a_held_veto_records_its_lenses_and_count(monkeypatch):
         "objections": ["one", "two"],
         "objections_count": 2,
         "lenses": ["constrained"],
+        "draft_rowid": None,
     }
     assert len(held.wakes) == 1, "the record must not replace the hold"
 
@@ -81,3 +88,17 @@ async def test_a_refusal_that_arrived_late_records_nothing(monkeypatch):
     assert await hold.on_final(channel, "trace-2", "draft", {}) is False
     assert ahook.records == []
     assert held.wakes == []
+
+
+async def test_the_record_carries_the_withheld_drafts_rowid(monkeypatch):
+    """The window tags a persisted row with `_db_id`, so the withheld draft's
+    rowid is in hand without a store handle (#1406)."""
+    hold, ahook, held, channel = build(monkeypatch)
+    channel.conversation = Window([
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "the draft", "_db_id": 126843},
+    ])
+    await hold.refuse(channel, "trace-3", "the draft", {}, ["one"], lenses=("lens-a",))
+    await hold.on_final(channel, "trace-3", "the draft", {})
+    [record] = ahook.records
+    assert record["record"]["held"]["draft_rowid"] == 126843
