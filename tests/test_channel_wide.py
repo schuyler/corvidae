@@ -197,6 +197,17 @@ class TestPrecedence:
         assert registry.resolve_config(channel)["max_turns"] == 2
 
 
+class TestToolTurnText:
+    def test_transport_wide_entry_overrides_agent_default(self):
+        registry = _registry(
+            {"channels": {"irc:*": {"tool_turn_text": "progress"}}},
+            agent=dict(AGENT, tool_turn_text="reasoning"),
+        )
+
+        assert _resolved(registry, "irc", "#lex")["tool_turn_text"] == "progress"
+        assert _resolved(registry, "signal", "+1555")["tool_turn_text"] == "reasoning"
+
+
 # ---------------------------------------------------------------------------
 # tools.disabled: union of every layer
 # ---------------------------------------------------------------------------

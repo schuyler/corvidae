@@ -162,6 +162,14 @@ class TestValidateAgentConfig:
         with pytest.raises(ValueError, match="reasoning_history"):
             validate_agent_config({"reasoning_history": "sometimes"})
 
+    def test_rejects_invalid_tool_turn_text(self):
+        with pytest.raises(ValueError, match="tool_turn_text must be one of progress, reasoning; got 'sometimes'"):
+            validate_agent_config({"tool_turn_text": "sometimes"})
+
+    def test_channel_entry_rejects_invalid_tool_turn_text(self):
+        with pytest.raises(ValueError, match="tool_turn_text must be one of progress, reasoning; got 'sometimes'"):
+            parse_channel_config({"channels": {"irc:#a": {"tool_turn_text": "sometimes"}}})
+
     def test_rejects_removed_keep_thinking_key(self):
         """The old boolean key was removed, not aliased; a stale agent.yaml
         must not quietly fall back to the default."""

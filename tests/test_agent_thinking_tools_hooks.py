@@ -1,6 +1,7 @@
 """Tests for the agent sending OutboundThinking and OutboundToolStatus events."""
 
 import asyncio
+import json
 from unittest.mock import AsyncMock, MagicMock
 
 import aiosqlite
@@ -13,9 +14,10 @@ from corvidae.persistence import PersistencePlugin, init_db
 from corvidae.hooks import create_plugin_manager
 from corvidae.task import TaskPlugin
 
-from corvidae.outbound import OutboundMessage, OutboundThinking, OutboundToolStatus
+from corvidae.outbound import OutboundMessage, OutboundProgress, OutboundThinking, OutboundToolStatus
 from helpers import build_plugin_and_channel, drain, drain_task_queue, sent
 from llm_response_fixtures import (
+    _make_mixed_response,
     _make_text_response,
     _make_tool_call_response,
     _make_tool_call,
@@ -36,6 +38,67 @@ def _raise_for(kind: type, recorded: list) -> "AsyncMock":
         recorded.append((channel, event))
 
     return AsyncMock(side_effect=_send)
+
+
+# ---------------------------------------------------------------------------
+# Tool-turn text (tool_turn_text, default "reasoning")
+# ---------------------------------------------------------------------------
+
+
+async def _run_tool_turn_with_text():
+    """Run one turn whose reasoning and text accompany a dispatching tool call.
+
+    Returns (plugin, channel, db) after the follow-up final reply."""
+    plugin, channel, db = await build_plugin_and_channel(agent_defaults={
+        "system_prompt": "You are a test assistant.",
+        "max_context_tokens": 8000,
+        "reasoning_history": "keep",
+    })
+
+    async def my_tool(x: str) -> str:
+        """A test tool."""
+        return f"result:{x}"
+
+    first = _make_mixed_response("Let me look that up", [_make_tool_call("call-1", "my_tool", {"x": "a"})])
+    first["choices"][0]["message"]["reasoning_content"] = "plan"
+    mock_client = MagicMock()
+    mock_client.chat = AsyncMock(side_effect=[first, _make_text_response("Found it")])
+    plugin._client = mock_client
+    plugin._tools = {"my_tool": my_tool}
+    plugin._mark_started()
+
+    await plugin.on_message(channel=channel, sender="user", text="hello", trace_id=mint_trace_id())
+    await drain(plugin, channel)
+    await drain_task_queue(plugin)
+    await drain(plugin, channel)
+    return plugin, channel, db
+
+
+class TestToolTurnTextReasoning:
+    async def test_text_moves_into_reasoning_in_row_and_window(self):
+        plugin, channel, db = await _run_tool_turn_with_text()
+
+        async with db.execute(
+            "SELECT message FROM message_log WHERE channel_id = ? ORDER BY id", (channel.id,)
+        ) as cursor:
+            rows = [json.loads(m) for (m,) in await cursor.fetchall()]
+        row = next(m for m in rows if m.get("tool_calls"))
+        window = next(m for m in channel.conversation.messages if m.get("tool_calls"))
+        for message in (row, window):
+            assert message["content"] == ""
+            assert message["reasoning_content"] == "plan\n\nLet me look that up"
+
+        await plugin.pm.get_plugin("task").on_stop()
+        await db.close()
+
+    async def test_text_emitted_as_thinking_not_progress(self):
+        plugin, channel, db = await _run_tool_turn_with_text()
+
+        assert sent(plugin.pm, OutboundProgress) == []
+        assert [e.text for _c, e in sent(plugin.pm, OutboundThinking)] == ["plan\n\nLet me look that up"]
+
+        await plugin.pm.get_plugin("task").on_stop()
+        await db.close()
 
 
 # ---------------------------------------------------------------------------

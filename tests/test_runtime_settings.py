@@ -372,6 +372,30 @@ class TestDefaultBlocklist:
         assert isinstance(plugin.blocklist, set)
 
 
+class TestSetSettingsToolTurnText:
+    async def test_valid_tool_turn_text_applied(self):
+        set_settings = _get_set_settings_fn()
+        channel = _make_channel()
+
+        await set_settings(settings={"tool_turn_text": "progress"}, _ctx=_make_tool_context(channel))
+
+        assert channel.runtime_overrides["tool_turn_text"] == "progress"
+        assert ChannelConfig().resolve({}, channel.runtime_overrides)["tool_turn_text"] == "progress"
+
+    async def test_invalid_tool_turn_text_rejected_without_mutation(self):
+        set_settings = _get_set_settings_fn()
+        channel = _make_channel()
+
+        result = await set_settings(
+            settings={"temperature": 0.3, "tool_turn_text": "sometimes"},
+            _ctx=_make_tool_context(channel),
+        )
+
+        assert result.startswith("Error")
+        assert "tool_turn_text must be one of progress, reasoning" in result
+        assert channel.runtime_overrides == {}
+
+
 # ---------------------------------------------------------------------------
 # set_settings tool: valid params applied
 # ---------------------------------------------------------------------------

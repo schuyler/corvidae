@@ -244,6 +244,7 @@ class TestEmissionSuppression:
             _make_text_response("Found it"),
         ])
         env.channel.runtime_overrides["gate.send.allow_progress"] = False
+        env.channel.runtime_overrides["tool_turn_text"] = "progress"
 
         async def my_tool(x: str) -> str:
             """A test tool."""
