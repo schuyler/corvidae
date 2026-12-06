@@ -236,7 +236,10 @@ one is a bug even if its tests pass.
     provenance, and is gated by the owner. Plans
     pass code-grounded adversarial review until a round comes back clean.
     Review findings gate on consequence (a security hole, data loss, a
-    hang or crash, a wrong result the user sees), not on reachability.
+    hang or crash, a wrong result the user sees), not on how likely the
+    input is. A finding needs an input some real source can deliver — config,
+    the wire, tool arguments, data on disk, kernel output; a value only a
+    test can fabricate is not an input.
     Behaviour that only shows across a restart, a compaction, two
     interleaved messages, or a period of silence is proven in the harness,
     not in pytest. Shakedown sessions discover; probes claim.
@@ -2015,7 +2018,7 @@ record that holds the reasoning.
 | No typed event bus unless the observe class passes 20 hooks or a third `send`-shaped consolidation appears | §3.1.11 |
 | `thinking.py` is kernel | principle 1 |
 | A hook only one plugin calls is owned by that plugin, not `AgentSpec`; names are `<prefix><owner>_<name>`, one owner per hook, checked at startup; the admission criterion (§3.1.11) still applies | #229 |
-| Review findings gate on consequence, not reachability; tests derive from acceptance criteria, not the design's test list; new capability goes through requirements | principle 12 |
+| Review findings gate on consequence for inputs a real source can deliver, not on likelihood; tests derive from acceptance criteria, not the design's test list; new capability goes through requirements | principle 12 |
 | `discord-py` is a `discord` extra, like `acp` | #117 (R10) |
 | ACP keeps rejecting a concurrent prompt unless a real client is shown to steer with a bare prompt; a failed final delivery is `end_turn` | #93, #99 |
 | Summary role: `assistant` from the agent's own view, `user` only when the retained tail has no user message, or for a neutral summary written without the view (evals), with data framing | §3.3.3; `threat-model.md` finding 3; #380; #388 |

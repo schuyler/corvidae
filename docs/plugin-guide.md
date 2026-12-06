@@ -1394,7 +1394,7 @@ Two cases, two log levels:
   `outcome_log` is not loaded it warns once at start, at WARNING, because
   the owner asked that a disabled outcome log not drop records silently.
 - **A loaded provider that failed:** WARNING, each time. That is a rescue in
-  the sense of AGENTS.md "Error handling and messages".
+  the sense of AGENTS.md "Error messages".
 
 A `None` guard that changes behaviour without either line is a bug. The
 held-text store has no such fallback to log: it is a kernel plugin and always

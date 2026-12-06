@@ -251,12 +251,13 @@ For an in-repo plugin (step 2) the same code goes in
 - Red/green TDD: write the failing test first and watch it fail. A **guard**
   test is the other shape: it pins behaviour the change must not break, so it
   passes on the parent commit and goes red only under a mutation of the
-  change. Say which kind a test is; see AGENTS.md, "Process instructions".
+  change. Say which kind a test is; see AGENTS.md, "Code".
 - Every pytest run is under a timeout (the repo sets `timeout = 15`; do not
   raise or disable it; mark the one slow test).
 - Never `except Exception: pass`. Log with the traceback, pass through, or
   re-raise.
-- Type hints on everything; a comment on every block saying why it is there.
+- Type hints on everything. Comments state a non-obvious constraint or reason;
+  they don't narrate the code or carry process history.
 - **Error text** has two audiences. The human sees what failed and what to do
   next, and **names the identifier** (the path, channel, tool, config key).
   The log line carries the exception type and traceback. Try the cheap rescue

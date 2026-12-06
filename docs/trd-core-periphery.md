@@ -143,8 +143,8 @@ package's `pyproject.toml`, and CI gains a job as
 ## 4. Kernel changes
 
 The kernel changes below are contracts other plugins rely on, so each
-needs the owner's approval before it is built (AGENTS.md, "Process
-instructions"). K1 was agreed in session on 2026-11-16, with a refusal
+needs the owner's approval before it is built (AGENTS.md, "Before
+you start"). K1 was agreed in session on 2026-11-16, with a refusal
 that carries its reason (TRD decision A7). K7 follows TRD decision
 C3. K2 to K6, K8 and K9 are new in this document, and the owner
 approved them on 2026-11-16 ("I approve K2–K6, K8 and K9"), and K2's
