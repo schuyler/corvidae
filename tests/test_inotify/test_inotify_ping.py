@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sys
-import pytest
 
 import asyncio
 import os
@@ -28,6 +27,12 @@ with optional_extra("corvidae_inotify"):
     )
 from corvidae.agent import Agent
 from corvidae.channel import ChannelRegistry
+
+# inotify is a Linux kernel API; libc on other platforms has no inotify_init,
+# so the plugin can never arm there. Skip the whole module off Linux.
+pytestmark = pytest.mark.skipif(
+    sys.platform != "linux", reason=f"inotify is Linux-only (running on {sys.platform})"
+)
 
 # --- fakes -------------------------------------------------------------------
 
