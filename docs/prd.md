@@ -237,9 +237,9 @@ one is a bug even if its tests pass.
     pass code-grounded adversarial review until a round comes back clean.
     Review findings gate on consequence (a security hole, data loss, a
     hang or crash, a wrong result the user sees), not on how likely the
-    input is. A finding needs an input some real source can deliver:
-    config, the wire, tool arguments, data on disk, kernel output. A value
-    only a test can fabricate is not an input.
+    input is. A finding needs an input some real source can deliver — config,
+    the wire, tool arguments, data on disk, kernel output; a value only a
+    test can fabricate is not an input.
     Behaviour that only shows across a restart, a compaction, two
     interleaved messages, or a period of silence is proven in the harness,
     not in pytest. Shakedown sessions discover; probes claim.

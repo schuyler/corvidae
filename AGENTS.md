@@ -91,7 +91,7 @@ One stage label at a time. Whoever moves an item to the next stage removes the o
 | `claimed` | issue | An agent posted its requirements-and-plan comment. The first plan comment owns the claim. Stays until the issue closes. | agent |
 | `needs-review` | PR | Author swept it; waiting for a blind round. | author |
 | `needs-revision` | PR | Last round ended `NEEDS-CHANGES`, or the loop stopped for the owner. Removes `needs-review` in the same step. | reviewer |
-| `merge-ready` | PR | The loop ended and a verdict covers the head (or the change is exempt). Admissible, not permission to merge. | reviewer, on a clean verdict (`SOUND` or `APPROVE WITH FOLLOW-UPS`) covering the current head; the author, for a change the loop exempts |
+| `merge-ready` | PR | The loop ended and a verdict covers the head (or the change is exempt). Admissible, not permission to merge. | reviewer, on a clean verdict (`SOUND` or `APPROVE WITH FOLLOW-UPS`) covering the current head; the author, when the loop ends with findings disclosed as skipped, or for a change the loop exempts |
 | `loop-stopped` | PR | Beside `needs-revision`: no further round until the owner answers. | author |
 
 * Don't start an issue that isn't `ready` unless the owner sent you to it. Before starting, read its comments and open PRs that mention it; if someone has claimed it, stop and ask.
@@ -148,6 +148,8 @@ Don't ask for: handling of a value no real source can deliver (see "Severity"); 
 
 A re-review is cold: check that the fixes landed, mark a finding that comes back as a recurrence, and don't reopen the rest.
 
+When the thing reviewed is a PR:
+
 * Review only PRs labeled `needs-review`; ask before touching any other.
 * Set the outcome label with the verdict: `merge-ready` only on a clean verdict (`SOUND`, `APPROVE WITH FOLLOW-UPS`) covering the current head; a PR that fails review gets `needs-revision` and a verdict comment saying what to fix. Remove the old stage label in the same step.
 * Your review counts as the blind round only if you are an agent other than the author and worked from the diff, the requirement and the severity rules only. It never counts as the owner's permission to merge; say so in the verdict.
@@ -171,7 +173,7 @@ Rated by consequence, not by how likely the input is (PRD principle 12). A findi
 * The loop ends when every critical and important finding is fixed or disclosed as skipped, and nothing has changed since the last round except fixes for non-blocking findings.
 * A non-blocking prose finding is always fixed and doesn't open a round; record the fix in a comment naming the finding and the sha. A finding whose text claims behaviour the code lacks is Important, not prose.
 * When a finding recurs or a second round ends `NEEDS-CHANGES`, stop fixing. Sweep the whole change for the class behind the findings and post a diagnosis on the PR — flawed design, flawed remedy, reviewer noise, or scope creep — and take it to the owner unless the loop is converging.
-* A fourth round ending `NEEDS-CHANGES` stops the loop. Post the meta-review, set `loop-stopped` beside `needs-revision`, and wait for the owner. Any owner answer that resolves the stop clears the label.
+* A fourth round ending `NEEDS-CHANGES` stops the loop. Post the meta-review, set `loop-stopped` beside `needs-revision`, and wait for the owner. Any owner answer that resolves the stop clears the label. Only the owner's words in a live session continue it; a new review doesn't restart it.
 
 ## Merging
 
@@ -180,6 +182,7 @@ Rated by consequence, not by how likely the input is (PRD principle 12). A findi
 * `merge-ready` is admissibility, not permission: the agent that reviewed a change does not also merge it without the owner's permission for that change.
 * A docs-only change (docs/, READMEs, this file's prose, and no test opens a changed file) may be merged by its author once any review it needs has passed; the PR body says it was docs-only.
 * Before merging, confirm the last verdict names the PR's current head, or an earlier head that differs only by non-blocking fixes. Green checks say nothing about review.
+* An owner instruction such as "merge what passes review" adds to these rules and replaces none of them.
 * An emergency merge without the loop needs the owner's agreement recorded first, says so at the top of the PR body, and is reviewed immediately afterwards.
 * The PR body says what was reviewed: rounds, any meta-review, skipped findings.
 
