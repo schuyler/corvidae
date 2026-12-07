@@ -208,6 +208,11 @@ class CacheWarmPlugin(CorvidaePlugin):
 
     depends_on = frozenset({"idle", "llm"})
 
+    #: Only the attempt cap is re-read live: the watch period is fixed when
+    #: the watch arms, so a changed ``cache_warm.after`` stays claimed as
+    #: restart-only and the config watcher warns on it (#408).
+    reloadable_keys = ("cache_warm.max_attempts",)
+
     def __init__(self) -> None:
         self._after: float = DEFAULT_AFTER
         self._max_attempts: int = DEFAULT_MAX_ATTEMPTS
