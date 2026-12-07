@@ -39,6 +39,7 @@ heartbeat = "corvidae_cognition.heartbeat:HeartbeatPlugin"
 goals = "corvidae_cognition.goals:GoalsPlugin"
 skills = "corvidae_cognition.skills:SkillsPlugin"
 markdown_recall = "corvidae_cognition.markdown_recall:MarkdownRecallPlugin"
+cache_warm = "corvidae_cognition.cache_warm:CacheWarmPlugin"
 
 [tool.uv.sources]
 corvidae = { workspace = true }
