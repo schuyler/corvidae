@@ -307,7 +307,7 @@ async def test_rebind_same_length_warms():
         assert env["client"].chat.await_count == 1
 
 
-async def test_compaction_during_inflight_warm_keeps_newer_mark():
+async def test_compaction_during_inflight_warm_keeps_newer_mark(caplog):
     """The claim/setdefault race: a compaction landing while a warm is in
     flight installs a fresh mark; the failed warm's write-back must not
     clobber it, and the fresh mark still warms on the next fire. The warm is
@@ -352,6 +352,14 @@ async def test_compaction_during_inflight_warm_keeps_newer_mark():
         await env["clock"].advance(WATCH_PERIOD + 5)
         assert calls == 2
         assert CHANNEL not in env["plugin"]._pending
+        # The failed warm's write-back no-op'd against the fresh mark, and
+        # its warning says so instead of promising a retry of a discarded
+        # mark (pass-5 precision fix).
+        assert any(
+            "newer mark" in r.getMessage()
+            for r in caplog.records
+            if r.levelno >= logging.WARNING
+        )
 
 
 async def test_writeback_after_restart_skips_new_generation():
@@ -757,6 +765,30 @@ async def test_mid_role_invalid_warns_and_defaults(caplog):
         if r.levelno >= logging.WARNING and "banana" in r.getMessage()
     ]
     assert named, "no warning naming the offending role value"
+
+
+async def test_mid_role_nondefault_reaches_payload():
+    """The role is read from config, not hardcoded to the fallback: the warm
+    calls build_prompt with the configured role. Payload equality is the
+    wrong instrument here — build_prompt returns [system_message, *messages]
+    and the role argument has no visible effect on a window without
+    mid-conversation content, so a hardcoded "system" survived the equality
+    form (mutant run, pass-5 pin first attempt). The pin observes the call."""
+    async with _warm_env(agent_cfg={"mid_conversation_system_role": "user"}) as env:
+        conv = _window()
+        calls = []
+        orig_build = conv.build_prompt
+
+        def spy(**kwargs):
+            calls.append(kwargs)
+            return orig_build(**kwargs)
+
+        conv.build_prompt = spy
+        _settle(env)
+        await _compact(env, conv, "shrink")
+        await env["clock"].advance(WATCH_PERIOD + 5)
+        assert env["client"].chat.await_count == 1
+        assert {"mid_conversation_system_role": "user"} in calls
 
 
 async def test_warm_restores_attribution_in_its_own_context():

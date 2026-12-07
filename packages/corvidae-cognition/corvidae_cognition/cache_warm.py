@@ -117,8 +117,10 @@ _MAX_PLAUSIBLE_ATTEMPTS = 1000
 #: digits) raises ValueError inside logging's record formatting — the
 #: warning would be lost to handleError. bit_length is always safe; 14,000
 #: bits (~4,200 digits) stays under the default limit. Assumes the default
-#: limit: a lowered set_int_max_str_digits reopens the hazard (the warning
-#: degrades to a handleError traceback; containment holds).
+#: limit: if set_int_max_str_digits is lowered, a giant int below this
+#: threshold reaches the repr probe and gets the generic summary instead —
+#: rendering degrades, the warning is still emitted, and nothing is lost
+#: unless a warn site bypasses _log_value entirely.
 _INT_REPR_BIT_LIMIT = 14_000
 
 
@@ -371,17 +373,27 @@ class CacheWarmPlugin(CorvidaePlugin):
                 )
             else:
                 if self._pending is pending:
-                    self._pending.setdefault(
-                        channel_id, (conv, marked_len, marked_ref, attempts)
-                    )
-                    logger.warning(
-                        "cache warm failed for channel %s (attempt %d/%d); "
-                        "will retry (%s)",
-                        channel_id,
-                        attempts,
-                        self._max_attempts,
-                        exc,
-                    )
+                    fresh = (conv, marked_len, marked_ref, attempts)
+                    kept = self._pending.setdefault(channel_id, fresh)
+                    if kept is fresh:
+                        logger.warning(
+                            "cache warm failed for channel %s (attempt %d/%d); "
+                            "will retry (%s)",
+                            channel_id,
+                            attempts,
+                            self._max_attempts,
+                            exc,
+                        )
+                    else:
+                        logger.warning(
+                            "cache warm failed for channel %s (attempt %d/%d); "
+                            "a newer mark for this channel retries on its own "
+                            "(%s)",
+                            channel_id,
+                            attempts,
+                            self._max_attempts,
+                            exc,
+                        )
                 else:
                     logger.warning(
                         "cache warm failed for channel %s (attempt %d/%d); "
