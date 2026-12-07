@@ -38,7 +38,9 @@ skipped warm, never a wrong one.
 Race semantics: the callback claims its mark (pop) at fire time. A
 compaction that lands while a warm is in flight installs a fresh mark, and
 the failed warm's write-back uses setdefault — the fresh mark survives, with
-its own attempt counter (a full retry budget for the newer event).
+its own attempt counter (a full retry budget for the newer event). The
+write-back also compares generations by identity: a mark captured before a
+stop→restart cycle is never written into the new generation's dict.
 
 Retries: the flag clears only on success. A failed warm keeps the flag and
 retries on the watch's repeat fire until ``cache_warm.max_attempts`` drops
@@ -93,20 +95,48 @@ DEFAULT_MAX_ATTEMPTS = 3
 #: Plausibility cap on ``after`` in seconds (~31,700 years). It bounds the
 #: int before ``math.isfinite``'s float conversion, which raises
 #: OverflowError on an int too large for a double (a YAML giant integer).
+#: int-to-float *comparison* is exact in CPython (probed: 10**400 > 1e12
+#: evaluates without converting), so the comparisons short-circuit safely.
 _MAX_PLAUSIBLE_AFTER_SECONDS = 1e12
+
+#: Plausibility cap on ``max_attempts``: a cap of 10**9 never drops in
+#: practice and would make the drop-warning unreachable; beyond ~1000
+#: attempts the knob is an off-switch in all but name.
+_MAX_PLAUSIBLE_ATTEMPTS = 1000
+
+#: repr()/str() of an int beyond sys.get_int_max_str_digits (default 4300
+#: digits) raises ValueError inside logging's record formatting — the
+#: warning would be lost to handleError. bit_length is always safe; 14,000
+#: bits (~4,200 digits) stays under the default limit.
+_INT_REPR_BIT_LIMIT = 14_000
+
+
+def _log_value(value):
+    """A warning-safe rendering of a knob value: giant ints (whose repr
+    raises inside logging) collapse to their bit_length."""
+    if (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and value.bit_length() > _INT_REPR_BIT_LIMIT
+    ):
+        return f"<int with {value.bit_length()} bits>"
+    return value
 
 
 def _parse_warm_config(config: dict) -> tuple[float, int]:
     """Resolve ``cache_warm.after`` and ``cache_warm.max_attempts``.
 
+    ``config`` is the kernel's loaded mapping; the never-raise contract
+    covers knob values within it, not a non-mapping ``config`` itself.
     Absent -> defaults; invalid -> warn naming the knob and use the default
     (log-and-default, never raise: a bad value must not block startup or the
-    daemon's turns). bool is an int subclass; True is not a period or a count.
-    ``max_attempts: 0`` is invalid rather than a disable — the first attempt
-    still happens, and the disable knob is ``after``. A present-but-null
-    ``cache_warm:`` section reads as absent (a bare YAML key is the friendly
-    spelling of "no configuration"); a present-but-null *knob* value warns,
-    because a null there implies an intended value that did not parse.
+    daemon's turns). bool is an int subclass; True is not a period or a
+    count. ``max_attempts: 0`` is invalid rather than a disable — the first
+    attempt still happens, and the disable knob is ``after``. A
+    present-but-null ``cache_warm:`` section reads as absent (a bare YAML
+    key is the friendly spelling of "no configuration"); a present-but-null
+    *knob* value warns, because a null there implies an intended value that
+    did not parse.
     """
     block = config.get("cache_warm")
     if not isinstance(block, dict):
@@ -126,16 +156,25 @@ def _parse_warm_config(config: dict) -> tuple[float, int]:
         or not math.isfinite(after)
     ):
         logger.warning(
-            "cache_warm.after is not a non-negative finite number: %r; using %s",
-            after,
+            "cache_warm.after is invalid (%r): expected a finite "
+            "non-negative number of seconds up to %g; using %s",
+            _log_value(after),
+            _MAX_PLAUSIBLE_AFTER_SECONDS,
             DEFAULT_AFTER,
         )
         after = DEFAULT_AFTER
     attempts = block.get("max_attempts", DEFAULT_MAX_ATTEMPTS)
-    if isinstance(attempts, bool) or not isinstance(attempts, int) or attempts < 1:
+    if (
+        isinstance(attempts, bool)
+        or not isinstance(attempts, int)
+        or attempts < 1
+        or attempts > _MAX_PLAUSIBLE_ATTEMPTS
+    ):
         logger.warning(
-            "cache_warm.max_attempts is not a positive integer: %r; using %d",
-            attempts,
+            "cache_warm.max_attempts is not a positive integer within %d: "
+            "%r; using %d",
+            _MAX_PLAUSIBLE_ATTEMPTS,
+            _log_value(attempts),
             DEFAULT_MAX_ATTEMPTS,
         )
         attempts = DEFAULT_MAX_ATTEMPTS
@@ -146,8 +185,11 @@ def _resolve_mid_role(config: dict) -> str:
     """Mirror of the agent's resolution of ``agent.mid_conversation_system_role``
     (corvidae.agent): an unsupported value warns and falls back to "system",
     so the warm payload keeps matching what the next turn builds. The public
-    tuple makes membership total — an unhashable config value compares by
-    ==, it cannot raise here."""
+    tuple makes membership total for YAML values — an unhashable or
+    container value compares by ==, it cannot raise here. Bounds beyond this
+    mirror: an object whose ``__eq__`` raises or returns an array, or a
+    non-str element in the public tuple itself (the warning's join), would
+    raise; neither is reachable from config or from the kernel's tuple."""
     agent_config = config.get("agent")
     if not isinstance(agent_config, dict):
         agent_config = {}
@@ -155,7 +197,7 @@ def _resolve_mid_role(config: dict) -> str:
     if role not in MID_CONVERSATION_SYSTEM_ROLES:
         logger.warning(
             "agent.mid_conversation_system_role %r is not one of %s; using 'system'",
-            role,
+            _log_value(role),
             ", ".join(MID_CONVERSATION_SYSTEM_ROLES),
         )
         return "system"
@@ -200,13 +242,16 @@ class CacheWarmPlugin(CorvidaePlugin):
     async def on_start(self, config: dict) -> None:
         """Resolve the tracker and client, register the channel watch.
 
-        ``_pending`` is populated only on the active path: a disabled or
-        no-client start leaves it None, so the state model stays two-valued
-        (None = not marking, dict = marking) and a future mark path that
-        checks only ``_pending`` cannot mark in an inert mode.
+        ``_pending`` is populated only on the active path, and only after
+        the watch is registered: the state model stays two-valued (None =
+        not marking, dict = marking) even if ``watch_channels`` raises, and
+        a future mark path that checks only ``_pending`` cannot mark in an
+        inert mode.
         """
         if self._after <= 0:
-            logger.info("cache_warm: disabled (cache_warm.after is 0)")
+            logger.info(
+                "cache_warm: disabled (cache_warm.after is %s)", self._after
+            )
             return
         self._idle = get_dependency(self.pm, "idle", IdleTracker)
         llm = get_dependency(self.pm, "llm", LLMPlugin)
@@ -216,10 +261,10 @@ class CacheWarmPlugin(CorvidaePlugin):
                 "cache_warm: no LLM client for the default profile; staying inert"
             )
             return
-        self._pending = {}
         self._watch = self._idle.watch_channels(
             self._after, self._warm_if_pending, name="cache-warm"
         )
+        self._pending = {}
         logger.info(
             "cache_warm: watching (after=%ss, max_attempts=%d)",
             self._after,
@@ -231,8 +276,9 @@ class CacheWarmPlugin(CorvidaePlugin):
         """Cancel the watch; discard pending marks.
 
         Setting ``_pending`` to None converges an in-flight callback: its
-        write-back guard sees None and stops. A cancelled watch has no
-        future fires, and the observer marks nothing while unwatched.
+        write-back compares generations by identity and skips a dict that
+        is no longer the one the mark was claimed from. A cancelled watch
+        has no future fires, and the observer marks nothing while unwatched.
         """
         if self._watch is not None:
             self._watch.cancel()
@@ -266,12 +312,16 @@ class CacheWarmPlugin(CorvidaePlugin):
 
         Claim semantics: the mark is popped at fire time, so a compaction
         landing mid-warm installs a fresh mark the write-back cannot clobber
-        (setdefault, never overwrite). Never raises for a realistic failure:
-        the chat call, the attribution bookkeeping and the write-back are
-        contained, and the tracker re-arms only when the callback returns.
+        (setdefault, never overwrite). The write-back is generation-checked
+        by identity: after a stop (or a stop→restart), the claimed dict is
+        no longer ``self._pending`` and the stale mark is dropped. Never
+        raises for a realistic failure: the payload build, the chat call,
+        the attribution bookkeeping and the write-back are all inside the
+        try, and the tracker re-arms only when the callback returns.
         Cancellation propagates by design (``on_stop`` cancels the watch).
         """
-        entry = self._pending.pop(channel_id, None) if self._pending else None
+        pending = self._pending
+        entry = pending.pop(channel_id, None) if pending else None
         if entry is None:
             return
         conv, marked_len, marked_ref, attempts = entry
@@ -286,9 +336,7 @@ class CacheWarmPlugin(CorvidaePlugin):
             return
         token = None
         try:
-            token = set_attribution(
-                stage="cache_warm", channel_id=channel_id
-            )
+            token = set_attribution(stage="cache_warm", channel_id=channel_id)
             messages = conv.build_prompt(
                 mid_conversation_system_role=self._mid_role,
             )
@@ -305,18 +353,27 @@ class CacheWarmPlugin(CorvidaePlugin):
                     exc,
                 )
             else:
-                if self._pending is not None:
+                if self._pending is pending:
                     self._pending.setdefault(
                         channel_id, (conv, marked_len, marked_ref, attempts)
                     )
-                logger.warning(
-                    "cache warm failed for channel %s (attempt %d/%d); will "
-                    "retry (%s)",
-                    channel_id,
-                    attempts,
-                    self._max_attempts,
-                    exc,
-                )
+                    logger.warning(
+                        "cache warm failed for channel %s (attempt %d/%d); "
+                        "will retry (%s)",
+                        channel_id,
+                        attempts,
+                        self._max_attempts,
+                        exc,
+                    )
+                else:
+                    logger.warning(
+                        "cache warm failed for channel %s (attempt %d/%d); "
+                        "generation changed, mark dropped (%s)",
+                        channel_id,
+                        attempts,
+                        self._max_attempts,
+                        exc,
+                    )
         else:
             logger.info(
                 "cache warm issued for channel %s (%d rows prefilled)",

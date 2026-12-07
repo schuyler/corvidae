@@ -21,16 +21,20 @@ mid-role resolution), attribution during the call (stage, channel_id,
 lease_key) and its restoration in the callback's own context, the client
 borrow with no stage, a negative control on config warnings, the timing band
 around the default period, the claim/setdefault race (a compaction landing
-mid-warm keeps its fresh mark), on_stop convergence over an in-flight warm,
-cancellation propagating rather than being swallowed, the zero-cap and
-mid-role value pins, and the huge-int parse (OverflowError before the
-magnitude cap).
+mid-warm keeps its fresh mark — asserted by contents and identity), the
+generation identity guard (a stop→restart write-back skips the new dict),
+on_stop convergence over an in-flight warm, cancellation propagating rather
+than being swallowed, the try boundary (a raising build_prompt is contained),
+the zero-cap and mid-role value pins, and the parse-contract pins (huge int
+both signs, bools, oversized knobs with the truncating log rendering).
 
 Harness: plugin-local — a _FakePM (register/get_plugin), the real IdleTracker
 on a FakeClock (install_kernel_clock), a real ContextWindow, and an LLMPlugin
-mock. The channel is made quiet with note_activity/note_settled (the kernel
-normally feeds these from the agent's turn), then time advances past the
-watch period.
+mock. Parked-warm tests block the fake chat call on an asyncio.Event the
+side effect sets on entry, awaited with a generous timeout (polling a call
+counter under load CI is a flake source). The channel is made quiet with
+note_activity/note_settled (the kernel normally feeds these from the
+agent's turn), then time advances past the watch period.
 """
 
 import asyncio
@@ -58,6 +62,8 @@ from fake_clock import install_kernel_clock
 
 DEFAULT_PERIOD = 300
 WATCH_PERIOD = 10
+PARK_TIMEOUT = 10  # generous under load; a TimeoutError is diagnosable
+
 CHANNEL = "warm-test-channel"
 
 
@@ -201,19 +207,6 @@ async def _compact(env, conv, kind):
         conv.messages = list(conv.messages)
 
 
-async def _park_fire(env, chat_side_effect_calls, want=1):
-    """Start a fire task and wait until the parked chat call has been entered
-    ``want`` times. Returns the task. The wait loop polls the call counter
-    rather than sleeping a fixed amount: the fire runs inside the tracker's
-    dispatch, and the counter is the only honest signal it got there."""
-    fire = asyncio.create_task(env["clock"].advance(WATCH_PERIOD + 5))
-    for _ in range(200):
-        await asyncio.sleep(0.005)
-        if chat_side_effect_calls() >= want:
-            return fire
-    raise AssertionError("the fire never reached the parked chat call")
-
-
 async def test_warm_call_after_compaction_shrink(caplog):
     """A compaction that shrinks the window marks the channel; the quiet tick
     past the period issues the prefill-only call, and the flag clears so the
@@ -299,17 +292,20 @@ async def test_rebind_same_length_warms():
 async def test_compaction_during_inflight_warm_keeps_newer_mark():
     """The claim/setdefault race: a compaction landing while a warm is in
     flight installs a fresh mark; the failed warm's write-back must not
-    clobber it (the fresh mark keeps its own attempt counter), and the fresh
-    mark still warms on the next fire. The warm is parked inside the chat
-    call (the gate), so the compaction genuinely interleaves — a fire-and-
-    compare sequence would pass against an overwrite implementation."""
+    clobber it, and the fresh mark still warms on the next fire. The warm is
+    parked inside the chat call (a real await on the gate), so the
+    compaction genuinely interleaves — a fire-and-compare sequence would
+    pass against an overwrite implementation. The fresh mark is asserted by
+    contents and identity, not merely non-None."""
     gate = asyncio.Event()
+    parked = asyncio.Event()
     calls = 0
 
     async def slow_chat(messages, **kwargs):
         nonlocal calls
         calls += 1
         if calls == 1:
+            parked.set()
             await gate.wait()
             raise RuntimeError("warm boom")
 
@@ -317,39 +313,78 @@ async def test_compaction_during_inflight_warm_keeps_newer_mark():
         conv = _window()
         _settle(env)
         await _compact(env, conv, "shrink")
-        fire1 = await _park_fire(env, lambda: calls)
+        ref_after_shrink = conv.messages
+        fire1 = asyncio.create_task(env["clock"].advance(WATCH_PERIOD + 5))
+        await asyncio.wait_for(parked.wait(), 10)
         assert calls == 1
         # A second compaction lands while the first warm is in flight.
         await _compact(env, conv, "rebind")
         gate.set()
         await fire1
-        # The failed write-back did not clobber the fresh mark: it keeps its
-        # own generation (attempts 0), not the in-flight warm's counter.
+        # The failed write-back did not clobber the fresh mark: it kept its
+        # own generation — the window ref the observer saw at compact time,
+        # the length then current, and its own attempt counter (0).
         entry = env["plugin"]._pending.get(CHANNEL)
         assert entry is not None
+        assert entry[0] is conv
+        assert entry[1] == 2
+        assert entry[2] is ref_after_shrink
         assert entry[3] == 0
-        # Attribution is clean after the contained failure.
-        assert get_attribution() == {}
         # The fresh mark warms on the next fire.
         await env["clock"].advance(WATCH_PERIOD + 5)
         assert calls == 2
         assert CHANNEL not in env["plugin"]._pending
 
 
-async def test_stop_during_inflight_warm_converges():
-    """on_stop while a warm is parked at the chat call: the write-back guard
-    sees _pending None and stops — no AttributeError replacing the contained
-    failure, and no mark resurrected after on_stop. The callback is called
-    directly, not through the clock: exceptions that escape the plugin
-    propagate to FakeClock, which logs them (idle.py _fire), so a fire-task
-    path would pass against a guardless write-back — the direct call makes
-    the callback's own exceptions visible."""
+async def test_writeback_after_restart_skips_new_generation():
+    """The identity guard: a warm parked across on_stop → on_start (same
+    instance, a fresh _pending dict) must not write its stale mark into the
+    new generation. An `is not None` guard sees the fresh dict as writable;
+    the identity comparison against the claimed dict skips it, and the new
+    generation stays empty."""
     gate = asyncio.Event()
+    parked = asyncio.Event()
+    calls = 0
+
+    async def slow_chat(messages, **kwargs):
+        nonlocal calls
+        calls += 1
+        parked.set()
+        await gate.wait()
+        raise RuntimeError("warm boom")
+
+    async with _warm_env(chat_side_effect=slow_chat) as env:
+        conv = _window()
+        await _compact(env, conv, "shrink")
+        fire = asyncio.create_task(env["plugin"]._warm_if_pending(CHANNEL))
+        await asyncio.wait_for(parked.wait(), 10)
+        # Stop, then start again: a fresh _pending dict and a fresh watch.
+        await env["plugin"].on_stop()
+        await env["plugin"].on_start(env["config"])
+        gate.set()
+        # The in-flight callback completes; its failure is contained.
+        await fire
+        assert calls == 1
+        # The stale write-back skipped: the new generation stayed empty.
+        assert env["plugin"]._pending == {}
+
+
+async def test_stop_during_inflight_warm_converges():
+    """on_stop while a warm is parked at the chat call: the write-back sees
+    the claimed dict is no longer current and stops — no exception replacing
+    the contained failure, and no mark resurrected after on_stop. The
+    callback is called directly, not through the clock: exceptions that
+    escape the plugin propagate to FakeClock, which logs them (idle.py
+    _fire), so a fire-task path would pass against a guardless write-back —
+    the direct call makes the callback's own exceptions visible."""
+    gate = asyncio.Event()
+    parked = asyncio.Event()
     calls = 0
 
     async def parked_chat(messages, **kwargs):
         nonlocal calls
         calls += 1
+        parked.set()
         await gate.wait()
         raise RuntimeError("warm boom")
 
@@ -358,17 +393,15 @@ async def test_stop_during_inflight_warm_converges():
         _settle(env)
         await _compact(env, conv, "shrink")
         fire = asyncio.create_task(env["plugin"]._warm_if_pending(CHANNEL))
-        for _ in range(200):
-            await asyncio.sleep(0.005)
-            if calls == 1:
-                break
+        await asyncio.wait_for(parked.wait(), 10)
         assert calls == 1
         # Teardown happens mid-warm: the watch is cancelled and _pending
         # goes None while the callback is suspended at the gate.
         await env["plugin"].on_stop()
         gate.set()
-        # The in-flight callback completes: its failure is contained and its
-        # write-back skips the None map — awaiting the task must not raise.
+        # The in-flight callback completes: its failure is contained, its
+        # write-back skips the dropped dict — awaiting the task must not
+        # raise.
         await fire
         assert calls == 1
         assert env["plugin"]._pending is None
@@ -382,11 +415,13 @@ async def test_cancellation_propagates_not_swallowed():
     the same visibility reason as the stop test: the clock layer would mask
     a suppression."""
     gate = asyncio.Event()
+    parked = asyncio.Event()
     calls = 0
 
     async def parked_chat(messages, **kwargs):
         nonlocal calls
         calls += 1
+        parked.set()
         await gate.wait()
         return None
 
@@ -395,10 +430,7 @@ async def test_cancellation_propagates_not_swallowed():
         _settle(env)
         await _compact(env, conv, "shrink")
         fire = asyncio.create_task(env["plugin"]._warm_if_pending(CHANNEL))
-        for _ in range(200):
-            await asyncio.sleep(0.005)
-            if calls == 1:
-                break
+        await asyncio.wait_for(parked.wait(), 10)
         assert calls == 1
         fire.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -406,6 +438,24 @@ async def test_cancellation_propagates_not_swallowed():
         # The mark was claimed (popped) at fire; a contained cancellation
         # leaves no write-back behind.
         assert env["plugin"]._pending == {}
+
+
+async def test_payload_build_failure_is_contained():
+    """Pins the try boundary: build_prompt raising is contained like a chat
+    failure — the mark is kept for retry and attribution stays clean. A
+    payload build that ran outside the try would escape containment, and
+    this direct call would raise."""
+    async with _warm_env() as env:
+        conv = _window()
+
+        def boom(**kwargs):
+            raise RuntimeError("build boom")
+
+        conv.build_prompt = boom
+        await _compact(env, conv, "shrink")
+        await env["plugin"]._warm_if_pending(CHANNEL)
+        assert CHANNEL in env["plugin"]._pending
+        assert get_attribution() == {}
 
 
 async def test_inert_before_start():
@@ -482,11 +532,48 @@ async def test_nan_after_warns_and_uses_default(caplog):
 async def test_huge_int_after_warns_and_uses_default(caplog):
     """A YAML giant integer reaches math.isfinite's float conversion, which
     raises OverflowError on an int too large for a double — the magnitude
-    cap fires first: warn naming the knob, default period, never raise (the
-    parse contract, on the input class that exists to absorb it)."""
+    cap short-circuits first: warn naming the knob, default period, never
+    raise (the parse contract, on the input class that exists to absorb it).
+    The huge negative takes the after < 0 branch (int comparisons are exact,
+    no conversion) and warns the same way."""
     after, attempts = _parse_warm_config({"cache_warm": {"after": 10**400}})
     assert (after, attempts) == (300.0, 3)
+    after2, attempts2 = _parse_warm_config({"cache_warm": {"after": -(10**400)}})
+    assert (after2, attempts2) == (300.0, 3)
+    assert caplog.text.count("cache_warm.after") == 2
+
+
+async def test_bool_knobs_warn_and_use_defaults(caplog):
+    """bool is an int subclass: after: true / max_attempts: true are
+    intended values that did not parse — warn naming each knob and use the
+    defaults (True would otherwise arm a 1-second period and a 1-attempt
+    cap)."""
+    after, attempts = _parse_warm_config(
+        {"cache_warm": {"after": True, "max_attempts": True}}
+    )
+    assert (after, attempts) == (300.0, 3)
     assert "cache_warm.after" in caplog.text
+    assert "cache_warm.max_attempts" in caplog.text
+
+
+async def test_oversized_knobs_warn_and_use_defaults(caplog):
+    """The plausibility caps: after=1e13 and max_attempts=10**9 validate as
+    types but not as periods/counts — warn and default. A giant int whose
+    repr would raise inside logging's record formatting (10**5000, beyond
+    sys.get_int_max_str_digits) still warns: the record carries the
+    bit_length instead of dying in handleError."""
+    after, attempts = _parse_warm_config({"cache_warm": {"after": 1e13}})
+    assert (after, attempts) == (300.0, 3)
+    assert "cache_warm.after" in caplog.text
+    caplog.clear()
+    after, attempts = _parse_warm_config({"cache_warm": {"max_attempts": 10**9}})
+    assert (after, attempts) == (300.0, 3)
+    assert "cache_warm.max_attempts" in caplog.text
+    caplog.clear()
+    after, attempts = _parse_warm_config({"cache_warm": {"max_attempts": 10**5000}})
+    assert (after, attempts) == (300.0, 3)
+    assert "cache_warm.max_attempts" in caplog.text
+    assert "<int with" in caplog.text  # the truncation rendered, not a lost record
 
 
 async def test_null_after_warns_and_uses_default(caplog):
