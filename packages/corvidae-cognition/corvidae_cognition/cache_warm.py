@@ -130,7 +130,15 @@ def _log_value(value):
     """A warning-safe rendering of a knob value: giant ints (whose repr
     raises inside logging) collapse to their bit_length; a container holding
     one collapses to a type summary (repr recurses into the elements and
-    raises — ValueError at the digit limit, RecursionError at depth)."""
+    raises — ValueError at the digit limit, RecursionError at depth).
+
+    The probe absorbs every Exception subclass, which bounds the contract
+    two ways (pass-7): a MemoryError during rendering folds into the
+    summary — accepted, because a warning must never be the thing that
+    fails startup — while BaseException-derived control flow
+    (KeyboardInterrupt, SystemExit, asyncio.CancelledError) escapes
+    unabsorbed by design.
+    """
     if (
         isinstance(value, int)
         and not isinstance(value, bool)

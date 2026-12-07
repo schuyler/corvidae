@@ -54,6 +54,7 @@ from corvidae.llm_plugin import LLMPlugin
 with optional_extra("corvidae_cognition"):
     from corvidae_cognition.cache_warm import (
         CacheWarmPlugin,
+        _log_value,
         _parse_warm_config,
         _resolve_mid_role,
     )
@@ -628,6 +629,24 @@ async def test_oversized_knobs_warn_and_use_defaults(caplog):
         {"cache_warm": {"after": 1e12, "max_attempts": 1000}}
     ) == (1e12, 1000)
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_log_value_absorbs_recursion_error():
+    """The probe absorbs any Exception subclass from rendering (pass-7
+    bound); drive it with the class the docstring names for deep structures.
+    The instrument is a raiser, not a genuinely deep list: a 2000-deep
+    container's repr does not raise RecursionError on this interpreter
+    (C-level repr recursion is no longer counted — measured while writing
+    this test, which failed on the deep-list premise), so the depth path
+    is interpreter-dependent and a __repr__ that raises is the
+    deterministic witness."""
+    class _DeepRaiser:
+        def __repr__(self):
+            raise RecursionError("simulated depth blowup")
+
+    out = _log_value([_DeepRaiser()])
+    assert out.startswith("<list")
+    assert "unrenderable" in out
 
 
 async def test_null_after_warns_and_uses_default(caplog):
