@@ -362,6 +362,19 @@ async def test_watch_period_comes_from_config():
         assert env["client"].chat.await_count == 1
 
 
+async def test_reload_invalid_after_warns_without_reassigning(caplog):
+    """An invalid ``after`` at reload draws the parse warning — its
+    fallback lands at the next start, not now — and the armed period is
+    unchanged either way."""
+    async with _warm_env() as env:
+        with caplog.at_level(logging.WARNING, logger="corvidae.cache_warm"):
+            await env["plugin"].on_config_reload(
+                {"cache_warm": {"after": "banana"}}
+            )
+        assert "cache_warm.after is invalid" in caplog.text
+        assert env["plugin"]._after == WATCH_PERIOD
+
+
 async def test_torn_down_channel_drops_mark():
     """A channel torn down between mark and fire (conversation None at
     fire time) drops its mark without a call and without raising — the
@@ -718,7 +731,8 @@ def test_just_over_cap_rejected(caplog):
             {"cache_warm": {"after": 1e13, "max_attempts": 1001}}
         )
     assert (after, attempts) == (DEFAULT_AFTER, DEFAULT_MAX_ATTEMPTS)
-    assert caplog.text.count("is invalid") == 2
+    assert "cache_warm.after is invalid" in caplog.text
+    assert "cache_warm.max_attempts is invalid" in caplog.text
 
 
 def test_invalid_after_warns_and_uses_default(caplog):
@@ -731,7 +745,11 @@ def test_invalid_after_warns_and_uses_default(caplog):
         )
     assert (after, attempts) == (DEFAULT_AFTER, DEFAULT_MAX_ATTEMPTS)
     assert "cache_warm.after is invalid" in caplog.text
-    assert f"using {DEFAULT_AFTER}" in caplog.text  # the warning names the fallback
+    # The warning names the fallback: exact end-of-message, so a longer
+    # number sharing the prefix cannot satisfy it.
+    assert any(
+        r.getMessage().endswith(f"using {DEFAULT_AFTER}") for r in caplog.records
+    )
     assert "banana" not in caplog.text
 
 
