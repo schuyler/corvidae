@@ -416,8 +416,11 @@ async def test_config_reload_rereads_knobs():
         conv = _window(env["channel"])
         _settle(env)
         await env["plugin"].on_config_reload(
-            {"cache_warm": {"max_attempts": 1}}
+            {"cache_warm": {"after": 999, "max_attempts": 1}}
         )
+        # The restart-only period is not reassigned: the armed watch
+        # keeps WATCH_PERIOD even though the payload carried 999.
+        assert env["plugin"]._after == WATCH_PERIOD
         await _compact(env, conv)
         await env["clock"].advance(WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 1
@@ -696,14 +699,26 @@ def test_bool_knobs_warn_and_use_defaults(caplog):
 
 
 def test_boundary_values_accepted_silently(caplog):
-    """The caps are inclusive and exact-comparison-guarded: 1e12 and 1000
-    parse to themselves with no warning."""
+    """The caps are inclusive: the boundary values themselves parse
+    silently. The values are hardcoded, not read from the constants, so a
+    lowered cap turns this red."""
     with caplog.at_level(logging.WARNING, logger="corvidae.cache_warm"):
         after, attempts = _parse_warm_config(
             {"cache_warm": {"after": 1e12, "max_attempts": 1000}}
         )
     assert (after, attempts) == (1e12, 1000)
     assert "is invalid" not in caplog.text
+
+
+def test_just_over_cap_rejected(caplog):
+    """One step past each cap is invalid, not accepted: the comparison is
+    inclusive at the bound, so an exclusive one turns this red."""
+    with caplog.at_level(logging.WARNING, logger="corvidae.cache_warm"):
+        after, attempts = _parse_warm_config(
+            {"cache_warm": {"after": 1e13, "max_attempts": 1001}}
+        )
+    assert (after, attempts) == (DEFAULT_AFTER, DEFAULT_MAX_ATTEMPTS)
+    assert caplog.text.count("is invalid") == 2
 
 
 def test_invalid_after_warns_and_uses_default(caplog):
@@ -716,7 +731,7 @@ def test_invalid_after_warns_and_uses_default(caplog):
         )
     assert (after, attempts) == (DEFAULT_AFTER, DEFAULT_MAX_ATTEMPTS)
     assert "cache_warm.after is invalid" in caplog.text
-    assert str(DEFAULT_AFTER) in caplog.text  # the warning names the fallback
+    assert f"using {DEFAULT_AFTER}" in caplog.text  # the warning names the fallback
     assert "banana" not in caplog.text
 
 

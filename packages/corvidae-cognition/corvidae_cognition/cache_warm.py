@@ -248,8 +248,11 @@ class CacheWarmPlugin(CorvidaePlugin):
 
         The watch period is fixed when the watch arms — changing
         ``cache_warm.after``, including enabling or disabling, needs a
-        restart — so the parsed period is validated and warned about but
-        not assigned: only the attempt cap lands live. The re-borrow
+        restart — so the parsed period is validated but not assigned: an
+        invalid value still draws the parse warning (its fallback lands
+        at the next start, not now), a valid change is the config
+        watcher's restart-only warning (#408), and either way only the
+        attempt cap lands live. The re-borrow
         mirrors the agent's reload path; LLMPlugin does not swap clients
         on reload, so it returns the same object in normal operation, and
         a reload that cannot produce one keeps the previous client rather
