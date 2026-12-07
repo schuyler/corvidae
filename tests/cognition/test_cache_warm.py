@@ -1,8 +1,8 @@
 """Tests for CacheWarmPlugin — warm-on-idle prefill after compaction (#993).
 
 The fixtures mirror the kernel's seams rather than re-inventing them: the
-compaction fixture fires the plugin's ``before_compaction`` handler and
-then applies the kernel's real ``replace_with_summary``, in the compactor's
+compaction fixture applies the kernel's real ``replace_with_summary``
+and then fires the plugin's ``on_compaction`` handler, in the compactor's
 own order; the turn-activity fixture appends rows through the real
 ``ContextWindow.append``. The chat double records kwargs so payload parity
 with the turn path is pin-able, and the idle harness drives the real
@@ -81,6 +81,9 @@ def _window(channel):
     lazy init leaves it (``channel.conversation = conv``)."""
     conv = ContextWindow(CHANNEL)
     conv.system_prompt = "You are a test agent."
+    # The kernel's conversation init builds the tool view (agent.py); a
+    # window without one is the degenerate state the warm now skips.
+    conv.tool_view = SimpleNamespace(schemas=[], generation=0)
     conv.messages = [
         {"role": "user", "content": "first"},
         {"role": "assistant", "content": "answer"},
@@ -135,6 +138,9 @@ async def _warm_env(
     llm = NonCallableMagicMock(spec=LLMPlugin)
     llm.get_client.return_value = None if client_none else client
     pm.register(llm, name="llm")
+    # The tool registry the warm's staleness guard reads; generation 0
+    # matches _window's view, the guard tests re-register a moved one.
+    pm.register(SimpleNamespace(generation=0), name="tools")
 
     section = {}
     if not isinstance(after, _Absent):
@@ -180,21 +186,19 @@ def _settle(env):
 
 
 async def _compact(env, conv, retain_count=1):
-    """Run the compaction seams as the kernel does: fire the plugin's
-    ``before_compaction`` — which the compactor fires after its summary
-    succeeded and before the window head is replaced — then apply the
-    kernel's real ``replace_with_summary``, which tags the summary row
-    itself."""
+    """Run the compaction seams in the kernel's order: apply the
+    kernel's real ``replace_with_summary`` (which tags the summary row
+    itself), then fire the plugin's ``on_compaction`` — the broadcast
+    the compactor fires after a successful replace."""
     plugin = env["plugin"]
     channel = env["channel"]
-    await plugin.before_compaction(
+    summary_msg = {"role": "assistant", "content": "SUMMARY: earlier exchange."}
+    conv.replace_with_summary(summary_msg, retain_count)
+    await plugin.on_compaction(
         channel=channel,
+        summary_msg=summary_msg,
+        retain_count=retain_count,
         compacted_ids=[],
-        cut=len(conv.messages) - retain_count,
-    )
-    conv.replace_with_summary(
-        {"role": "assistant", "content": "SUMMARY: earlier exchange."},
-        retain_count,
     )
 
 
@@ -284,7 +288,7 @@ async def test_warm_payload_matches_turn_construction():
     schemas = [{"type": "function", "function": {"name": "test_tool"}}]
     async with _warm_env() as env:
         conv = _window(env["channel"])
-        conv.tool_view = SimpleNamespace(schemas=schemas)
+        conv.tool_view = SimpleNamespace(schemas=schemas, generation=0)
         env["channel"].pending_tool_call_ids = {"call_x"}
         # The spy pins the build_prompt argument path directly: with plain
         # rows the pending ids are invisible in the rendering, so an
@@ -311,7 +315,7 @@ async def test_warm_payload_matches_turn_construction():
         # An empty view converts to None — the same falsy-to-None the turn's
         # request builder applies — and the pending ids still reach the
         # payload.
-        conv.tool_view = SimpleNamespace(schemas=[])
+        conv.tool_view = SimpleNamespace(schemas=[], generation=0)
         await _compact(env, conv)
         await env["clock"].advance(WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 2
@@ -362,16 +366,18 @@ async def test_watch_period_comes_from_config():
         assert env["client"].chat.await_count == 1
 
 
-async def test_reload_invalid_after_warns_without_reassigning(caplog):
-    """An invalid ``after`` at reload draws the parse warning — its
-    fallback lands at the next start, not now — and the armed period is
+async def test_reload_invalid_after_stays_silent_and_unassigned(caplog):
+    """An invalid ``after`` at reload is not re-warned — the handler
+    discards the parsed period (the armed watch keeps its period),
+    validity is warned at start, and a changed value is covered by the
+    watcher's restart-only warning (#408) — and the armed period is
     unchanged either way."""
     async with _warm_env() as env:
         with caplog.at_level(logging.WARNING, logger="corvidae.cache_warm"):
             await env["plugin"].on_config_reload(
-                {"cache_warm": {"after": "banana"}}
+                {"cache_warm": {"after": "banana", "max_attempts": 1}}
             )
-        assert "cache_warm.after is invalid" in caplog.text
+        assert "is invalid" not in caplog.text
         assert env["plugin"]._after == WATCH_PERIOD
 
 
@@ -476,7 +482,7 @@ async def test_compaction_during_inflight_warm_keeps_newer_mark(caplog):
         await fire1
         # The failed write-back did not clobber the fresh mark: the mark
         # kept its own generation — the channel object and its fresh
-        # attempt counter (0), installed by the second before_compaction.
+        # attempt counter (0), installed by the second on_compaction.
         entry = env["plugin"]._pending.get(CHANNEL)
         assert entry is not None
         assert entry[0] is env["channel"]
@@ -622,17 +628,71 @@ async def test_payload_build_failure_is_contained():
         assert get_attribution() == {}
 
 
+def test_marking_lives_on_the_post_replace_hook():
+    """The mark hangs on on_compaction — the broadcast the kernel fires
+    after replace_with_summary succeeded — and not on before_compaction:
+    a replace that fails must not be able to leave a mark on the
+    unchanged window."""
+    assert hasattr(CacheWarmPlugin, "on_compaction")
+    assert not hasattr(CacheWarmPlugin, "before_compaction")
+
+
+async def test_warm_skips_when_tool_view_absent():
+    """A window with no tool view (built outside conversation init): the
+    turn would build a real view and render a different prefix, so the
+    warm skips — the claimed mark dies with the skip."""
+    async with _warm_env() as env:
+        conv = _window(env["channel"])
+        conv.tool_view = None
+        _settle(env)
+        await _compact(env, conv)
+        await env["clock"].advance(WATCH_PERIOD + 5)
+        assert env["client"].chat.await_count == 0
+        assert env["plugin"]._pending == {}
+
+
+async def test_warm_skips_when_tool_view_stale():
+    """The registry moved since the view was built: the turn would
+    re-narrow to a different schema set, so the warm skips rather than
+    spend a prefill it cannot reuse."""
+    async with _warm_env() as env:
+        conv = _window(env["channel"])
+        conv.tool_view = SimpleNamespace(schemas=[{"name": "old_tool"}], generation=7)
+        env["pm"].register(SimpleNamespace(generation=8), name="tools")
+        _settle(env)
+        await _compact(env, conv)
+        await env["clock"].advance(WATCH_PERIOD + 5)
+        assert env["client"].chat.await_count == 0
+        assert env["plugin"]._pending == {}
+
+
+async def test_warm_proceeds_when_registry_absent():
+    """No tool-registry plugin: nothing can go stale against and the turn
+    cannot re-narrow either, so the warm proceeds with the view as it
+    stands."""
+    async with _warm_env() as env:
+        conv = _window(env["channel"])
+        del env["pm"]._plugins["tools"]
+        _settle(env)
+        await _compact(env, conv)
+        await env["clock"].advance(WATCH_PERIOD + 5)
+        assert env["client"].chat.await_count == 1
+
+
 # ------------------------------------------------------------- inert modes
 
 
 async def test_inert_before_start():
-    """A before_compaction fire on a plugin that never started does not
+    """An on_compaction fire on a plugin that never started does not
     raise and marks nothing (the guard is the None-state of _pending), and
     on_stop stays safe — the harness teardown calls it."""
     async with _warm_env(start=False) as env:
         _window(env["channel"])
-        await env["plugin"].before_compaction(
-            channel=env["channel"], compacted_ids=[], cut=2
+        await env["plugin"].on_compaction(
+            channel=env["channel"],
+            summary_msg={"role": "assistant", "content": "S"},
+            retain_count=2,
+            compacted_ids=[],
         )
         assert env["plugin"]._pending is None
         assert env["plugin"]._watch is None

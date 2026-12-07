@@ -2,9 +2,9 @@
 
 When compaction rewrites a channel's conversation window, the next real
 turn pays a full-window prefill before the first generated token. The
-plugin marks the channel when the compaction chain reports it is
-applying — the ``before_compaction`` observe hook, fired after the
-summary succeeded and before the window head is replaced — and once the
+plugin marks the channel when the compactor reports the summary
+applied — the ``on_compaction`` broadcast, fired after
+``replace_with_summary`` succeeded — and once the
 channel has been quiet for ``cache_warm.after`` seconds, issues a
 prefill-only call so the provider's KV cache is warm when the turn
 arrives.
@@ -24,9 +24,11 @@ replace the cache the next turn needs. ``lease_scope`` carries the attribution
 key; it does not serialise — a message arriving mid-warm runs alongside
 it, and on a one-slot server the turn queues behind the warm.
 
-Bounds, stated: the tool view is read as the last turn left it; a
-tool-registry change between warm and next turn makes the next turn
-rebuild the view, and that warm's prefix was going to miss regardless.
+Bounds, stated: a warm skips rather than diverge — when the window's
+tool view is absent, or its generation lags the tool registry, the turn
+would build or re-narrow a different view and render a different
+prefix, so the warm is skipped (the registry plugin is read
+opportunistically: absent, there is nothing to go stale against).
 The watch period is fixed when the watch arms; changing
 ``cache_warm.after`` (including enabling or disabling) needs a restart,
 and a start that went inert for lack of a client stays inert until
@@ -34,7 +36,8 @@ restart — a reload does not re-arm the watch. ``on_config_reload``
 re-reads the attempt cap live (the only knob that lands without a
 restart) and re-borrows the client, mirroring the agent's reload path;
 LLMPlugin does not swap clients on reload, so the re-borrow returns the
-same object in normal operation. Pending tool-call ids are
+same object in normal operation; it does not re-parse
+``cache_warm.after``, whose result it discards. Pending tool-call ids are
 read at fire time; a result buffered between fire and the next turn
 diverges the prefix around the warm — the same divergence any idle-time
 state change causes.
@@ -120,7 +123,7 @@ _MAX_ATTEMPTS = 1000
 _MAX_AFTER_SECONDS = 1e12
 
 
-def _parse_warm_config(config: dict) -> tuple[float, int]:
+def _parse_warm_config(config: dict, validate_after: bool = True) -> tuple[float, int]:
     """Resolve ``cache_warm.after`` and ``cache_warm.max_attempts``.
 
     ``config`` is the kernel's loaded mapping; the never-raise contract
@@ -133,6 +136,11 @@ def _parse_warm_config(config: dict) -> tuple[float, int]:
     section reads as absent (a bare YAML key is the friendly spelling of
     "no configuration"); a present-but-null *knob* value warns, because
     a null there implies an intended value that did not parse.
+    ``validate_after=False`` skips the ``after`` checks and their
+    warning entirely: the reload handler discards the parsed period,
+    and re-warning a discarded parse on every config change was
+    noise — validity is warned at start, and the watcher's
+    restart-only warning (#408) covers a changed value.
     """
     block = config.get("cache_warm")
     if not isinstance(block, dict):
@@ -143,22 +151,27 @@ def _parse_warm_config(config: dict) -> tuple[float, int]:
             )
         block = {}
     after = block.get("after", DEFAULT_AFTER)
-    # bool is an int subclass: YAML no/off/yes/on would otherwise reach
-    # the numeric checks — ``after: off`` as a silent disable, ``after:
-    # on`` as one second. A boolean here is not a number.
-    if (
-        not isinstance(after, (int, float))
-        or isinstance(after, bool)
-        or after < 0
-        or after > _MAX_AFTER_SECONDS
-        or (isinstance(after, float) and not math.isfinite(after))
-    ):
-        logger.warning(
-            "cache_warm.after is invalid: expected a finite non-negative "
-            "number of seconds up to %g; using %s",
-            _MAX_AFTER_SECONDS,
-            DEFAULT_AFTER,
-        )
+    if validate_after:
+        # bool is an int subclass: YAML no/off/yes/on would otherwise
+        # reach the numeric checks — ``after: off`` as a silent disable,
+        # ``after: on`` as one second. A boolean here is not a number.
+        if (
+            not isinstance(after, (int, float))
+            or isinstance(after, bool)
+            or after < 0
+            or after > _MAX_AFTER_SECONDS
+            or (isinstance(after, float) and not math.isfinite(after))
+        ):
+            logger.warning(
+                "cache_warm.after is invalid: expected a finite non-negative "
+                "number of seconds up to %g; using %s",
+                _MAX_AFTER_SECONDS,
+                DEFAULT_AFTER,
+            )
+            after = DEFAULT_AFTER
+    else:
+        # The reload discards the parsed period; return the default so
+        # the never-raise conversion at the bottom stays valid.
         after = DEFAULT_AFTER
     attempts = block.get("max_attempts", DEFAULT_MAX_ATTEMPTS)
     if (
@@ -248,17 +261,18 @@ class CacheWarmPlugin(CorvidaePlugin):
 
         The watch period is fixed when the watch arms — changing
         ``cache_warm.after``, including enabling or disabling, needs a
-        restart — so the parsed period is validated but not assigned: an
-        invalid value still draws the parse warning (its fallback lands
-        at the next start, not now), a valid change is the config
-        watcher's restart-only warning (#408), and either way only the
-        attempt cap lands live. The re-borrow
-        mirrors the agent's reload path; LLMPlugin does not swap clients
-        on reload, so it returns the same object in normal operation, and
-        a reload that cannot produce one keeps the previous client rather
-        than leaving the warm without one.
+        restart — so this handler does not parse or validate ``after``
+        at all: its result was always discarded (the armed watch keeps
+        its period), and re-warning the discarded parse on every config
+        change was noise. Validity is warned at start; a changed value
+        is covered by the config watcher's restart-only warning (#408).
+        Only the attempt cap lands live. The re-borrow mirrors the
+        agent's reload path; LLMPlugin does not swap clients on reload,
+        so it returns the same object in normal operation, and a reload
+        that cannot produce one keeps the previous client rather than
+        leaving the warm without one.
         """
-        _, self._max_attempts = _parse_warm_config(config)
+        _, self._max_attempts = _parse_warm_config(config, validate_after=False)
         self._mid_role = _resolve_mid_role(config)
         if self._started and self._llm is not None:
             client = self._llm.get_client()
@@ -322,17 +336,22 @@ class CacheWarmPlugin(CorvidaePlugin):
         self._started = False
 
     @hookimpl
-    async def before_compaction(
-        self, channel, compacted_ids: list[int], cut: int
+    async def on_compaction(
+        self,
+        channel,
+        summary_msg: dict,
+        retain_count: int,
+        compacted_ids: list[int],
     ) -> None:
-        """Mark the channel when the compaction chain reports it applying.
+        """Mark the channel once the compactor has replaced the window.
 
-        The kernel fires this after the summary succeeded and before the
-        window head is replaced — the compaction chain's own success
-        signal — so the mark exists only when a compaction is happening.
-        The observer is side-effect-only: it returns None and changes
-        nothing the chain reads. Inert modes (``_pending`` None:
-        pre-start, disabled, no-client) mark nothing.
+        The kernel fires this broadcast after ``replace_with_summary``
+        succeeded, so the mark exists only when the compaction applied in
+        full — a replace that fails cannot leave a mark on the unchanged
+        window (the pre-replace ``before_compaction`` hook cannot
+        promise that). The observer is side-effect-only: it returns None
+        and changes nothing the chain reads. Inert modes (``_pending``
+        None: pre-start, disabled, no-client) mark nothing.
         """
         if self._pending is None:
             return
@@ -360,6 +379,25 @@ class CacheWarmPlugin(CorvidaePlugin):
         if conv is None:
             # Torn down between mark and fire; the mark dies with it.
             return
+        view = conv.tool_view
+        tools_plugin = self.pm.get_plugin("tools")
+        if view is None or (
+            tools_plugin is not None and view.generation != tools_plugin.generation
+        ):
+            # The turn resolves the view through the agent — builds it
+            # when absent, re-narrows it when the registry has moved —
+            # so a warm on this window would render a prefix the next
+            # turn diverges from, and on a one-slot server would spend
+            # a prefill it cannot reuse. Skip; the claimed mark dies
+            # with the skip. The registry plugin is read
+            # opportunistically (no depends_on): absent, there is
+            # nothing to go stale against.
+            logger.info(
+                "cache_warm: tool view %s for channel %s; skipping warm",
+                "absent" if view is None else "stale",
+                channel_id,
+            )
+            return
         token = None
         try:
             token = set_attribution(stage="cache_warm", channel_id=channel_id)
@@ -367,8 +405,7 @@ class CacheWarmPlugin(CorvidaePlugin):
                 frozenset(channel.pending_tool_call_ids),
                 mid_conversation_system_role=self._mid_role,
             )
-            tool_view = conv.tool_view
-            tools = (tool_view.schemas if tool_view is not None else None) or None
+            tools = view.schemas or None
             with lease_scope(channel_id):
                 await self._client.chat(messages, tools=tools, extra_body={"max_tokens": 1})
         except Exception as exc:
