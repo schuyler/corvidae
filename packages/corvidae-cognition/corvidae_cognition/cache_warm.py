@@ -25,11 +25,10 @@ key; it does not serialise — a message arriving mid-warm runs alongside
 it, and on a one-slot server the turn queues behind the warm.
 
 Bounds, stated: a warm skips rather than diverge — when the window's
-tool view is absent, or its generation lags the tool registry, the turn
-would build or re-narrow a different view and render a different
-prefix, so the warm is skipped on any generation difference (the
-registry plugin is read opportunistically: absent, there is nothing
-to go stale against).
+tool view is absent, or its generation differs from the tool registry's,
+the turn would build or re-narrow a different view and render a
+different prefix, so the warm is skipped on any generation difference
+(the registry plugin is a declared dependency, resolved at start).
 The watch period is fixed when the watch arms; changing
 ``cache_warm.after`` (including enabling or disabling) needs a restart,
 and a start that went inert for lack of a client stays inert until
@@ -102,6 +101,7 @@ from corvidae.hooks import CorvidaePlugin, get_dependency, hookimpl
 from corvidae.idle import IdleTracker, IdleWatch
 from corvidae.llm import LLMClient
 from corvidae.llm_plugin import LLMPlugin
+from corvidae.tool_collection import ToolCollectionPlugin
 
 logger = logging.getLogger("corvidae.cache_warm")
 
@@ -231,7 +231,7 @@ class CacheWarmPlugin(CorvidaePlugin):
             client only then.
     """
 
-    depends_on = frozenset({"idle", "llm"})
+    depends_on = frozenset({"idle", "llm", "tools"})
 
     #: Only the attempt cap is re-read live: the watch period is fixed when
     #: the watch arms, so a changed ``cache_warm.after`` stays claimed as
@@ -244,6 +244,7 @@ class CacheWarmPlugin(CorvidaePlugin):
         self._mid_role: str = "system"
         self._idle: IdleTracker | None = None
         self._llm: LLMPlugin | None = None
+        self._tools_registry: ToolCollectionPlugin | None = None
         self._client: LLMClient | None = None
         self._watch: IdleWatch | None = None
         self._pending: dict[str, tuple] | None = None
@@ -287,7 +288,7 @@ class CacheWarmPlugin(CorvidaePlugin):
 
     @hookimpl
     async def on_start(self, config: dict) -> None:
-        """Resolve the tracker and client, register the channel watch.
+        """Resolve the tracker, the client, and the tool registry; register the channel watch.
 
         ``_pending`` is populated only on the active path, and only after
         the watch is registered: the state model stays two-valued (None =
@@ -302,6 +303,9 @@ class CacheWarmPlugin(CorvidaePlugin):
             return
         self._idle = get_dependency(self.pm, "idle", IdleTracker)
         self._llm = get_dependency(self.pm, "llm", LLMPlugin)
+        self._tools_registry = get_dependency(
+            self.pm, "tools", ToolCollectionPlugin
+        )
         self._client = self._llm.get_client()
         if self._client is None:
             logger.warning(
@@ -381,10 +385,7 @@ class CacheWarmPlugin(CorvidaePlugin):
             # Torn down between mark and fire; the mark dies with it.
             return
         view = conv.tool_view
-        tools_plugin = self.pm.get_plugin("tools")
-        if view is None or (
-            tools_plugin is not None and view.generation != tools_plugin.generation
-        ):
+        if view is None or view.generation != self._tools_registry.generation:
             # The turn resolves the view through the agent — builds it
             # when absent, re-narrows it when the registry has moved —
             # so a warm on this window would render a prefix the next
@@ -392,9 +393,10 @@ class CacheWarmPlugin(CorvidaePlugin):
             # a prefill it cannot reuse. Skip; the claimed mark dies
             # with the skip — the window stays cold until the next
             # compaction marks it, and a view rebuilt by a later turn
-            # does not re-warm this one. The registry plugin is read
-            # opportunistically (no depends_on): absent, there is
-            # nothing to go stale against.
+            # does not re-warm this one. The registry is a declared
+            # dependency resolved at start (the plugin boundary: kernel
+            # plugins are named in depends_on and reached with
+            # get_dependency), so the read is strict.
             logger.info(
                 "cache_warm: tool view %s for channel %s; skipping warm",
                 "absent" if view is None else "stale",

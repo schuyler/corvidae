@@ -22,6 +22,7 @@ from corvidae.agent import MID_CONVERSATION_SYSTEM_ROLES
 from corvidae.attribution import get_attribution
 from corvidae.context import ContextWindow
 from corvidae.llm_plugin import LLMPlugin
+from corvidae.tool_collection import ToolCollectionPlugin
 
 with optional_extra("corvidae_cognition"):
     from corvidae_cognition.cache_warm import (
@@ -138,9 +139,12 @@ async def _warm_env(
     llm = NonCallableMagicMock(spec=LLMPlugin)
     llm.get_client.return_value = None if client_none else client
     pm.register(llm, name="llm")
-    # The tool registry the warm's staleness guard reads; generation 0
-    # matches _window's view, the guard tests re-register a moved one.
-    pm.register(SimpleNamespace(generation=0), name="tools")
+    # The tool registry the warm's staleness guard reads — a declared
+    # dependency resolved at start; generation 0 matches _window's view,
+    # the staleness test moves it.
+    tools = NonCallableMagicMock(spec=ToolCollectionPlugin)
+    tools.generation = 0
+    pm.register(tools, name="tools")
 
     section = {}
     if not isinstance(after, _Absent):
@@ -161,7 +165,8 @@ async def _warm_env(
 
     env = {
         "plugin": plugin, "pm": pm, "clock": clock, "tracker": tracker,
-        "client": client, "llm": llm, "config": config, "channel": channel,
+        "client": client, "llm": llm, "tools": tools,
+        "config": config, "channel": channel,
     }
     try:
         yield env
@@ -658,25 +663,12 @@ async def test_warm_skips_when_tool_view_stale():
     async with _warm_env() as env:
         conv = _window(env["channel"])
         conv.tool_view = SimpleNamespace(schemas=[{"name": "old_tool"}], generation=7)
-        env["pm"].register(SimpleNamespace(generation=8), name="tools")
+        env["tools"].generation = 8
         _settle(env)
         await _compact(env, conv)
         await env["clock"].advance(WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 0
         assert env["plugin"]._pending == {}
-
-
-async def test_warm_proceeds_when_registry_absent():
-    """No tool-registry plugin: nothing can go stale against and the turn
-    cannot re-narrow either, so the warm proceeds with the view as it
-    stands."""
-    async with _warm_env() as env:
-        conv = _window(env["channel"])
-        del env["pm"]._plugins["tools"]
-        _settle(env)
-        await _compact(env, conv)
-        await env["clock"].advance(WATCH_PERIOD + 5)
-        assert env["client"].chat.await_count == 1
 
 
 # ------------------------------------------------------------- inert modes
