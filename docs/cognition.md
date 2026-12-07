@@ -2864,3 +2864,18 @@ key, the value and what is accepted, while an awake
 heartbeat without the memory plugin starts and beats with no memory section.
 
 Distillation and rehearsal are not part of the heartbeat.
+
+### CacheWarmPlugin (`packages/corvidae-cognition/corvidae_cognition/cache_warm.py`)
+
+Warm-on-idle prefill after compaction (#993): when compaction rewrites a channel's window, the next turn pays a full-window prefill before its first token. The plugin marks the channel on the compaction chain's own success signal and, once the channel is quiet, issues one prefill-only call — the prompt the next turn would build, capped to one generated token — so the server's KV cache is warm when the turn arrives. Entry point name: `"cache_warm"`; `depends_on = {"idle", "llm"}`. Config: `cache_warm.after` / `cache_warm.max_attempts` ([configuration.md](configuration.md)).
+
+Implements one side-effect hook, the channel watch, and the start/stop/reload lifecycle:
+
+- `before_compaction` — the compactor fires this after its summary succeeded and before the window head is replaced. The handler records `(channel, attempts)` for the channel, single-slot: a later compaction supersedes an earlier unwarmed mark. The mark exists only when a compaction is applying — ordinary turn activity never marks. Inert modes (not started, disabled, no client) mark nothing.
+- `on_start` — resolves the idle tracker and borrows the LLM client (the default-profile borrow the agent makes, no stage), registers the channel watch at `cache_warm.after`, and only then arms the marking dict; `after: 0` disables, and a missing client stays inert with a warning.
+- The watch callback claims its mark (pop), reads `channel.conversation` at fire time — a torn-down channel drops its mark — and calls `chat` with what the turn path would send: `build_prompt` with the channel's pending tool-call ids and the resolved mid-conversation role, `tools=` from the window's own tool view (empty converts to `None`), and `extra_body={"max_tokens": 1}` under the channel's lease scope. The rendered prefix matches the turn's, so the warm reuses the server's cache instead of replacing it; the request body differs in generation parameters only. `lease_scope` carries the attribution key; it does not serialise — a message arriving mid-warm runs alongside it, and on a one-slot server the turn queues behind the warm.
+- Retries: success pops the mark; a failure keeps it with an attempt count until `cache_warm.max_attempts` drops it with a warning. A compaction landing while a warm is in flight installs a fresh mark, and the failed warm's write-back uses setdefault so the fresh mark survives with its own budget; a mark claimed before a stop→restart is never written into the new generation's dict (the write-back compares generations by identity).
+- `on_config_reload` — re-reads the knobs and re-borrows the client, mirroring the agent's reload path; the watch period is fixed at arm time, so `after` changes need a restart.
+- `on_stop` — cancels the watch and drops the marks; a warm in flight completes into a dropped generation.
+
+Bounds: the tool view is read as the last turn left it — a tool-registry change between warm and next turn makes the next turn rebuild the view, and that warm's prefix was going to miss regardless. Pending tool-call ids are read at fire time; a result buffered between fire and the next turn diverges the prefix around the warm, the same drift any idle-time state change causes.
