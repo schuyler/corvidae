@@ -120,7 +120,9 @@ _MAX_PLAUSIBLE_ATTEMPTS = 1000
 #: limit: if set_int_max_str_digits is lowered, a giant int below this
 #: threshold reaches the repr probe and gets the generic summary instead —
 #: rendering degrades, the warning is still emitted, and nothing is lost
-#: unless a warn site bypasses _log_value entirely.
+#: unless a warn site bypasses _log_value entirely or formats its output
+#: with a conversion other than %s/%r — a collapsed value is a str, and
+#: %d raises TypeError inside record formatting, losing it the same way.
 _INT_REPR_BIT_LIMIT = 14_000
 
 
@@ -128,7 +130,7 @@ def _log_value(value):
     """A warning-safe rendering of a knob value: giant ints (whose repr
     raises inside logging) collapse to their bit_length; a container holding
     one collapses to a type summary (repr recurses into the elements and
-    raises the same ValueError)."""
+    raises — ValueError at the digit limit, RecursionError at depth)."""
     if (
         isinstance(value, int)
         and not isinstance(value, bool)
@@ -137,7 +139,7 @@ def _log_value(value):
         return f"<int with {value.bit_length()} bits>"
     try:
         repr(value)
-    except ValueError:
+    except Exception:
         return f"<{type(value).__name__} with an unrenderable int inside>"
     return value
 

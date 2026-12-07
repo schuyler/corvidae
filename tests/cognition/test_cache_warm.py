@@ -213,16 +213,23 @@ async def _drive_to_quiescence(env, max_rounds=20):
 
     The cap behavior stays pinned without making the retry cadence (re-arm
     timing vs advance width vs boundary-inclusive dispatch) load-bearing on
-    arithmetic — pass-4 finding B.
+    arithmetic — pass-4 finding B. Exhaustion is an error, not a return: a
+    truncated run that happened to land on the expected total would
+    otherwise be indistinguishable from convergence (pass-6 finding).
     """
     prev = -1
+    stagnant = 0
     for _ in range(max_rounds):
         await env["clock"].advance(WATCH_PERIOD + 5)
         now = env["client"].chat.await_count
-        if now == prev:
+        stagnant = stagnant + 1 if now == prev else 0
+        if stagnant >= 2:
             return now
         prev = now
-    return prev
+    raise AssertionError(
+        f"_drive_to_quiescence: no quiescence within {max_rounds} rounds "
+        f"(last count {prev})"
+    )
 
 
 async def test_warm_call_after_compaction_shrink(caplog):
@@ -277,14 +284,17 @@ async def test_no_warm_without_compaction():
 
 
 async def test_mark_dropped_when_window_unchanged():
-    """The observer marked, but the window never changed: the warm-fire drops
-    the mark without calling. This is the core version's truthy-return test
-    in deferred form — a truthy return from another handler must not warm,
-    because the footprint is the only verdict."""
+    """The observer marked, the window never changed, and the warm-fire
+    drops the mark without calling. The premise assertion between compact
+    and advance is what makes this pin the drop path rather than the
+    no-mark path — without it the body also passes when the observer never
+    marked (pass-6 finding)."""
     async with _warm_env() as env:
         conv = _window()
         _settle(env)
         await _compact(env, conv, "none")
+        # The premise: the mark exists before the fire.
+        assert CHANNEL in env["plugin"]._pending
         await env["clock"].advance(WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 0
         assert CHANNEL not in env["plugin"]._pending
@@ -302,7 +312,13 @@ async def test_rebind_same_length_warms():
     async with _warm_env() as env:
         conv = _window()
         _settle(env)
+        ref_before = conv.messages
         await _compact(env, conv, "rebind")
+        # The fixture premise the pin rests on (pass-6 finding): a new list
+        # object whose contents still compare equal — `is` distinguishes
+        # them, `==` would not.
+        assert conv.messages == ref_before
+        assert conv.messages is not ref_before
         await env["clock"].advance(WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 1
 
@@ -366,7 +382,7 @@ async def test_writeback_after_restart_skips_new_generation():
     """The identity guard: a warm parked across on_stop → on_start (same
     instance, a fresh _pending dict) must not write its stale mark into the
     new generation. An `is not None` guard sees the fresh dict as writable;
-    the identity comparison against the claimed dict skips it, and the new
+    the identity comparison against the captured _pending generation — the dict the claim came from — skips it, and the new
     generation stays empty."""
     gate = asyncio.Event()
     parked = asyncio.Event()
