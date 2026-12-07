@@ -330,12 +330,36 @@ async def test_uncompacted_turn_warms_nothing():
         conv = _window(env["channel"])
         conv.append({"role": "user", "content": "hi"})
         conv.append({"role": "assistant", "content": "reply"})
+        # The production turn path fires the resolve_compaction chain on
+        # every turn; the pre-fix design marked through it. Drive the seam
+        # so this pin is not vacuous against that design: a plugin that
+        # implements resolve_compaction marks here — the shipped one has
+        # no such method, and nothing marks.
+        seam = getattr(env["plugin"], "resolve_compaction", None)
+        if seam is not None:
+            await seam(env["channel"], conv, 4096)
         _settle(env)
         assert env["plugin"]._pending == {}
         await env["clock"].advance(WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 0
         await env["clock"].advance(WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 0
+
+
+async def test_watch_period_comes_from_config():
+    """The period the watch arms with is the configured ``after``, exactly:
+    the fixture default (10) equals the width every fire test advances
+    past, so those cannot tell a configured period from a smaller
+    hardcode. With after=6, five quiet seconds do not fire and the next
+    three do."""
+    async with _warm_env(after=6) as env:
+        conv = _window(env["channel"])
+        _settle(env)
+        await _compact(env, conv)
+        await env["clock"].advance(5)
+        assert env["client"].chat.await_count == 0
+        await env["clock"].advance(3)
+        assert env["client"].chat.await_count == 1
 
 
 async def test_torn_down_channel_drops_mark():
@@ -392,7 +416,7 @@ async def test_config_reload_rereads_knobs():
         conv = _window(env["channel"])
         _settle(env)
         await env["plugin"].on_config_reload(
-            {"cache_warm": {"after": WATCH_PERIOD, "max_attempts": 1}}
+            {"cache_warm": {"max_attempts": 1}}
         )
         await _compact(env, conv)
         await env["clock"].advance(WATCH_PERIOD + 5)
@@ -659,6 +683,29 @@ def test_null_knob_warns_and_uses_default(caplog):
     assert "cache_warm.after is invalid" in caplog.text
 
 
+def test_bool_knobs_warn_and_use_defaults(caplog):
+    """YAML no/off/yes/on parse to bools, and bool is an int subclass: the
+    numeric checks alone would admit ``after: off`` as a silent disable and
+    ``max_attempts: on`` as a silent 1. Both are invalid, not numbers."""
+    with caplog.at_level(logging.WARNING, logger="corvidae.cache_warm"):
+        after, attempts = _parse_warm_config(
+            {"cache_warm": {"after": False, "max_attempts": True}}
+        )
+    assert (after, attempts) == (DEFAULT_AFTER, DEFAULT_MAX_ATTEMPTS)
+    assert caplog.text.count("is invalid") == 2
+
+
+def test_boundary_values_accepted_silently(caplog):
+    """The caps are inclusive and exact-comparison-guarded: 1e12 and 1000
+    parse to themselves with no warning."""
+    with caplog.at_level(logging.WARNING, logger="corvidae.cache_warm"):
+        after, attempts = _parse_warm_config(
+            {"cache_warm": {"after": 1e12, "max_attempts": 1000}}
+        )
+    assert (after, attempts) == (1e12, 1000)
+    assert "is invalid" not in caplog.text
+
+
 def test_invalid_after_warns_and_uses_default(caplog):
     """A non-number ``after`` warns naming the knob and the fallback, and
     the value itself is not echoed — the operator reads their own config;
@@ -669,6 +716,7 @@ def test_invalid_after_warns_and_uses_default(caplog):
         )
     assert (after, attempts) == (DEFAULT_AFTER, DEFAULT_MAX_ATTEMPTS)
     assert "cache_warm.after is invalid" in caplog.text
+    assert str(DEFAULT_AFTER) in caplog.text  # the warning names the fallback
     assert "banana" not in caplog.text
 
 

@@ -18,8 +18,9 @@ turn's request builder makes), a client from ``llm.get_client()`` (the
 default chat profile, the same borrow the agent makes), under the
 channel's ``lease_scope``. The request body differs in generation
 parameters only (``extra_body={"max_tokens": 1}``); the rendered
-prefix — messages and tool schemas — matches, so the server's cache is
-reused rather than replaced. ``lease_scope`` carries the attribution
+prefix — messages and tool schemas — matches the turn's, so what the
+warm populates is what the next turn reuses; a divergent payload would
+replace the cache the next turn needs. ``lease_scope`` carries the attribution
 key; it does not serialise — a message arriving mid-warm runs alongside
 it, and on a one-slot server the turn queues behind the warm.
 
@@ -27,9 +28,13 @@ Bounds, stated: the tool view is read as the last turn left it; a
 tool-registry change between warm and next turn makes the next turn
 rebuild the view, and that warm's prefix was going to miss regardless.
 The watch period is fixed when the watch arms; changing
-``cache_warm.after`` (including enabling or disabling) needs a restart.
-``on_config_reload`` re-reads the knobs and re-borrows the client, so a
-reload does not leave a stale client behind. Pending tool-call ids are
+``cache_warm.after`` (including enabling or disabling) needs a restart,
+and a start that went inert for lack of a client stays inert until
+restart — a reload does not re-arm the watch. ``on_config_reload``
+re-reads the attempt cap live (the only knob that lands without a
+restart) and re-borrows the client, mirroring the agent's reload path;
+LLMPlugin does not swap clients on reload, so the re-borrow returns the
+same object in normal operation. Pending tool-call ids are
 read at fire time; a result buffered between fire and the next turn
 diverges the prefix around the warm — the same divergence any idle-time
 state change causes.
@@ -138,21 +143,27 @@ def _parse_warm_config(config: dict) -> tuple[float, int]:
             )
         block = {}
     after = block.get("after", DEFAULT_AFTER)
+    # bool is an int subclass: YAML no/off/yes/on would otherwise reach
+    # the numeric checks — ``after: off`` as a silent disable, ``after:
+    # on`` as one second. A boolean here is not a number.
     if (
         not isinstance(after, (int, float))
+        or isinstance(after, bool)
         or after < 0
         or after > _MAX_AFTER_SECONDS
         or (isinstance(after, float) and not math.isfinite(after))
     ):
         logger.warning(
             "cache_warm.after is invalid: expected a finite non-negative "
-            "number of seconds; using %s",
+            "number of seconds up to %g; using %s",
+            _MAX_AFTER_SECONDS,
             DEFAULT_AFTER,
         )
         after = DEFAULT_AFTER
     attempts = block.get("max_attempts", DEFAULT_MAX_ATTEMPTS)
     if (
         not isinstance(attempts, int)
+        or isinstance(attempts, bool)  # YAML on/yes would land as a silent 1
         or attempts < 1
         or attempts > _MAX_ATTEMPTS
     ):
@@ -233,14 +244,18 @@ class CacheWarmPlugin(CorvidaePlugin):
 
     @hookimpl
     async def on_config_reload(self, config: dict) -> None:
-        """Re-read the knobs and re-borrow the client after a reload.
+        """Re-read the attempt cap and the mid role; re-borrow the client.
 
         The watch period is fixed when the watch arms — changing
         ``cache_warm.after``, including enabling or disabling, needs a
-        restart. The other knobs and the client borrow are live, so a
-        reload does not leave the warm hitting a stale client.
+        restart — so the parsed period is validated and warned about but
+        not assigned: only the attempt cap lands live. The re-borrow
+        mirrors the agent's reload path; LLMPlugin does not swap clients
+        on reload, so it returns the same object in normal operation, and
+        a reload that cannot produce one keeps the previous client rather
+        than leaving the warm without one.
         """
-        self._after, self._max_attempts = _parse_warm_config(config)
+        _, self._max_attempts = _parse_warm_config(config)
         self._mid_role = _resolve_mid_role(config)
         if self._started and self._llm is not None:
             client = self._llm.get_client()

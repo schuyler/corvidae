@@ -486,7 +486,8 @@ agent:
 # has been quiet for `after` seconds, issues one prefill-only call — the
 # prompt the next turn would build, tool schemas included, capped to one
 # generated token — so the server's KV cache is warm when the turn
-# arrives. A warm never fires without a compaction. `after: 0` disables
+# arrives. A warm never fires without a compaction; a failing warm retries
+# up to `max_attempts`, then drops with a warning. `after: 0` disables
 # the plugin; changing the period needs a restart (the watch is armed at
 # startup). Invalid values warn and use the default; they never fail
 # startup. See docs/configuration.md.
