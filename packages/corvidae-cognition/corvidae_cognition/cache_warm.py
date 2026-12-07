@@ -40,7 +40,16 @@ compaction that lands while a warm is in flight installs a fresh mark, and
 the failed warm's write-back uses setdefault — the fresh mark survives, with
 its own attempt counter (a full retry budget for the newer event). The
 write-back also compares generations by identity: a mark captured before a
-stop→restart cycle is never written into the new generation's dict.
+stop→restart cycle is never written into the new generation's dict. Two
+fires for one channel cannot overlap — the tracker re-arms a watch only
+after the callback returns (idle.py _fire), and this plugin registers a
+single watch — so an out-of-order write-back across concurrent fires is not
+reachable.
+
+The footprint check runs before the try: it reads the marked conversation's
+``messages`` — a plain attribute on the kernel's ContextWindow (context.py)
+— and ``len`` of a list; an object raising there would escape containment,
+and the kernel's window is not that object.
 
 Retries: the flag clears only on success. A failed warm keeps the flag and
 retries on the watch's repeat fire until ``cache_warm.max_attempts`` drops
@@ -107,19 +116,27 @@ _MAX_PLAUSIBLE_ATTEMPTS = 1000
 #: repr()/str() of an int beyond sys.get_int_max_str_digits (default 4300
 #: digits) raises ValueError inside logging's record formatting — the
 #: warning would be lost to handleError. bit_length is always safe; 14,000
-#: bits (~4,200 digits) stays under the default limit.
+#: bits (~4,200 digits) stays under the default limit. Assumes the default
+#: limit: a lowered set_int_max_str_digits reopens the hazard (the warning
+#: degrades to a handleError traceback; containment holds).
 _INT_REPR_BIT_LIMIT = 14_000
 
 
 def _log_value(value):
     """A warning-safe rendering of a knob value: giant ints (whose repr
-    raises inside logging) collapse to their bit_length."""
+    raises inside logging) collapse to their bit_length; a container holding
+    one collapses to a type summary (repr recurses into the elements and
+    raises the same ValueError)."""
     if (
         isinstance(value, int)
         and not isinstance(value, bool)
         and value.bit_length() > _INT_REPR_BIT_LIMIT
     ):
         return f"<int with {value.bit_length()} bits>"
+    try:
+        repr(value)
+    except ValueError:
+        return f"<{type(value).__name__} with an unrenderable int inside>"
     return value
 
 
@@ -144,7 +161,7 @@ def _parse_warm_config(config: dict) -> tuple[float, int]:
             logger.warning(
                 "cache_warm: got %r; expected a mapping such as "
                 "'cache_warm: {after: 300}' — using defaults",
-                block,
+                _log_value(block),
             )
         block = {}
     after = block.get("after", DEFAULT_AFTER)
@@ -347,7 +364,7 @@ class CacheWarmPlugin(CorvidaePlugin):
             if attempts >= self._max_attempts:
                 logger.warning(
                     "cache warm failed %d time(s) for channel %s; dropping "
-                    "the mark (%s)",
+                    "this mark (%s)",
                     attempts,
                     channel_id,
                     exc,

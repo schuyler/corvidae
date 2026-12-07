@@ -120,7 +120,8 @@ async def _warm_env(
     ``after``/``max_attempts`` go into the cache_warm config section; ABSENT
     leaves the key out. ``warm_fails`` makes every chat call raise;
     ``chat_side_effect`` replaces the chat behavior (the race tests block on
-    an event) — the two are mutually exclusive and setting both raises.
+    an event) — the two are mutually exclusive; entering with both raises
+    (the check runs at enter, not at call).
     ``capture`` is a list the chat side effect appends ``get_attribution()``
     to, per call. ``client_none`` makes llm.get_client() return None.
     ``agent_cfg`` is the ``agent:`` section (the mid_conversation_system_role
@@ -205,6 +206,23 @@ async def _compact(env, conv, kind):
         conv.messages.pop(0)
     elif kind == "rebind":
         conv.messages = list(conv.messages)
+
+
+async def _drive_to_quiescence(env, max_rounds=20):
+    """Advance until two consecutive advances produce no new chat calls.
+
+    The cap behavior stays pinned without making the retry cadence (re-arm
+    timing vs advance width vs boundary-inclusive dispatch) load-bearing on
+    arithmetic — pass-4 finding B.
+    """
+    prev = -1
+    for _ in range(max_rounds):
+        await env["clock"].advance(WATCH_PERIOD + 5)
+        now = env["client"].chat.await_count
+        if now == prev:
+            return now
+        prev = now
+    return prev
 
 
 async def test_warm_call_after_compaction_shrink(caplog):
@@ -574,6 +592,18 @@ async def test_oversized_knobs_warn_and_use_defaults(caplog):
     assert (after, attempts) == (300.0, 3)
     assert "cache_warm.max_attempts" in caplog.text
     assert "<int with" in caplog.text  # the truncation rendered, not a lost record
+    caplog.clear()
+    # A container holding a giant int: repr recurses and raises the same
+    # ValueError inside formatting — the warning collapses to a summary.
+    after, attempts = _parse_warm_config({"cache_warm": {"after": [10**5000]}})
+    assert (after, attempts) == (300.0, 3)
+    assert "unrenderable" in caplog.text
+    # Boundary intent: exactly the caps are accepted, silently.
+    caplog.clear()
+    assert _parse_warm_config(
+        {"cache_warm": {"after": 1e12, "max_attempts": 1000}}
+    ) == (1e12, 1000)
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
 async def test_null_after_warns_and_uses_default(caplog):
@@ -616,22 +646,21 @@ async def test_failed_warm_retries_then_drops_at_cap(caplog):
         conv = _window()
         _settle(env)
         await _compact(env, conv, "shrink")
-        clock = env["clock"]
-        # repeat defaults to the period: the first advance fires once
-        # (attempt 1, flag kept).
-        await clock.advance(WATCH_PERIOD + 5)
+        # First fire: attempt 1, flag kept.
+        await env["clock"].advance(WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 1
         assert CHANNEL in env["plugin"]._pending
-        # The second window covers two more fires: attempt 2 keeps, attempt
-        # 3 reaches the cap and drops the mark.
-        await clock.advance(WATCH_PERIOD + 5)
-        assert env["client"].chat.await_count == 3
+        # Drive to quiescence: later fires reach the cap, drop the mark, and
+        # find nothing to warm. The loop keeps the cadence arithmetic out of
+        # the pin — the total and the drop are the contract.
+        total = await _drive_to_quiescence(env)
+        assert total == 3
         assert CHANNEL not in env["plugin"]._pending
-        # Attribution baseline restored after the contained failures.
+        # Attribution baseline restored after the contained failures — the
+        # fires run inline in the test task (advance is awaited here), so
+        # the reset is observable from this context. The child-task fire
+        # paths cannot observe it; the direct-call test owns that pin.
         assert get_attribution() == {}
-        # Dropped: no further calls.
-        await clock.advance(WATCH_PERIOD + 5)
-        assert env["client"].chat.await_count == 3
     assert "dropping" in caplog.text
 
 
@@ -655,11 +684,12 @@ async def test_invalid_max_attempts_warns_and_uses_default(caplog):
         conv = _window()
         _settle(env)
         await _compact(env, conv, "shrink")
-        await env["clock"].advance(WATCH_PERIOD + 5)
-        await env["clock"].advance(WATCH_PERIOD + 5)
-        assert env["client"].chat.await_count == 3
+        total = await _drive_to_quiescence(env)
+        assert total == 3
         assert CHANNEL not in env["plugin"]._pending
-    assert "cache_warm.max_attempts" in caplog.text
+    # The parse warning's own phrase — the drop warning does not name the
+    # knob, so a later record cannot satisfy this (pass-4 finding A).
+    assert "is not a positive integer" in caplog.text
 
 
 async def test_zero_max_attempts_warns_and_uses_default(caplog):
@@ -670,11 +700,11 @@ async def test_zero_max_attempts_warns_and_uses_default(caplog):
         conv = _window()
         _settle(env)
         await _compact(env, conv, "shrink")
-        await env["clock"].advance(WATCH_PERIOD + 5)
-        await env["clock"].advance(WATCH_PERIOD + 5)
-        assert env["client"].chat.await_count == 3
+        total = await _drive_to_quiescence(env)
+        assert total == 3
         assert CHANNEL not in env["plugin"]._pending
-    assert "cache_warm.max_attempts" in caplog.text
+    # The parse warning's own phrase (pass-4 finding A).
+    assert "is not a positive integer" in caplog.text
 
 
 async def test_no_client_stays_inert(caplog):
@@ -687,6 +717,10 @@ async def test_no_client_stays_inert(caplog):
         await _compact(env, conv, "shrink")
         assert env["plugin"]._watch is None
         assert env["plugin"]._pending is None
+        # Nothing armed: a quiet tick past the default period finds nothing
+        # to fire and issues no call.
+        await env["clock"].advance(DEFAULT_PERIOD + 5)
+        assert env["client"].chat.await_count == 0
     assert "no LLM client" in caplog.text
 
 
@@ -713,6 +747,11 @@ async def test_mid_role_invalid_warns_and_defaults(caplog):
         await _compact(env, conv, "shrink")
         await env["clock"].advance(WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 1
+        # The plugin path, not just the helper: the payload the warm built
+        # used the resolved fallback role.
+        assert env["client"].chat.await_args.args[0] == conv.build_prompt(
+            mid_conversation_system_role="system"
+        )
     named = [
         r for r in caplog.records
         if r.levelno >= logging.WARNING and "banana" in r.getMessage()
