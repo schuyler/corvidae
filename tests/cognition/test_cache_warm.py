@@ -14,14 +14,17 @@ time; cache_warm.max_attempts bounds retries per compaction (the bound the
 core version's review hold asked for); cache_warm.after keeps the core's
 absent/zero/invalid knob semantics.
 
-Pins beyond call counts, per the review: exact call shape (messages
+Pins beyond call counts, per the reviews: exact call shape (messages
 positional, extra_body the only kwarg), payload provenance (the warm's
 messages equal what the live window builds now — late-build, same
 mid-role resolution), attribution during the call (stage, channel_id,
-lease_key) and its restoration after, the client borrow with no stage, a
-negative control on config warnings, the timing band around the default
-period, the claim/setdefault race (a compaction landing mid-warm keeps its
-fresh mark), and zero-cap + mid-role value pins.
+lease_key) and its restoration in the callback's own context, the client
+borrow with no stage, a negative control on config warnings, the timing band
+around the default period, the claim/setdefault race (a compaction landing
+mid-warm keeps its fresh mark), on_stop convergence over an in-flight warm,
+cancellation propagating rather than being swallowed, the zero-cap and
+mid-role value pins, and the huge-int parse (OverflowError before the
+magnitude cap).
 
 Harness: plugin-local — a _FakePM (register/get_plugin), the real IdleTracker
 on a FakeClock (install_kernel_clock), a real ContextWindow, and an LLMPlugin
@@ -36,14 +39,20 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, NonCallableMagicMock
 
+import pytest
 from _optional_extras import optional_extra
+
 from corvidae.agent import MID_CONVERSATION_SYSTEM_ROLES
 from corvidae.attribution import get_attribution
 from corvidae.context import ContextWindow
 from corvidae.llm_plugin import LLMPlugin
 
 with optional_extra("corvidae_cognition"):
-    from corvidae_cognition.cache_warm import CacheWarmPlugin, _resolve_mid_role
+    from corvidae_cognition.cache_warm import (
+        CacheWarmPlugin,
+        _parse_warm_config,
+        _resolve_mid_role,
+    )
 
 from fake_clock import install_kernel_clock
 
@@ -103,14 +112,18 @@ async def _warm_env(
     """CacheWarmPlugin on a _FakePM with the real tracker + FakeClock.
 
     ``after``/``max_attempts`` go into the cache_warm config section; ABSENT
-    leaves the key out. ``warm_fails`` makes every chat call raise.
-    ``chat_side_effect`` replaces the chat behavior (the interleaving test
-    blocks on an event). ``capture`` is a list the chat side effect appends
-    ``get_attribution()`` to, per call. ``client_none`` makes llm.get_client()
-    return None. ``agent_cfg`` is the ``agent:`` section (the
-    mid_conversation_system_role mirror). ``start=False`` leaves the plugin
-    unstarted (the inert test).
+    leaves the key out. ``warm_fails`` makes every chat call raise;
+    ``chat_side_effect`` replaces the chat behavior (the race tests block on
+    an event) — the two are mutually exclusive and setting both raises.
+    ``capture`` is a list the chat side effect appends ``get_attribution()``
+    to, per call. ``client_none`` makes llm.get_client() return None.
+    ``agent_cfg`` is the ``agent:`` section (the mid_conversation_system_role
+    mirror). ``start=False`` leaves the plugin unstarted (the inert test).
     """
+    if chat_side_effect is not None and warm_fails:
+        raise ValueError(
+            "_warm_env: chat_side_effect and warm_fails are mutually exclusive"
+        )
     pm = _FakePM()
     clock, tracker = install_kernel_clock(pm)
 
@@ -186,6 +199,19 @@ async def _compact(env, conv, kind):
         conv.messages.pop(0)
     elif kind == "rebind":
         conv.messages = list(conv.messages)
+
+
+async def _park_fire(env, chat_side_effect_calls, want=1):
+    """Start a fire task and wait until the parked chat call has been entered
+    ``want`` times. Returns the task. The wait loop polls the call counter
+    rather than sleeping a fixed amount: the fire runs inside the tracker's
+    dispatch, and the counter is the only honest signal it got there."""
+    fire = asyncio.create_task(env["clock"].advance(WATCH_PERIOD + 5))
+    for _ in range(200):
+        await asyncio.sleep(0.005)
+        if chat_side_effect_calls() >= want:
+            return fire
+    raise AssertionError("the fire never reached the parked chat call")
 
 
 async def test_warm_call_after_compaction_shrink(caplog):
@@ -274,7 +300,9 @@ async def test_compaction_during_inflight_warm_keeps_newer_mark():
     """The claim/setdefault race: a compaction landing while a warm is in
     flight installs a fresh mark; the failed warm's write-back must not
     clobber it (the fresh mark keeps its own attempt counter), and the fresh
-    mark still warms on the next fire."""
+    mark still warms on the next fire. The warm is parked inside the chat
+    call (the gate), so the compaction genuinely interleaves — a fire-and-
+    compare sequence would pass against an overwrite implementation."""
     gate = asyncio.Event()
     calls = 0
 
@@ -289,12 +317,7 @@ async def test_compaction_during_inflight_warm_keeps_newer_mark():
         conv = _window()
         _settle(env)
         await _compact(env, conv, "shrink")
-        fire1 = asyncio.create_task(env["clock"].advance(WATCH_PERIOD + 5))
-        # Let the fire task reach the gate inside the first warm call.
-        for _ in range(200):
-            await asyncio.sleep(0.005)
-            if calls == 1:
-                break
+        fire1 = await _park_fire(env, lambda: calls)
         assert calls == 1
         # A second compaction lands while the first warm is in flight.
         await _compact(env, conv, "rebind")
@@ -313,6 +336,78 @@ async def test_compaction_during_inflight_warm_keeps_newer_mark():
         assert CHANNEL not in env["plugin"]._pending
 
 
+async def test_stop_during_inflight_warm_converges():
+    """on_stop while a warm is parked at the chat call: the write-back guard
+    sees _pending None and stops — no AttributeError replacing the contained
+    failure, and no mark resurrected after on_stop. The callback is called
+    directly, not through the clock: exceptions that escape the plugin
+    propagate to FakeClock, which logs them (idle.py _fire), so a fire-task
+    path would pass against a guardless write-back — the direct call makes
+    the callback's own exceptions visible."""
+    gate = asyncio.Event()
+    calls = 0
+
+    async def parked_chat(messages, **kwargs):
+        nonlocal calls
+        calls += 1
+        await gate.wait()
+        raise RuntimeError("warm boom")
+
+    async with _warm_env(chat_side_effect=parked_chat) as env:
+        conv = _window()
+        _settle(env)
+        await _compact(env, conv, "shrink")
+        fire = asyncio.create_task(env["plugin"]._warm_if_pending(CHANNEL))
+        for _ in range(200):
+            await asyncio.sleep(0.005)
+            if calls == 1:
+                break
+        assert calls == 1
+        # Teardown happens mid-warm: the watch is cancelled and _pending
+        # goes None while the callback is suspended at the gate.
+        await env["plugin"].on_stop()
+        gate.set()
+        # The in-flight callback completes: its failure is contained and its
+        # write-back skips the None map — awaiting the task must not raise.
+        await fire
+        assert calls == 1
+        assert env["plugin"]._pending is None
+
+
+async def test_cancellation_propagates_not_swallowed():
+    """except Exception does not catch CancelledError: cancelling a warm
+    mid-call propagates the cancellation (on_stop's cancel path relies on
+    it) rather than swallowing it into a contained failure — and a swallow
+    would re-add the claimed mark via the retry write-back. Direct call, for
+    the same visibility reason as the stop test: the clock layer would mask
+    a suppression."""
+    gate = asyncio.Event()
+    calls = 0
+
+    async def parked_chat(messages, **kwargs):
+        nonlocal calls
+        calls += 1
+        await gate.wait()
+        return None
+
+    async with _warm_env(chat_side_effect=parked_chat) as env:
+        conv = _window()
+        _settle(env)
+        await _compact(env, conv, "shrink")
+        fire = asyncio.create_task(env["plugin"]._warm_if_pending(CHANNEL))
+        for _ in range(200):
+            await asyncio.sleep(0.005)
+            if calls == 1:
+                break
+        assert calls == 1
+        fire.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await fire
+        # The mark was claimed (popped) at fire; a contained cancellation
+        # leaves no write-back behind.
+        assert env["plugin"]._pending == {}
+
+
 async def test_inert_before_start():
     """An observer fire on a plugin that never started does not raise and
     marks nothing (the guard is None-state and watch-based), and on_stop
@@ -328,14 +423,15 @@ async def test_inert_before_start():
 
 
 async def test_zero_disables():
-    """after=0: no watch is registered, so nothing can fire, and the
-    observer marks nothing while unwatched (no residue in the map)."""
+    """after=0: no watch is registered and _pending stays None — the state
+    model is two-valued (None = not marking, dict = marking), so nothing can
+    fire and nothing accumulates."""
     async with _warm_env(after=0) as env:
         conv = _window()
         _settle(env)
         await _compact(env, conv, "shrink")
         assert env["plugin"]._watch is None
-        assert CHANNEL not in env["plugin"]._pending
+        assert env["plugin"]._pending is None
         await env["clock"].advance(DEFAULT_PERIOD + 5)
         assert env["client"].chat.await_count == 0
 
@@ -383,9 +479,21 @@ async def test_nan_after_warns_and_uses_default(caplog):
     assert "cache_warm.after" in caplog.text
 
 
+async def test_huge_int_after_warns_and_uses_default(caplog):
+    """A YAML giant integer reaches math.isfinite's float conversion, which
+    raises OverflowError on an int too large for a double — the magnitude
+    cap fires first: warn naming the knob, default period, never raise (the
+    parse contract, on the input class that exists to absorb it)."""
+    after, attempts = _parse_warm_config({"cache_warm": {"after": 10**400}})
+    assert (after, attempts) == (300.0, 3)
+    assert "cache_warm.after" in caplog.text
+
+
 async def test_null_after_warns_and_uses_default(caplog):
     """Present-but-null (YAML ``after:`` with no value) reads as None, not
-    absence: warn naming the knob and use the default."""
+    absence: warn naming the knob and use the default. (The section-level
+    null is the exception: a bare ``cache_warm:`` reads as absent — the
+    docstring records the decision.)"""
     async with _warm_env(after=None) as env:
         conv = _window()
         _settle(env)
@@ -440,29 +548,6 @@ async def test_failed_warm_retries_then_drops_at_cap(caplog):
     assert "dropping" in caplog.text
 
 
-async def test_warm_restores_attribution_in_its_own_context():
-    """The finally reset, pinned where it is observable. The tracker's fire
-    loop runs in an isolated contextvar context, so an after-advance
-    assertion in the test context cannot see the set/reset pair — a direct
-    call runs the callback in the test's own context, where a missing reset
-    leaves the stage/channel/lease fields behind. Both paths: a successful
-    warm and a contained failure leave the baseline empty."""
-    async with _warm_env() as env:
-        conv = _window()
-        _settle(env)
-        await _compact(env, conv, "shrink")
-        await env["plugin"]._warm_if_pending(CHANNEL)
-        assert get_attribution() == {}
-    async with _warm_env(warm_fails=True) as env:
-        conv = _window()
-        _settle(env)
-        await _compact(env, conv, "shrink")
-        await env["plugin"]._warm_if_pending(CHANNEL)
-        assert get_attribution() == {}
-        # The failure was contained: the mark is kept for retry.
-        assert CHANNEL in env["plugin"]._pending
-
-
 async def test_max_attempts_one_drops_after_first_failure():
     """max_attempts=1: the first failure drops the mark — one call, ever."""
     async with _warm_env(warm_fails=True, max_attempts=1) as env:
@@ -507,14 +592,14 @@ async def test_zero_max_attempts_warns_and_uses_default(caplog):
 
 async def test_no_client_stays_inert(caplog):
     """llm.get_client() returning None: warn and register no watch — the
-    contract is non-registration (nothing armed, nothing can fire), and the
-    observer's watch-based guard leaves the map untouched."""
+    contract is non-registration (nothing armed, nothing can fire), and
+    _pending stays None: an inert start marks nothing."""
     async with _warm_env(client_none=True) as env:
         conv = _window()
         _settle(env)
         await _compact(env, conv, "shrink")
         assert env["plugin"]._watch is None
-        assert CHANNEL not in env["plugin"]._pending
+        assert env["plugin"]._pending is None
     assert "no LLM client" in caplog.text
 
 
@@ -546,3 +631,29 @@ async def test_mid_role_invalid_warns_and_defaults(caplog):
         if r.levelno >= logging.WARNING and "banana" in r.getMessage()
     ]
     assert named, "no warning naming the offending role value"
+
+
+async def test_warm_restores_attribution_in_its_own_context():
+    """The finally reset, pinned where it is observable. The tracker's fire
+    loop runs in an isolated contextvar context, so an after-advance
+    assertion in the test context cannot see the set/reset pair — a direct
+    call runs the callback in the test's own context, where a missing reset
+    leaves the stage/channel/lease fields behind. The baseline is asserted
+    empty before each call too: the captured state must be this warm's own
+    set/reset pair, not a leak from an earlier scope."""
+    async with _warm_env() as env:
+        conv = _window()
+        _settle(env)
+        await _compact(env, conv, "shrink")
+        assert get_attribution() == {}
+        await env["plugin"]._warm_if_pending(CHANNEL)
+        assert get_attribution() == {}
+    async with _warm_env(warm_fails=True) as env:
+        conv = _window()
+        _settle(env)
+        await _compact(env, conv, "shrink")
+        assert get_attribution() == {}
+        await env["plugin"]._warm_if_pending(CHANNEL)
+        assert get_attribution() == {}
+        # The failure was contained: the mark is kept for retry.
+        assert CHANNEL in env["plugin"]._pending

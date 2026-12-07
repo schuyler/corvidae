@@ -9,13 +9,16 @@ next turn would build, generation capped to one token, so the provider's KV
 cache is warm when the turn arrives.
 
 Payload fidelity is the point. The warm call is byte-identical to the real
-turn's: ``build_prompt`` on the live window with the same
-``mid_conversation_system_role`` resolution the agent applies (the public
-``MID_CONVERSATION_SYSTEM_ROLES`` contract), a client from
-``llm.get_client()`` with no stage — the default chat profile, the same
-borrow the agent makes — and ``extra_body={"max_tokens": 1}`` under the
+turn's: ``build_prompt`` on the marked window object — built late, at fire
+time — with the same ``mid_conversation_system_role`` resolution the agent
+applies (the public ``MID_CONVERSATION_SYSTEM_ROLES`` contract), a client
+from ``llm.get_client()`` with no stage (the default chat profile, the same
+borrow the agent makes), and ``extra_body={"max_tokens": 1}`` under the
 channel's ``lease_scope``. A warm whose payload differed would reap little
-or none of the cache it exists for.
+or none of the cache it exists for. The kernel creates ``channel.
+conversation`` once (lazy init under ``conversation is None``, agent.py) and
+never rebinds it to a different object, so the marked object stays the
+channel's window.
 
 Marker design: a side-effect observer on ``resolve_compaction`` (tryfirst;
 returns None — the resolve grammar says who compacts, and the hook's own
@@ -27,15 +30,15 @@ unchanged is dropped without a call. The mark is single-slot per channel:
 a later compaction supersedes an earlier unwarmed one.
 
 The verdict is an optimization gate, not a correctness gate. The payload is
-built late, from the live window, so a mutation the verdict misses (an
-in-place content edit at constant length — the kernel's compactor rebinds,
-and ordinary turn activity resets the idle clock anyway) costs a skipped
-warm, never a wrong one.
+built late from the marked window object, so a mutation the verdict misses
+(an in-place content edit at constant length — the kernel's compactor
+rebinds, and ordinary turn activity resets the idle clock anyway) costs a
+skipped warm, never a wrong one.
 
 Race semantics: the callback claims its mark (pop) at fire time. A
 compaction that lands while a warm is in flight installs a fresh mark, and
 the failed warm's write-back uses setdefault — the fresh mark survives, with
-its own attempt counter.
+its own attempt counter (a full retry budget for the newer event).
 
 Retries: the flag clears only on success. A failed warm keeps the flag and
 retries on the watch's repeat fire until ``cache_warm.max_attempts`` drops
@@ -76,6 +79,7 @@ from corvidae.attribution import (
 )
 from corvidae.hooks import CorvidaePlugin, get_dependency, hookimpl
 from corvidae.idle import IdleTracker, IdleWatch
+from corvidae.llm import LLMClient
 from corvidae.llm_plugin import LLMPlugin
 
 logger = logging.getLogger("corvidae.cache_warm")
@@ -86,6 +90,11 @@ DEFAULT_AFTER = 300.0
 #: Default bound on warm attempts per compaction before the mark is dropped.
 DEFAULT_MAX_ATTEMPTS = 3
 
+#: Plausibility cap on ``after`` in seconds (~31,700 years). It bounds the
+#: int before ``math.isfinite``'s float conversion, which raises
+#: OverflowError on an int too large for a double (a YAML giant integer).
+_MAX_PLAUSIBLE_AFTER_SECONDS = 1e12
+
 
 def _parse_warm_config(config: dict) -> tuple[float, int]:
     """Resolve ``cache_warm.after`` and ``cache_warm.max_attempts``.
@@ -93,6 +102,11 @@ def _parse_warm_config(config: dict) -> tuple[float, int]:
     Absent -> defaults; invalid -> warn naming the knob and use the default
     (log-and-default, never raise: a bad value must not block startup or the
     daemon's turns). bool is an int subclass; True is not a period or a count.
+    ``max_attempts: 0`` is invalid rather than a disable — the first attempt
+    still happens, and the disable knob is ``after``. A present-but-null
+    ``cache_warm:`` section reads as absent (a bare YAML key is the friendly
+    spelling of "no configuration"); a present-but-null *knob* value warns,
+    because a null there implies an intended value that did not parse.
     """
     block = config.get("cache_warm")
     if not isinstance(block, dict):
@@ -107,8 +121,9 @@ def _parse_warm_config(config: dict) -> tuple[float, int]:
     if (
         isinstance(after, bool)
         or not isinstance(after, (int, float))
-        or not math.isfinite(after)
         or after < 0
+        or after > _MAX_PLAUSIBLE_AFTER_SECONDS
+        or not math.isfinite(after)
     ):
         logger.warning(
             "cache_warm.after is not a non-negative finite number: %r; using %s",
@@ -159,8 +174,8 @@ class CacheWarmPlugin(CorvidaePlugin):
         _watch: The channel idle watch; live only while a warm-capable start
             registered it. The observer marks only while it is set.
         _pending: channel_id -> (conversation, marked_len, marked_ref,
-            attempts); None until on_start runs, and None again after on_stop
-            (inert before start, converging at stop).
+            attempts); None until an active start registers the watch, and
+            None again after on_stop (inert before start, converging at stop).
     """
 
     depends_on = frozenset({"idle", "llm"})
@@ -170,7 +185,7 @@ class CacheWarmPlugin(CorvidaePlugin):
         self._max_attempts: int = DEFAULT_MAX_ATTEMPTS
         self._mid_role: str = "system"
         self._idle: IdleTracker | None = None
-        self._client = None
+        self._client: LLMClient | None = None
         self._watch: IdleWatch | None = None
         self._pending: dict[str, tuple] | None = None
 
@@ -183,8 +198,13 @@ class CacheWarmPlugin(CorvidaePlugin):
 
     @hookimpl
     async def on_start(self, config: dict) -> None:
-        """Resolve the tracker and client, register the channel watch."""
-        self._pending = {}
+        """Resolve the tracker and client, register the channel watch.
+
+        ``_pending`` is populated only on the active path: a disabled or
+        no-client start leaves it None, so the state model stays two-valued
+        (None = not marking, dict = marking) and a future mark path that
+        checks only ``_pending`` cannot mark in an inert mode.
+        """
         if self._after <= 0:
             logger.info("cache_warm: disabled (cache_warm.after is 0)")
             return
@@ -196,6 +216,7 @@ class CacheWarmPlugin(CorvidaePlugin):
                 "cache_warm: no LLM client for the default profile; staying inert"
             )
             return
+        self._pending = {}
         self._watch = self._idle.watch_channels(
             self._after, self._warm_if_pending, name="cache-warm"
         )
@@ -228,7 +249,7 @@ class CacheWarmPlugin(CorvidaePlugin):
         time, when the window is settled.
 
         The guard is watch-based: no live watch means no mark — pre-start,
-        disabled, or no-client start all leave the map untouched.
+        disabled, and no-client starts all leave the map untouched.
         """
         if self._pending is None or self._watch is None:
             return None
@@ -258,9 +279,9 @@ class CacheWarmPlugin(CorvidaePlugin):
         # (length changed, or the list rebound) — that is the compaction's
         # signature. Unchanged means no compaction happened; the claim
         # already dropped the mark. This verdict is an optimization gate, not
-        # a correctness gate: the payload below is built late from the live
-        # window, so a missed in-place edit costs a skipped warm, never a
-        # wrong one.
+        # a correctness gate: the payload below is built late from the marked
+        # window object, so a missed in-place edit costs a skipped warm,
+        # never a wrong one.
         if conv.messages is marked_ref and len(conv.messages) == marked_len:
             return
         token = None
