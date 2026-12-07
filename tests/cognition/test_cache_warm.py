@@ -725,13 +725,16 @@ def test_boundary_values_accepted_silently(caplog):
 
 def test_just_over_cap_rejected(caplog):
     """One step past each cap is invalid, not accepted: the comparison is
-    inclusive at the bound, so an exclusive one turns this red."""
+    inclusive at the bound, so an exclusive one turns it red. Each knob is
+    parsed alone, so its warning must name its own knob — a swapped pair
+    of messages turns this red too."""
     with caplog.at_level(logging.WARNING, logger="corvidae.cache_warm"):
-        after, attempts = _parse_warm_config(
-            {"cache_warm": {"after": 1e13, "max_attempts": 1001}}
-        )
-    assert (after, attempts) == (DEFAULT_AFTER, DEFAULT_MAX_ATTEMPTS)
+        after, _ = _parse_warm_config({"cache_warm": {"after": 1e13}})
+    assert after == DEFAULT_AFTER
     assert "cache_warm.after is invalid" in caplog.text
+    with caplog.at_level(logging.WARNING, logger="corvidae.cache_warm"):
+        _, attempts = _parse_warm_config({"cache_warm": {"max_attempts": 1001}})
+    assert attempts == DEFAULT_MAX_ATTEMPTS
     assert "cache_warm.max_attempts is invalid" in caplog.text
 
 
