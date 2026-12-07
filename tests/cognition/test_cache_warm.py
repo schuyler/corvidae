@@ -286,13 +286,26 @@ async def test_warm_payload_matches_turn_construction():
         conv = _window(env["channel"])
         conv.tool_view = SimpleNamespace(schemas=schemas)
         env["channel"].pending_tool_call_ids = {"call_x"}
+        # The spy pins the build_prompt argument path directly: with plain
+        # rows the pending ids are invisible in the rendering, so an
+        # equality-only pin would survive a warm that passed frozenset().
+        seen = []
+        orig_build = conv.build_prompt
+
+        def spy(*args, **kwargs):
+            seen.append((args, kwargs))
+            return orig_build(*args, **kwargs)
+
+        conv.build_prompt = spy
         _settle(env)
         await _compact(env, conv)
         await env["clock"].advance(WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 1
         call = env["client"].chat.await_args
         assert call.kwargs.get("tools") == schemas
-        assert call.args[0] == conv.build_prompt(
+        assert seen[-1][0] == (frozenset({"call_x"}),)
+        assert seen[-1][1] == {"mid_conversation_system_role": "system"}
+        assert call.args[0] == orig_build(
             frozenset({"call_x"}), mid_conversation_system_role="system"
         )
         # An empty view converts to None — the same falsy-to-None the turn's
@@ -304,9 +317,7 @@ async def test_warm_payload_matches_turn_construction():
         assert env["client"].chat.await_count == 2
         call = env["client"].chat.await_args_list[-1]
         assert call.kwargs.get("tools") is None
-        assert call.args[0] == conv.build_prompt(
-            frozenset({"call_x"}), mid_conversation_system_role="system"
-        )
+        assert seen[-1][0] == (frozenset({"call_x"}),)
 
 
 async def test_uncompacted_turn_warms_nothing():
