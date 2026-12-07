@@ -27,8 +27,9 @@ it, and on a one-slot server the turn queues behind the warm.
 Bounds, stated: a warm skips rather than diverge — when the window's
 tool view is absent, or its generation lags the tool registry, the turn
 would build or re-narrow a different view and render a different
-prefix, so the warm is skipped (the registry plugin is read
-opportunistically: absent, there is nothing to go stale against).
+prefix, so the warm is skipped on any generation difference (the
+registry plugin is read opportunistically: absent, there is nothing
+to go stale against).
 The watch period is fixed when the watch arms; changing
 ``cache_warm.after`` (including enabling or disabling) needs a restart,
 and a start that went inert for lack of a client stays inert until
@@ -36,8 +37,8 @@ restart — a reload does not re-arm the watch. ``on_config_reload``
 re-reads the attempt cap live (the only knob that lands without a
 restart) and re-borrows the client, mirroring the agent's reload path;
 LLMPlugin does not swap clients on reload, so the re-borrow returns the
-same object in normal operation; it does not re-parse
-``cache_warm.after``, whose result it discards. Pending tool-call ids are
+same object in normal operation; it neither validates nor applies
+``cache_warm.after`` — the parsed period is always discarded. Pending tool-call ids are
 read at fire time; a result buffered between fire and the next turn
 diverges the prefix around the warm — the same divergence any idle-time
 state change causes.
@@ -261,10 +262,10 @@ class CacheWarmPlugin(CorvidaePlugin):
 
         The watch period is fixed when the watch arms — changing
         ``cache_warm.after``, including enabling or disabling, needs a
-        restart — so this handler does not parse or validate ``after``
-        at all: its result was always discarded (the armed watch keeps
-        its period), and re-warning the discarded parse on every config
-        change was noise. Validity is warned at start; a changed value
+        restart — so this handler neither validates nor applies
+        ``after``: its parsed value is always discarded (the armed watch
+        keeps its period), and re-warning a discarded parse on every
+        config change was noise. Validity is warned at start; a changed value
         is covered by the config watcher's restart-only warning (#408).
         Only the attempt cap lands live. The re-borrow mirrors the
         agent's reload path; LLMPlugin does not swap clients on reload,
@@ -389,7 +390,9 @@ class CacheWarmPlugin(CorvidaePlugin):
             # so a warm on this window would render a prefix the next
             # turn diverges from, and on a one-slot server would spend
             # a prefill it cannot reuse. Skip; the claimed mark dies
-            # with the skip. The registry plugin is read
+            # with the skip — the window stays cold until the next
+            # compaction marks it, and a view rebuilt by a later turn
+            # does not re-warm this one. The registry plugin is read
             # opportunistically (no depends_on): absent, there is
             # nothing to go stale against.
             logger.info(
