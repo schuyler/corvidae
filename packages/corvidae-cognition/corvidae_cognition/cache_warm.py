@@ -23,13 +23,26 @@ docstring prescribes this shape). It records
 ``(conversation, len, messages-ref, attempts)`` before the chain mutates
 the window; the footprint verdict — did the window actually shrink or
 rebind? — is made at warm-fire time, so a boundary that left the window
-unchanged is dropped without a call.
+unchanged is dropped without a call. The mark is single-slot per channel:
+a later compaction supersedes an earlier unwarmed one.
+
+The verdict is an optimization gate, not a correctness gate. The payload is
+built late, from the live window, so a mutation the verdict misses (an
+in-place content edit at constant length — the kernel's compactor rebinds,
+and ordinary turn activity resets the idle clock anyway) costs a skipped
+warm, never a wrong one.
+
+Race semantics: the callback claims its mark (pop) at fire time. A
+compaction that lands while a warm is in flight installs a fresh mark, and
+the failed warm's write-back uses setdefault — the fresh mark survives, with
+its own attempt counter.
 
 Retries: the flag clears only on success. A failed warm keeps the flag and
 retries on the watch's repeat fire until ``cache_warm.max_attempts`` drops
 it with a warning — the bound the core version's review asked for. The
 callback contains its own exceptions: the tracker re-arms only when the
-callback returns.
+callback returns. ``asyncio.CancelledError`` propagates by design —
+``on_stop`` cancels the watch, and swallowing cancellation would be wrong.
 
 Config:
     cache_warm:
@@ -37,7 +50,8 @@ Config:
                           # absent -> 300; 0 -> disabled; invalid -> warn
                           # and default (never raise)
       max_attempts: 3     # warm attempts per compaction before the mark is
-                          # dropped; invalid -> warn and default
+                          # dropped; invalid (including 0 — the disable knob
+                          # is `after`, not this) -> warn and default
 
 Knobs are read once at on_init and the client borrowed once at on_start;
 changes need a restart (v1 scope, as the core version had).
@@ -116,7 +130,9 @@ def _parse_warm_config(config: dict) -> tuple[float, int]:
 def _resolve_mid_role(config: dict) -> str:
     """Mirror of the agent's resolution of ``agent.mid_conversation_system_role``
     (corvidae.agent): an unsupported value warns and falls back to "system",
-    so the warm payload keeps matching what the next turn builds."""
+    so the warm payload keeps matching what the next turn builds. The public
+    tuple makes membership total — an unhashable config value compares by
+    ==, it cannot raise here."""
     agent_config = config.get("agent")
     if not isinstance(agent_config, dict):
         agent_config = {}
@@ -140,9 +156,11 @@ class CacheWarmPlugin(CorvidaePlugin):
         _mid_role: The resolved agent.mid_conversation_system_role.
         _idle: The kernel idle tracker, resolved in on_start.
         _client: The default-profile LLM client, borrowed in on_start.
-        _watch: The channel idle watch, live from on_start to on_stop.
+        _watch: The channel idle watch; live only while a warm-capable start
+            registered it. The observer marks only while it is set.
         _pending: channel_id -> (conversation, marked_len, marked_ref,
-            attempts); None until on_start runs (inert before it).
+            attempts); None until on_start runs, and None again after on_stop
+            (inert before start, converging at stop).
     """
 
     depends_on = frozenset({"idle", "llm"})
@@ -189,12 +207,18 @@ class CacheWarmPlugin(CorvidaePlugin):
 
     @hookimpl
     async def on_stop(self) -> None:
-        """Cancel the watch; clear pending marks."""
+        """Cancel the watch; discard pending marks.
+
+        Setting ``_pending`` to None converges an in-flight callback: its
+        write-back guard sees None and stops. A cancelled watch has no
+        future fires, and the observer marks nothing while unwatched.
+        """
         if self._watch is not None:
             self._watch.cancel()
             self._watch = None
         if self._pending is not None:
             self._pending.clear()
+            self._pending = None
 
     @hookimpl(tryfirst=True)
     async def resolve_compaction(self, channel, conversation, max_tokens):
@@ -202,8 +226,11 @@ class CacheWarmPlugin(CorvidaePlugin):
         runs. Returning None defers — the resolve grammar says who compacts.
         The footprint verdict (shrink or rebind?) is deferred to warm-fire
         time, when the window is settled.
+
+        The guard is watch-based: no live watch means no mark — pre-start,
+        disabled, or no-client start all leave the map untouched.
         """
-        if self._pending is None or self._after <= 0:
+        if self._pending is None or self._watch is None:
             return None
         self._pending[channel.id] = (
             conversation,
@@ -216,24 +243,31 @@ class CacheWarmPlugin(CorvidaePlugin):
     async def _warm_if_pending(self, channel_id: str) -> None:
         """The channel watch callback: warm a marked window, or drop the mark.
 
-        Never raises: the tracker re-arms only when the callback returns.
+        Claim semantics: the mark is popped at fire time, so a compaction
+        landing mid-warm installs a fresh mark the write-back cannot clobber
+        (setdefault, never overwrite). Never raises for a realistic failure:
+        the chat call, the attribution bookkeeping and the write-back are
+        contained, and the tracker re-arms only when the callback returns.
+        Cancellation propagates by design (``on_stop`` cancels the watch).
         """
-        entry = self._pending.get(channel_id) if self._pending else None
+        entry = self._pending.pop(channel_id, None) if self._pending else None
         if entry is None:
             return
         conv, marked_len, marked_ref, attempts = entry
         # Footprint check at fire time: the window the observer saw is gone
         # (length changed, or the list rebound) — that is the compaction's
-        # signature. Unchanged means no compaction happened; drop the mark.
+        # signature. Unchanged means no compaction happened; the claim
+        # already dropped the mark. This verdict is an optimization gate, not
+        # a correctness gate: the payload below is built late from the live
+        # window, so a missed in-place edit costs a skipped warm, never a
+        # wrong one.
         if conv.messages is marked_ref and len(conv.messages) == marked_len:
-            self._pending.pop(channel_id, None)
             return
-        if self._client is None:
-            return
-        attribution_token = set_attribution(
-            stage="cache_warm", channel_id=channel_id
-        )
+        token = None
         try:
+            token = set_attribution(
+                stage="cache_warm", channel_id=channel_id
+            )
             messages = conv.build_prompt(
                 mid_conversation_system_role=self._mid_role,
             )
@@ -242,7 +276,6 @@ class CacheWarmPlugin(CorvidaePlugin):
         except Exception as exc:
             attempts += 1
             if attempts >= self._max_attempts:
-                self._pending.pop(channel_id, None)
                 logger.warning(
                     "cache warm failed %d time(s) for channel %s; dropping "
                     "the mark (%s)",
@@ -251,7 +284,10 @@ class CacheWarmPlugin(CorvidaePlugin):
                     exc,
                 )
             else:
-                self._pending[channel_id] = (conv, marked_len, marked_ref, attempts)
+                if self._pending is not None:
+                    self._pending.setdefault(
+                        channel_id, (conv, marked_len, marked_ref, attempts)
+                    )
                 logger.warning(
                     "cache warm failed for channel %s (attempt %d/%d); will "
                     "retry (%s)",
@@ -261,11 +297,11 @@ class CacheWarmPlugin(CorvidaePlugin):
                     exc,
                 )
         else:
-            self._pending.pop(channel_id, None)
             logger.info(
                 "cache warm issued for channel %s (%d rows prefilled)",
                 channel_id,
                 len(messages),
             )
         finally:
-            reset_attribution(attribution_token)
+            if token is not None:
+                reset_attribution(token)
