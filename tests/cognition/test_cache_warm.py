@@ -440,6 +440,29 @@ async def test_failed_warm_retries_then_drops_at_cap(caplog):
     assert "dropping" in caplog.text
 
 
+async def test_warm_restores_attribution_in_its_own_context():
+    """The finally reset, pinned where it is observable. The tracker's fire
+    loop runs in an isolated contextvar context, so an after-advance
+    assertion in the test context cannot see the set/reset pair — a direct
+    call runs the callback in the test's own context, where a missing reset
+    leaves the stage/channel/lease fields behind. Both paths: a successful
+    warm and a contained failure leave the baseline empty."""
+    async with _warm_env() as env:
+        conv = _window()
+        _settle(env)
+        await _compact(env, conv, "shrink")
+        await env["plugin"]._warm_if_pending(CHANNEL)
+        assert get_attribution() == {}
+    async with _warm_env(warm_fails=True) as env:
+        conv = _window()
+        _settle(env)
+        await _compact(env, conv, "shrink")
+        await env["plugin"]._warm_if_pending(CHANNEL)
+        assert get_attribution() == {}
+        # The failure was contained: the mark is kept for retry.
+        assert CHANNEL in env["plugin"]._pending
+
+
 async def test_max_attempts_one_drops_after_first_failure():
     """max_attempts=1: the first failure drops the mark — one call, ever."""
     async with _warm_env(warm_fails=True, max_attempts=1) as env:
