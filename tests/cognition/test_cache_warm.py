@@ -42,9 +42,12 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, NonCallableMagicMock
 
+from _optional_extras import optional_extra
 from corvidae.context import ContextWindow
 from corvidae.llm_plugin import LLMPlugin
-from corvidae_cognition.cache_warm import CacheWarmPlugin
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.cache_warm import CacheWarmPlugin
 
 from fake_clock import install_kernel_clock
 
