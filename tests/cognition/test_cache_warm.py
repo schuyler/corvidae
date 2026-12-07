@@ -1,40 +1,12 @@
-"""CacheWarmPlugin — warm-on-idle prefill after compaction (corvidae issue #993).
+"""Tests for CacheWarmPlugin — warm-on-idle prefill after compaction (#993).
 
-Plugin rework of the core implementation (old head 1b818735,
-tests/test_agent_cache_warm.py). Schuyler ruled 2026-12-07: the core is meant
-to be lean, and the plugin lives in corvidae-cognition, close to the
-functionality it supports.
-
-Design commitments carried over from the core version, plus the review-pass
-additions (2026-12-07): the marker is a side-effect observer on
-resolve_compaction (tryfirst, returns None — the resolve grammar says who
-compacts, hooks.py:1418) recording (conversation, len, messages-ref,
-attempts); the footprint verdict (shrink or rebind) is deferred to warm-fire
-time; cache_warm.max_attempts bounds retries per compaction (the bound the
-core version's review hold asked for); cache_warm.after keeps the core's
-absent/zero/invalid knob semantics.
-
-Pins beyond call counts, per the reviews: exact call shape (messages
-positional, extra_body the only kwarg), payload provenance (the warm's
-messages equal what the live window builds now — late-build, same
-mid-role resolution), attribution during the call (stage, channel_id,
-lease_key) and its restoration in the callback's own context, the client
-borrow with no stage, a negative control on config warnings, the timing band
-around the default period, the claim/setdefault race (a compaction landing
-mid-warm keeps its fresh mark — asserted by contents and identity), the
-generation identity guard (a stop→restart write-back skips the new dict),
-on_stop convergence over an in-flight warm, cancellation propagating rather
-than being swallowed, the try boundary (a raising build_prompt is contained),
-the zero-cap and mid-role value pins, and the parse-contract pins (huge int
-both signs, bools, oversized knobs with the truncating log rendering).
-
-Harness: plugin-local — a _FakePM (register/get_plugin), the real IdleTracker
-on a FakeClock (install_kernel_clock), a real ContextWindow, and an LLMPlugin
-mock. Parked-warm tests block the fake chat call on an asyncio.Event the
-side effect sets on entry, awaited with a generous timeout (polling a call
-counter under load CI is a flake source). The channel is made quiet with
-note_activity/note_settled (the kernel normally feeds these from the
-agent's turn), then time advances past the watch period.
+The fixtures mirror the kernel's seams rather than re-inventing them: the
+compaction fixture fires the plugin's ``before_compaction`` handler and
+then applies the kernel's real ``replace_with_summary``, in the compactor's
+own order; the turn-activity fixture appends rows through the real
+``ContextWindow.append``. The chat double records kwargs so payload parity
+with the turn path is pin-able, and the idle harness drives the real
+``IdleTracker`` on a fake clock.
 """
 
 import asyncio
@@ -53,8 +25,9 @@ from corvidae.llm_plugin import LLMPlugin
 
 with optional_extra("corvidae_cognition"):
     from corvidae_cognition.cache_warm import (
+        DEFAULT_AFTER,
+        DEFAULT_MAX_ATTEMPTS,
         CacheWarmPlugin,
-        _log_value,
         _parse_warm_config,
         _resolve_mid_role,
     )
@@ -92,8 +65,20 @@ class _FakePM:
         return self._plugins.get(name)
 
 
-def _window():
-    """A real ContextWindow with a system prompt and three plain rows."""
+class _FakeChannel:
+    """The kernel's Channel shape the mark holds: an id, the conversation
+    (set at lazy init, None before and after teardown), and the pending
+    tool-call ids the warm payload mirrors."""
+
+    def __init__(self):
+        self.id = CHANNEL
+        self.conversation = None
+        self.pending_tool_call_ids = set()
+
+
+def _window(channel):
+    """A real ContextWindow wired to the fake channel the way the kernel's
+    lazy init leaves it (``channel.conversation = conv``)."""
     conv = ContextWindow(CHANNEL)
     conv.system_prompt = "You are a test agent."
     conv.messages = [
@@ -101,6 +86,7 @@ def _window():
         {"role": "assistant", "content": "answer"},
         {"role": "user", "content": "second"},
     ]
+    channel.conversation = conv
     return conv
 
 
@@ -122,11 +108,11 @@ async def _warm_env(
     leaves the key out. ``warm_fails`` makes every chat call raise;
     ``chat_side_effect`` replaces the chat behavior (the race tests block on
     an event) — the two are mutually exclusive; entering with both raises
-    (the check runs at enter, not at call).
-    ``capture`` is a list the chat side effect appends ``get_attribution()``
-    to, per call. ``client_none`` makes llm.get_client() return None.
-    ``agent_cfg`` is the ``agent:`` section (the mid_conversation_system_role
-    mirror). ``start=False`` leaves the plugin unstarted (the inert test).
+    (the check runs at enter, not at call). ``capture`` is a list the chat
+    side effect appends ``get_attribution()`` to, per call. ``client_none``
+    makes llm.get_client() return None. ``agent_cfg`` is the ``agent:``
+    section (the mid_conversation_system_role mirror). ``start=False``
+    leaves the plugin unstarted (the inert test).
     """
     if chat_side_effect is not None and warm_fails:
         raise ValueError(
@@ -162,13 +148,14 @@ async def _warm_env(
         config["agent"] = agent_cfg
 
     plugin = CacheWarmPlugin()
+    channel = _FakeChannel()
     await plugin.on_init(pm, config)
     if start:
         await plugin.on_start(config)
 
     env = {
         "plugin": plugin, "pm": pm, "clock": clock, "tracker": tracker,
-        "client": client, "llm": llm, "config": config,
+        "client": client, "llm": llm, "config": config, "channel": channel,
     }
     try:
         yield env
@@ -186,27 +173,29 @@ def _settle(env):
     """Make CHANNEL tracked and quiet, arming the watch at settle + period.
 
     The kernel normally feeds these from the agent's turn; a plugin-local
-    harness pushes them by hand (idle.py note_activity/note_settled).
+    harness pushes them by hand (note_activity/note_settled).
     """
     env["tracker"].note_activity(CHANNEL)
     env["tracker"].note_settled(CHANNEL)
 
 
-async def _compact(env, conv, kind):
-    """Dispatch resolve_compaction to the plugin's observer as the kernel
-    would (kwargs and all), then apply the compaction's footprint to the
-    window: ``shrink`` drops a row, ``rebind`` rebinds the list to a copy,
-    ``none`` leaves it untouched. The observer runs first, like tryfirst in
-    the real chain."""
+async def _compact(env, conv, retain_count=1):
+    """Run the compaction seams as the kernel does: fire the plugin's
+    ``before_compaction`` — which the compactor fires after its summary
+    succeeded and before the window head is replaced — then apply the
+    kernel's real ``replace_with_summary``, which tags the summary row
+    itself."""
     plugin = env["plugin"]
-    channel = SimpleNamespace(id=CHANNEL)
-    await plugin.resolve_compaction(
-        channel=channel, conversation=conv, max_tokens=1000
+    channel = env["channel"]
+    await plugin.before_compaction(
+        channel=channel,
+        compacted_ids=[],
+        cut=len(conv.messages) - retain_count,
     )
-    if kind == "shrink":
-        conv.messages.pop(0)
-    elif kind == "rebind":
-        conv.messages = list(conv.messages)
+    conv.replace_with_summary(
+        {"role": "assistant", "content": "SUMMARY: earlier exchange."},
+        retain_count,
+    )
 
 
 async def _drive_to_quiescence(env, max_rounds=20):
@@ -214,9 +203,9 @@ async def _drive_to_quiescence(env, max_rounds=20):
 
     The cap behavior stays pinned without making the retry cadence (re-arm
     timing vs advance width vs boundary-inclusive dispatch) load-bearing on
-    arithmetic — pass-4 finding B. Exhaustion is an error, not a return: a
-    truncated run that happened to land on the expected total would
-    otherwise be indistinguishable from convergence (pass-6 finding).
+    arithmetic. Exhaustion is an error, not a return: a truncated run that
+    happened to land on the expected total would otherwise be
+    indistinguishable from convergence.
     """
     prev = -1
     stagnant = 0
@@ -233,30 +222,40 @@ async def _drive_to_quiescence(env, max_rounds=20):
     )
 
 
-async def test_warm_call_after_compaction_shrink(caplog):
-    """A compaction that shrinks the window marks the channel; the quiet tick
-    past the period issues the prefill-only call, and the flag clears so the
-    following tick does not re-warm. This test carries the shape pins: exact
-    kwargs, payload provenance, attribution during and after the call, the
-    no-stage client borrow, and the negative control on config warnings."""
+# ---------------------------------------------------------------- behavior
+
+
+async def test_warm_call_after_compaction(caplog):
+    """A compaction marks the channel; the quiet tick past the period issues
+    the prefill-only call, and the mark clears so the following tick does
+    not re-warm. This test carries the shape pins: exact kwargs, payload
+    provenance, attribution during and after the call, the no-stage client
+    borrow, and the negative control on config warnings."""
     capture = []
     async with _warm_env(capture=capture) as env:
-        conv = _window()
+        conv = _window(env["channel"])
         _settle(env)
-        await _compact(env, conv, "shrink")
+        await _compact(env, conv)
         await env["clock"].advance(WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 1
         call = env["client"].chat.await_args
-        # Exact call shape: messages positional; extra_body the only kwarg.
-        assert set(call.kwargs) == {"extra_body"}
+        # Exact call shape: messages positional; tools and extra_body the
+        # kwargs — the turn path sends tools= too (schemas or None), so a
+        # warm without the kwarg diverges from the turn's prefix.
+        assert set(call.kwargs) == {"tools", "extra_body"}
         assert call.kwargs.get("extra_body") == {"max_tokens": 1}
+        # A fresh window carries no tool view: the conversion the turn's
+        # request builder makes (empty -> None) applies here too.
+        assert call.kwargs.get("tools") is None
         # Payload provenance: the warm's messages are exactly what the live
-        # window builds now — late-build, same mid-role resolution the turn
-        # uses, nothing stale.
+        # window builds now — late-build from the settled window, the
+        # channel's pending ids, the same mid-role resolution the turn uses.
         assert call.args[0] == conv.build_prompt(
-            mid_conversation_system_role="system"
+            frozenset(env["channel"].pending_tool_call_ids),
+            mid_conversation_system_role="system",
         )
-        # The warm left the conversation history untouched (post-shrink: 2).
+        # The warm left the conversation history untouched (post-compaction:
+        # summary + retained row).
         assert len(conv.messages) == 2
         # Attribution during the call: stage, channel, lease key.
         assert capture == [
@@ -268,60 +267,129 @@ async def test_warm_call_after_compaction_shrink(caplog):
         env["llm"].get_client.assert_called_once_with()
         # No warning on the default valid path (negative control).
         assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
-        # The successful warm popped the pending flag itself.
+        # The successful warm popped its mark itself.
         assert CHANNEL not in env["plugin"]._pending
-        # Flag cleared: the repeat re-arm fires but finds nothing pending.
+        # Mark cleared: the repeat re-arm fires but finds nothing pending.
         await env["clock"].advance(WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 1
 
 
-async def test_no_warm_without_compaction():
-    """No observer fire means no mark: quiet ticks past the period issue no
-    warm call."""
+async def test_warm_payload_matches_turn_construction():
+    """The parity pin: with a tool view and pending ids, the warm's call
+    carries the same tools schemas and the same build_prompt arguments the
+    turn path uses — the rendered prefix matches, so the server's cache is
+    reused rather than replaced. The empty-schemas conversion is pinned in
+    the same test: an empty view renders as tools=None, exactly as the
+    turn's request builder converts it."""
+    schemas = [{"type": "function", "function": {"name": "test_tool"}}]
     async with _warm_env() as env:
+        conv = _window(env["channel"])
+        conv.tool_view = SimpleNamespace(schemas=schemas)
+        env["channel"].pending_tool_call_ids = {"call_x"}
         _settle(env)
+        await _compact(env, conv)
+        await env["clock"].advance(WATCH_PERIOD + 5)
+        assert env["client"].chat.await_count == 1
+        call = env["client"].chat.await_args
+        assert call.kwargs.get("tools") == schemas
+        assert call.args[0] == conv.build_prompt(
+            frozenset({"call_x"}), mid_conversation_system_role="system"
+        )
+        # An empty view converts to None — the same falsy-to-None the turn's
+        # request builder applies — and the pending ids still reach the
+        # payload.
+        conv.tool_view = SimpleNamespace(schemas=[])
+        await _compact(env, conv)
+        await env["clock"].advance(WATCH_PERIOD + 5)
+        assert env["client"].chat.await_count == 2
+        call = env["client"].chat.await_args_list[-1]
+        assert call.kwargs.get("tools") is None
+        assert call.args[0] == conv.build_prompt(
+            frozenset({"call_x"}), mid_conversation_system_role="system"
+        )
+
+
+async def test_uncompacted_turn_warms_nothing():
+    """The regression pin for the warm-after-every-turn failure: a turn
+    appends its rows and the channel goes quiet — with no compaction, no
+    mark exists and no warm fires, at any number of quiet ticks. The rows
+    go through the real append, so the fire-time shape of an uncompacted
+    turn (longer window than at any earlier observation) is the real one."""
+    async with _warm_env() as env:
+        conv = _window(env["channel"])
+        conv.append({"role": "user", "content": "hi"})
+        conv.append({"role": "assistant", "content": "reply"})
+        _settle(env)
+        assert env["plugin"]._pending == {}
+        await env["clock"].advance(WATCH_PERIOD + 5)
+        assert env["client"].chat.await_count == 0
         await env["clock"].advance(WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 0
 
 
-async def test_mark_dropped_when_window_unchanged():
-    """The observer marked, the window never changed, and the warm-fire
-    drops the mark without calling. The premise assertion between compact
-    and advance is what makes this pin the drop path rather than the
-    no-mark path — without it the body also passes when the observer never
-    marked (pass-6 finding)."""
+async def test_torn_down_channel_drops_mark():
+    """A channel torn down between mark and fire (conversation None at
+    fire time) drops its mark without a call and without raising — the
+    window the mark was for no longer exists to warm."""
     async with _warm_env() as env:
-        conv = _window()
+        conv = _window(env["channel"])
         _settle(env)
-        await _compact(env, conv, "none")
-        # The premise: the mark exists before the fire.
+        await _compact(env, conv)
         assert CHANNEL in env["plugin"]._pending
+        env["channel"].conversation = None
         await env["clock"].advance(WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 0
         assert CHANNEL not in env["plugin"]._pending
-        # Dropped: later ticks stay quiet.
+
+
+async def test_config_reload_reborrows_client():
+    """A reload re-borrows the client: the next warm goes to the client the
+    LLM plugin now hands out, not the one borrowed at start."""
+    async with _warm_env() as env:
+        conv = _window(env["channel"])
+        _settle(env)
+        await _compact(env, conv)
+        replacement = MagicMock()
+        replacement.chat = AsyncMock(return_value=None)
+        env["llm"].get_client.return_value = replacement
+        await env["plugin"].on_config_reload(env["config"])
         await env["clock"].advance(WATCH_PERIOD + 5)
+        assert replacement.chat.await_count == 1
         assert env["client"].chat.await_count == 0
 
 
-async def test_rebind_same_length_warms():
-    """A net-zero compaction rewrite (rebind, same row count) still warms:
-    the identity clause catches the rebind where a length comparison would
-    not. replace_with_summary always rebinds. The fixture keeps the rows
-    content-equal, so an ==-based identity check would treat this as
-    unchanged and fail here — the pin is on `is`, not `==`."""
+async def test_config_reload_keeps_client_when_gone(caplog):
+    """A reload whose get_client() returns None keeps the previous client
+    and warns — the warm keeps working on the borrowed client rather than
+    going inert mid-flight."""
     async with _warm_env() as env:
-        conv = _window()
+        conv = _window(env["channel"])
         _settle(env)
-        ref_before = conv.messages
-        await _compact(env, conv, "rebind")
-        # The fixture premise the pin rests on (pass-6 finding): a new list
-        # object whose contents still compare equal — `is` distinguishes
-        # them, `==` would not.
-        assert conv.messages == ref_before
-        assert conv.messages is not ref_before
+        await _compact(env, conv)
+        env["llm"].get_client.return_value = None
+        with caplog.at_level(logging.WARNING, logger="corvidae.cache_warm"):
+            await env["plugin"].on_config_reload(env["config"])
         await env["clock"].advance(WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 1
+    assert "no LLM client after reload" in caplog.text
+
+
+async def test_config_reload_rereads_knobs():
+    """A reload re-reads the knobs: max_attempts=1 lands without a restart,
+    so the first failure drops the mark."""
+    async with _warm_env(warm_fails=True) as env:
+        conv = _window(env["channel"])
+        _settle(env)
+        await env["plugin"].on_config_reload(
+            {"cache_warm": {"after": WATCH_PERIOD, "max_attempts": 1}}
+        )
+        await _compact(env, conv)
+        await env["clock"].advance(WATCH_PERIOD + 5)
+        assert env["client"].chat.await_count == 1
+        assert CHANNEL not in env["plugin"]._pending
+
+
+# ------------------------------------------------------------------ races
 
 
 async def test_compaction_during_inflight_warm_keeps_newer_mark(caplog):
@@ -345,33 +413,30 @@ async def test_compaction_during_inflight_warm_keeps_newer_mark(caplog):
             raise RuntimeError("warm boom")
 
     async with _warm_env(chat_side_effect=slow_chat) as env:
-        conv = _window()
+        conv = _window(env["channel"])
         _settle(env)
-        await _compact(env, conv, "shrink")
-        ref_after_shrink = conv.messages
+        await _compact(env, conv)
         fire1 = asyncio.create_task(env["clock"].advance(WATCH_PERIOD + 5))
-        await asyncio.wait_for(parked.wait(), 10)
+        await asyncio.wait_for(parked.wait(), PARK_TIMEOUT)
         assert calls == 1
         # A second compaction lands while the first warm is in flight.
-        await _compact(env, conv, "rebind")
+        await _compact(env, conv)
         gate.set()
         await fire1
-        # The failed write-back did not clobber the fresh mark: it kept its
-        # own generation — the window ref the observer saw at compact time,
-        # the length then current, and its own attempt counter (0).
+        # The failed write-back did not clobber the fresh mark: the mark
+        # kept its own generation — the channel object and its fresh
+        # attempt counter (0), installed by the second before_compaction.
         entry = env["plugin"]._pending.get(CHANNEL)
         assert entry is not None
-        assert entry[0] is conv
-        assert entry[1] == 2
-        assert entry[2] is ref_after_shrink
-        assert entry[3] == 0
+        assert entry[0] is env["channel"]
+        assert entry[1] == 0
         # The fresh mark warms on the next fire.
         await env["clock"].advance(WATCH_PERIOD + 5)
         assert calls == 2
         assert CHANNEL not in env["plugin"]._pending
         # The failed warm's write-back no-op'd against the fresh mark, and
         # its warning says so instead of promising a retry of a discarded
-        # mark (pass-5 precision fix).
+        # mark.
         assert any(
             "newer mark" in r.getMessage()
             for r in caplog.records
@@ -379,47 +444,11 @@ async def test_compaction_during_inflight_warm_keeps_newer_mark(caplog):
         )
 
 
-async def test_writeback_after_restart_skips_new_generation():
-    """The identity guard: a warm parked across on_stop → on_start (same
-    instance, a fresh _pending dict) must not write its stale mark into the
-    new generation. An `is not None` guard sees the fresh dict as writable;
-    the identity comparison against the captured _pending generation — the dict the claim came from — skips it, and the new
-    generation stays empty."""
-    gate = asyncio.Event()
-    parked = asyncio.Event()
-    calls = 0
-
-    async def slow_chat(messages, **kwargs):
-        nonlocal calls
-        calls += 1
-        parked.set()
-        await gate.wait()
-        raise RuntimeError("warm boom")
-
-    async with _warm_env(chat_side_effect=slow_chat) as env:
-        conv = _window()
-        await _compact(env, conv, "shrink")
-        fire = asyncio.create_task(env["plugin"]._warm_if_pending(CHANNEL))
-        await asyncio.wait_for(parked.wait(), 10)
-        # Stop, then start again: a fresh _pending dict and a fresh watch.
-        await env["plugin"].on_stop()
-        await env["plugin"].on_start(env["config"])
-        gate.set()
-        # The in-flight callback completes; its failure is contained.
-        await fire
-        assert calls == 1
-        # The stale write-back skipped: the new generation stayed empty.
-        assert env["plugin"]._pending == {}
-
-
-async def test_stop_during_inflight_warm_converges():
-    """on_stop while a warm is parked at the chat call: the write-back sees
-    the claimed dict is no longer current and stops — no exception replacing
-    the contained failure, and no mark resurrected after on_stop. The
-    callback is called directly, not through the clock: exceptions that
-    escape the plugin propagate to FakeClock, which logs them (idle.py
-    _fire), so a fire-task path would pass against a guardless write-back —
-    the direct call makes the callback's own exceptions visible."""
+async def test_writeback_after_restart_skips_new_generation(caplog):
+    """A mark claimed before a stop→restart cycle is never written into the
+    new generation's dict: the write-back compares generations by identity
+    and drops the stale mark with a warning naming why. The callback is
+    called directly, for the same visibility reason as the stop test."""
     gate = asyncio.Event()
     parked = asyncio.Event()
     calls = 0
@@ -432,11 +461,52 @@ async def test_stop_during_inflight_warm_converges():
         raise RuntimeError("warm boom")
 
     async with _warm_env(chat_side_effect=parked_chat) as env:
-        conv = _window()
+        conv = _window(env["channel"])
         _settle(env)
-        await _compact(env, conv, "shrink")
+        await _compact(env, conv)
         fire = asyncio.create_task(env["plugin"]._warm_if_pending(CHANNEL))
-        await asyncio.wait_for(parked.wait(), 10)
+        await asyncio.wait_for(parked.wait(), PARK_TIMEOUT)
+        assert calls == 1
+        await env["plugin"].on_stop()
+        await env["plugin"].on_start(env["config"])
+        gate.set()
+        await fire
+        assert calls == 1
+        # The new generation's dict is empty: the stale write-back was
+        # dropped, not written.
+        assert env["plugin"]._pending == {}
+        assert any(
+            "generation changed" in r.getMessage()
+            for r in caplog.records
+            if r.levelno >= logging.WARNING
+        )
+
+
+async def test_stop_during_inflight_warm_converges():
+    """on_stop while a warm is parked at the chat call: the write-back sees
+    the claimed dict is no longer current and stops — no exception replacing
+    the contained failure, and no mark resurrected after on_stop. The
+    callback is called directly, not through the clock: exceptions that
+    escape the plugin propagate to the fake clock, which logs them, so a
+    fire-task path would pass against a guardless write-back — the direct
+    call makes the callback's own exceptions visible."""
+    gate = asyncio.Event()
+    parked = asyncio.Event()
+    calls = 0
+
+    async def parked_chat(messages, **kwargs):
+        nonlocal calls
+        calls += 1
+        parked.set()
+        await gate.wait()
+        raise RuntimeError("warm boom")
+
+    async with _warm_env(chat_side_effect=parked_chat) as env:
+        conv = _window(env["channel"])
+        _settle(env)
+        await _compact(env, conv)
+        fire = asyncio.create_task(env["plugin"]._warm_if_pending(CHANNEL))
+        await asyncio.wait_for(parked.wait(), PARK_TIMEOUT)
         assert calls == 1
         # Teardown happens mid-warm: the watch is cancelled and _pending
         # goes None while the callback is suspended at the gate.
@@ -469,11 +539,11 @@ async def test_cancellation_propagates_not_swallowed():
         return None
 
     async with _warm_env(chat_side_effect=parked_chat) as env:
-        conv = _window()
+        conv = _window(env["channel"])
         _settle(env)
-        await _compact(env, conv, "shrink")
+        await _compact(env, conv)
         fire = asyncio.create_task(env["plugin"]._warm_if_pending(CHANNEL))
-        await asyncio.wait_for(parked.wait(), 10)
+        await asyncio.wait_for(parked.wait(), PARK_TIMEOUT)
         assert calls == 1
         fire.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -489,27 +559,29 @@ async def test_payload_build_failure_is_contained():
     payload build that ran outside the try would escape containment, and
     this direct call would raise."""
     async with _warm_env() as env:
-        conv = _window()
+        conv = _window(env["channel"])
 
-        def boom(**kwargs):
+        def boom(*args, **kwargs):
             raise RuntimeError("build boom")
 
         conv.build_prompt = boom
-        await _compact(env, conv, "shrink")
+        await _compact(env, conv)
         await env["plugin"]._warm_if_pending(CHANNEL)
         assert CHANNEL in env["plugin"]._pending
         assert get_attribution() == {}
 
 
+# ------------------------------------------------------------- inert modes
+
+
 async def test_inert_before_start():
-    """An observer fire on a plugin that never started does not raise and
-    marks nothing (the guard is None-state and watch-based), and on_stop
-    stays safe — the harness teardown calls it."""
+    """A before_compaction fire on a plugin that never started does not
+    raise and marks nothing (the guard is the None-state of _pending), and
+    on_stop stays safe — the harness teardown calls it."""
     async with _warm_env(start=False) as env:
-        conv = _window()
-        channel = SimpleNamespace(id=CHANNEL)
-        await env["plugin"].resolve_compaction(
-            channel=channel, conversation=conv, max_tokens=1000
+        _window(env["channel"])
+        await env["plugin"].before_compaction(
+            channel=env["channel"], compacted_ids=[], cut=2
         )
         assert env["plugin"]._pending is None
         assert env["plugin"]._watch is None
@@ -517,179 +589,145 @@ async def test_inert_before_start():
 
 async def test_zero_disables():
     """after=0: no watch is registered and _pending stays None — the state
-    model is two-valued (None = not marking, dict = marking), so nothing can
-    fire and nothing accumulates."""
+    model is two-valued (None = not marking, dict = marking), so nothing
+    can fire and nothing accumulates, marks included."""
     async with _warm_env(after=0) as env:
-        conv = _window()
+        conv = _window(env["channel"])
         _settle(env)
-        await _compact(env, conv, "shrink")
+        await _compact(env, conv)
         assert env["plugin"]._watch is None
         assert env["plugin"]._pending is None
         await env["clock"].advance(DEFAULT_PERIOD + 5)
         assert env["client"].chat.await_count == 0
 
 
-async def test_invalid_after_warns_and_uses_default(caplog):
-    """A non-numeric period warns naming the knob and falls back to the
-    default period (300 s), never raises. The advance band (299, 301] pins
-    the fallback to the default within a tick."""
-    async with _warm_env(after="not-a-number") as env:
-        conv = _window()
+async def test_no_client_stays_inert(caplog):
+    """llm.get_client() returning None: warn and register no watch — the
+    contract is non-registration (nothing armed, nothing can fire), and
+    _pending stays None: an inert start marks nothing."""
+    async with _warm_env(client_none=True) as env:
+        conv = _window(env["channel"])
         _settle(env)
-        await _compact(env, conv, "shrink")
-        await env["clock"].advance(DEFAULT_PERIOD - 1)
+        await _compact(env, conv)
+        assert env["plugin"]._watch is None
+        assert env["plugin"]._pending is None
+        # Nothing armed: a quiet tick past the default period finds nothing
+        # to fire and issues no call.
+        await env["clock"].advance(DEFAULT_PERIOD + 5)
         assert env["client"].chat.await_count == 0
-        await env["clock"].advance(2)
-        assert env["client"].chat.await_count == 1
-    assert "cache_warm.after" in caplog.text
+    assert "no LLM client" in caplog.text
 
 
-async def test_negative_after_warns_and_uses_default(caplog):
-    """A negative period is invalid config: warn naming the knob and fall
-    back to the default period — never raise, never silently disable."""
-    async with _warm_env(after=-5) as env:
-        conv = _window()
-        _settle(env)
-        await _compact(env, conv, "shrink")
-        await env["clock"].advance(DEFAULT_PERIOD - 1)
-        assert env["client"].chat.await_count == 0
-        await env["clock"].advance(2)
-        assert env["client"].chat.await_count == 1
-    assert "cache_warm.after" in caplog.text
+# ------------------------------------------------------------- config parse
 
 
-async def test_nan_after_warns_and_uses_default(caplog):
-    """NaN is not a finite number: warn and default (the isfinite branch),
-    so a YAML .nan cannot silently disable or register a broken period."""
-    async with _warm_env(after=float("nan")) as env:
-        conv = _window()
-        _settle(env)
-        await _compact(env, conv, "shrink")
-        await env["clock"].advance(DEFAULT_PERIOD - 1)
-        assert env["client"].chat.await_count == 0
-        await env["clock"].advance(2)
-        assert env["client"].chat.await_count == 1
-    assert "cache_warm.after" in caplog.text
+def test_absent_section_uses_defaults(caplog):
+    """No cache_warm section: defaults, and no warning — absence is the
+    normal state, not an error."""
+    with caplog.at_level(logging.WARNING, logger="corvidae.cache_warm"):
+        after, attempts = _parse_warm_config({})
+    assert (after, attempts) == (DEFAULT_AFTER, DEFAULT_MAX_ATTEMPTS)
+    assert not caplog.records
 
 
-async def test_huge_int_after_warns_and_uses_default(caplog):
-    """A YAML giant integer reaches math.isfinite's float conversion, which
-    raises OverflowError on an int too large for a double — the magnitude
-    cap short-circuits first: warn naming the knob, default period, never
-    raise (the parse contract, on the input class that exists to absorb it).
-    The huge negative takes the after < 0 branch (int comparisons are exact,
-    no conversion) and warns the same way."""
-    after, attempts = _parse_warm_config({"cache_warm": {"after": 10**400}})
-    assert (after, attempts) == (300.0, 3)
-    after2, attempts2 = _parse_warm_config({"cache_warm": {"after": -(10**400)}})
-    assert (after2, attempts2) == (300.0, 3)
-    assert caplog.text.count("cache_warm.after") == 2
+def test_null_section_reads_as_absent(caplog):
+    """A bare ``cache_warm:`` key (YAML null) is the friendly spelling of
+    "no configuration": defaults, no warning."""
+    with caplog.at_level(logging.WARNING, logger="corvidae.cache_warm"):
+        after, attempts = _parse_warm_config({"cache_warm": None})
+    assert (after, attempts) == (DEFAULT_AFTER, DEFAULT_MAX_ATTEMPTS)
+    assert not caplog.records
 
 
-async def test_bool_knobs_warn_and_use_defaults(caplog):
-    """bool is an int subclass: after: true / max_attempts: true are
-    intended values that did not parse — warn naming each knob and use the
-    defaults (True would otherwise arm a 1-second period and a 1-attempt
-    cap)."""
-    after, attempts = _parse_warm_config(
-        {"cache_warm": {"after": True, "max_attempts": True}}
-    )
-    assert (after, attempts) == (300.0, 3)
-    assert "cache_warm.after" in caplog.text
-    assert "cache_warm.max_attempts" in caplog.text
+def test_null_knob_warns_and_uses_default(caplog):
+    """A present-but-null knob value warns: a null there implies an intended
+    value that did not parse, unlike a null section."""
+    with caplog.at_level(logging.WARNING, logger="corvidae.cache_warm"):
+        after, attempts = _parse_warm_config({"cache_warm": {"after": None}})
+    assert (after, attempts) == (DEFAULT_AFTER, DEFAULT_MAX_ATTEMPTS)
+    assert "cache_warm.after is invalid" in caplog.text
 
 
-async def test_oversized_knobs_warn_and_use_defaults(caplog):
-    """The plausibility caps: after=1e13 and max_attempts=10**9 validate as
-    types but not as periods/counts — warn and default. A giant int whose
-    repr would raise inside logging's record formatting (10**5000, beyond
-    sys.get_int_max_str_digits) still warns: the record carries the
-    bit_length instead of dying in handleError."""
-    after, attempts = _parse_warm_config({"cache_warm": {"after": 1e13}})
-    assert (after, attempts) == (300.0, 3)
-    assert "cache_warm.after" in caplog.text
+def test_invalid_after_warns_and_uses_default(caplog):
+    """A non-number ``after`` warns naming the knob and the fallback, and
+    the value itself is not echoed — the operator reads their own config;
+    echoing it is how a giant YAML integer would land in a log line."""
+    with caplog.at_level(logging.WARNING, logger="corvidae.cache_warm"):
+        after, attempts = _parse_warm_config(
+            {"cache_warm": {"after": "banana"}}
+        )
+    assert (after, attempts) == (DEFAULT_AFTER, DEFAULT_MAX_ATTEMPTS)
+    assert "cache_warm.after is invalid" in caplog.text
+    assert "banana" not in caplog.text
+
+
+def test_negative_after_warns_and_uses_default(caplog):
+    with caplog.at_level(logging.WARNING, logger="corvidae.cache_warm"):
+        after, _ = _parse_warm_config({"cache_warm": {"after": -5}})
+    assert after == DEFAULT_AFTER
+    assert "cache_warm.after is invalid" in caplog.text
+
+
+def test_nonfinite_after_warns_and_uses_default(caplog):
+    """YAML produces NaN and infinity as floats; both are invalid periods
+    and both warn rather than reaching the watch."""
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        with caplog.at_level(logging.WARNING, logger="corvidae.cache_warm"):
+            after, _ = _parse_warm_config({"cache_warm": {"after": bad}})
+        assert after == DEFAULT_AFTER
+        assert "cache_warm.after is invalid" in caplog.text
+
+
+def test_huge_int_after_warns_and_uses_default(caplog):
+    """YAML integers are arbitrary precision. A giant one is caught by the
+    exact comparison before any float conversion — converting it would
+    raise OverflowError inside startup — and warns like any other invalid
+    value."""
+    with caplog.at_level(logging.WARNING, logger="corvidae.cache_warm"):
+        after, attempts = _parse_warm_config(
+            {"cache_warm": {"after": 10**400, "max_attempts": 10**400}}
+        )
+    assert (after, attempts) == (DEFAULT_AFTER, DEFAULT_MAX_ATTEMPTS)
+    assert "cache_warm.after is invalid" in caplog.text
+    assert "cache_warm.max_attempts is invalid" in caplog.text
+
+
+def test_oversized_knobs_warn_and_use_defaults(caplog):
+    """The caps: a period past ~31,700 years cannot fire within a daemon
+    lifetime, and the attempt cap is the spend guard on a failing warm.
+    Both ends of each boundary are pinned: the cap value itself is valid,
+    one past it is not."""
+    with caplog.at_level(logging.WARNING, logger="corvidae.cache_warm"):
+        after, attempts = _parse_warm_config(
+            {"cache_warm": {"after": 1e13, "max_attempts": 1001}}
+        )
+    assert (after, attempts) == (DEFAULT_AFTER, DEFAULT_MAX_ATTEMPTS)
+    assert "cache_warm.after is invalid" in caplog.text
+    assert "cache_warm.max_attempts is invalid" in caplog.text
     caplog.clear()
-    after, attempts = _parse_warm_config({"cache_warm": {"max_attempts": 10**9}})
-    assert (after, attempts) == (300.0, 3)
-    assert "cache_warm.max_attempts" in caplog.text
-    caplog.clear()
-    after, attempts = _parse_warm_config({"cache_warm": {"max_attempts": 10**5000}})
-    assert (after, attempts) == (300.0, 3)
-    assert "cache_warm.max_attempts" in caplog.text
-    assert "<int with" in caplog.text  # the truncation rendered, not a lost record
-    caplog.clear()
-    # A container holding a giant int: repr recurses and raises the same
-    # ValueError inside formatting — the warning collapses to a summary.
-    after, attempts = _parse_warm_config({"cache_warm": {"after": [10**5000]}})
-    assert (after, attempts) == (300.0, 3)
-    assert "unrenderable" in caplog.text
-    # Boundary intent: exactly the caps are accepted, silently.
-    caplog.clear()
-    assert _parse_warm_config(
-        {"cache_warm": {"after": 1e12, "max_attempts": 1000}}
-    ) == (1e12, 1000)
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    with caplog.at_level(logging.WARNING, logger="corvidae.cache_warm"):
+        after, attempts = _parse_warm_config(
+            {"cache_warm": {"after": 1e12, "max_attempts": 1000}}
+        )
+    assert (after, attempts) == (1e12, 1000)
+    assert not caplog.records
 
 
-def test_log_value_absorbs_recursion_error():
-    """The probe absorbs any Exception subclass from rendering (pass-7
-    bound); drive it with the class the docstring names for deep structures.
-    The instrument is a raiser, not a genuinely deep list: a 2000-deep
-    container's repr does not raise RecursionError on this interpreter
-    (C-level repr recursion is no longer counted — measured while writing
-    this test, which failed on the deep-list premise), so the depth path
-    is interpreter-dependent and a __repr__ that raises is the
-    deterministic witness."""
-    class _DeepRaiser:
-        def __repr__(self):
-            raise RecursionError("simulated depth blowup")
-
-    out = _log_value([_DeepRaiser()])
-    assert out.startswith("<list")
-    assert "unrenderable" in out
-
-
-async def test_null_after_warns_and_uses_default(caplog):
-    """Present-but-null (YAML ``after:`` with no value) reads as None, not
-    absence: warn naming the knob and use the default. (The section-level
-    null is the exception: a bare ``cache_warm:`` reads as absent — the
-    docstring records the decision.)"""
-    async with _warm_env(after=None) as env:
-        conv = _window()
-        _settle(env)
-        await _compact(env, conv, "shrink")
-        await env["clock"].advance(DEFAULT_PERIOD - 1)
-        assert env["client"].chat.await_count == 0
-        await env["clock"].advance(2)
-        assert env["client"].chat.await_count == 1
-    assert "cache_warm.after" in caplog.text
-
-
-async def test_absent_section_uses_default():
-    """No cache_warm section at all: enabled at the default period — the
-    timing band proves 300 (within a tick) and not some other default."""
-    async with _warm_env(after=ABSENT) as env:
-        conv = _window()
-        _settle(env)
-        await _compact(env, conv, "shrink")
-        await env["clock"].advance(DEFAULT_PERIOD - 1)
-        assert env["client"].chat.await_count == 0
-        await env["clock"].advance(2)
-        assert env["client"].chat.await_count == 1
+# --------------------------------------------------------------- retry cap
 
 
 async def test_failed_warm_retries_then_drops_at_cap(caplog):
-    """A warm call that raises keeps the flag up to max_attempts (default 3):
-    the callback contains the exception (the tracker's re-arm runs), and the
-    cap drops the mark with a warning instead of retrying forever — the
-    bound the core version's review hold asked for. The fires are driven by
-    the real IdleTracker's repeat re-arm, not by calling the callback
-    directly."""
+    """A warm call that raises keeps the mark up to max_attempts (default
+    3): the callback contains the exception (the tracker's re-arm runs),
+    and the cap drops the mark with a warning instead of retrying forever —
+    the bound that turns a persistently failing warm into a bounded cost.
+    The fires are driven by the real IdleTracker's repeat re-arm, not by
+    calling the callback directly."""
     async with _warm_env(warm_fails=True) as env:
-        conv = _window()
+        conv = _window(env["channel"])
         _settle(env)
-        await _compact(env, conv, "shrink")
-        # First fire: attempt 1, flag kept.
+        await _compact(env, conv)
+        # First fire: attempt 1, mark kept.
         await env["clock"].advance(WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 1
         assert CHANNEL in env["plugin"]._pending
@@ -710,9 +748,9 @@ async def test_failed_warm_retries_then_drops_at_cap(caplog):
 async def test_max_attempts_one_drops_after_first_failure():
     """max_attempts=1: the first failure drops the mark — one call, ever."""
     async with _warm_env(warm_fails=True, max_attempts=1) as env:
-        conv = _window()
+        conv = _window(env["channel"])
         _settle(env)
-        await _compact(env, conv, "shrink")
+        await _compact(env, conv)
         await env["clock"].advance(WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 1
         assert CHANNEL not in env["plugin"]._pending
@@ -724,15 +762,15 @@ async def test_invalid_max_attempts_warns_and_uses_default(caplog):
     """A non-int max_attempts warns naming the knob and falls back to the
     default cap of 3 (proven behaviorally: 3 fires, then dropped)."""
     async with _warm_env(warm_fails=True, max_attempts="lots") as env:
-        conv = _window()
+        conv = _window(env["channel"])
         _settle(env)
-        await _compact(env, conv, "shrink")
+        await _compact(env, conv)
         total = await _drive_to_quiescence(env)
         assert total == 3
         assert CHANNEL not in env["plugin"]._pending
     # The parse warning's own phrase — the drop warning does not name the
-    # knob, so a later record cannot satisfy this (pass-4 finding A).
-    assert "is not a positive integer" in caplog.text
+    # knob, so a later record cannot satisfy this.
+    assert "max_attempts is invalid" in caplog.text
 
 
 async def test_zero_max_attempts_warns_and_uses_default(caplog):
@@ -740,41 +778,29 @@ async def test_zero_max_attempts_warns_and_uses_default(caplog):
     the attempt knob into a second off-switch. Warn naming the knob, fall
     back to the default cap (behaviorally: 3 fires, then dropped)."""
     async with _warm_env(warm_fails=True, max_attempts=0) as env:
-        conv = _window()
+        conv = _window(env["channel"])
         _settle(env)
-        await _compact(env, conv, "shrink")
+        await _compact(env, conv)
         total = await _drive_to_quiescence(env)
         assert total == 3
         assert CHANNEL not in env["plugin"]._pending
-    # The parse warning's own phrase (pass-4 finding A).
-    assert "is not a positive integer" in caplog.text
+    # The parse warning's own phrase.
+    assert "max_attempts is invalid" in caplog.text
 
 
-async def test_no_client_stays_inert(caplog):
-    """llm.get_client() returning None: warn and register no watch — the
-    contract is non-registration (nothing armed, nothing can fire), and
-    _pending stays None: an inert start marks nothing."""
-    async with _warm_env(client_none=True) as env:
-        conv = _window()
-        _settle(env)
-        await _compact(env, conv, "shrink")
-        assert env["plugin"]._watch is None
-        assert env["plugin"]._pending is None
-        # Nothing armed: a quiet tick past the default period finds nothing
-        # to fire and issues no call.
-        await env["clock"].advance(DEFAULT_PERIOD + 5)
-        assert env["client"].chat.await_count == 0
-    assert "no LLM client" in caplog.text
+# ----------------------------------------------------------------- mid role
 
 
-async def test_mid_role_invalid_warns_and_defaults(caplog):
+async def test_mid_role_invalid_falls_back_silently(caplog):
     """The plugin mirrors the agent's resolution of
-    agent.mid_conversation_system_role: an unsupported value warns naming
-    the offending value and falls back to 'system' (the public
-    MID_CONVERSATION_SYSTEM_ROLES contract), and the warm still issues. The
-    value pins are direct: every public role passes through unchanged (the
-    drift pin — a role added upstream is accepted here), the invalid value
-    resolves to 'system', and absent config resolves to 'system'."""
+    agent.mid_conversation_system_role so the warm payload falls back the
+    same way the turn's does. The agent owns the key and warns on an
+    unsupported value; this plugin resolves silently — a second warning for
+    the same config would be noise. The value pins are direct: every public
+    role passes through unchanged (the drift pin — a role added upstream is
+    accepted here), the invalid value resolves to 'system', a container
+    value cannot raise and resolves to 'system', and absent config resolves
+    to 'system'."""
     for role in MID_CONVERSATION_SYSTEM_ROLES:
         assert _resolve_mid_role(
             {"agent": {"mid_conversation_system_role": role}}
@@ -783,23 +809,24 @@ async def test_mid_role_invalid_warns_and_defaults(caplog):
         _resolve_mid_role({"agent": {"mid_conversation_system_role": "banana"}})
         == "system"
     )
+    assert (
+        _resolve_mid_role({"agent": {"mid_conversation_system_role": ["system"]}})
+        == "system"
+    )
     assert _resolve_mid_role({}) == "system"
     async with _warm_env(agent_cfg={"mid_conversation_system_role": "banana"}) as env:
-        conv = _window()
+        conv = _window(env["channel"])
         _settle(env)
-        await _compact(env, conv, "shrink")
+        await _compact(env, conv)
         await env["clock"].advance(WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 1
         # The plugin path, not just the helper: the payload the warm built
         # used the resolved fallback role.
         assert env["client"].chat.await_args.args[0] == conv.build_prompt(
-            mid_conversation_system_role="system"
+            frozenset(), mid_conversation_system_role="system"
         )
-    named = [
-        r for r in caplog.records
-        if r.levelno >= logging.WARNING and "banana" in r.getMessage()
-    ]
-    assert named, "no warning naming the offending role value"
+    # No cache_warm warning for the invalid role: the agent owns it.
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
 async def test_mid_role_nondefault_reaches_payload():
@@ -808,22 +835,25 @@ async def test_mid_role_nondefault_reaches_payload():
     wrong instrument here — build_prompt returns [system_message, *messages]
     and the role argument has no visible effect on a window without
     mid-conversation content, so a hardcoded "system" survived the equality
-    form (mutant run, pass-5 pin first attempt). The pin observes the call."""
+    form. The pin observes the call."""
     async with _warm_env(agent_cfg={"mid_conversation_system_role": "user"}) as env:
-        conv = _window()
+        conv = _window(env["channel"])
         calls = []
         orig_build = conv.build_prompt
 
-        def spy(**kwargs):
+        def spy(*args, **kwargs):
             calls.append(kwargs)
-            return orig_build(**kwargs)
+            return orig_build(*args, **kwargs)
 
         conv.build_prompt = spy
         _settle(env)
-        await _compact(env, conv, "shrink")
+        await _compact(env, conv)
         await env["clock"].advance(WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 1
         assert {"mid_conversation_system_role": "user"} in calls
+
+
+# --------------------------------------------------------------- attribution
 
 
 async def test_warm_restores_attribution_in_its_own_context():
@@ -835,16 +865,16 @@ async def test_warm_restores_attribution_in_its_own_context():
     empty before each call too: the captured state must be this warm's own
     set/reset pair, not a leak from an earlier scope."""
     async with _warm_env() as env:
-        conv = _window()
+        conv = _window(env["channel"])
         _settle(env)
-        await _compact(env, conv, "shrink")
+        await _compact(env, conv)
         assert get_attribution() == {}
         await env["plugin"]._warm_if_pending(CHANNEL)
         assert get_attribution() == {}
     async with _warm_env(warm_fails=True) as env:
-        conv = _window()
+        conv = _window(env["channel"])
         _settle(env)
-        await _compact(env, conv, "shrink")
+        await _compact(env, conv)
         assert get_attribution() == {}
         await env["plugin"]._warm_if_pending(CHANNEL)
         assert get_attribution() == {}
