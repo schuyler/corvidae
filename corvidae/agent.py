@@ -1648,16 +1648,18 @@ class Agent(CorvidaePlugin):
         for the entire tool-calling sequence.
         """
         channel = item.channel
-        # A queue can hold items before the agent finishes starting: the
-        # registry, tools and client are all set by _start_plugin, so an item
-        # drained in that window resolved per-channel config against a None
-        # registry and raised AttributeError, logged, and then proceeded
-        # anyway (#1371). Wait for startup instead, as on_message does.
-        if not await self._await_started_or_drop(item):
-            return
         # The whole body is guarded so a failed or early-returning item still
         # reports the channel as settled.
         try:
+            # A queue can hold items before the agent finishes starting: the
+            # registry, tools and client are all set by _start_plugin, so an
+            # item drained in that window resolved per-channel config against a
+            # None registry and raised AttributeError, logged, and then carried
+            # on (#1371). Wait for startup instead, as on_message does. Inside
+            # the try, so a dropped item still reaches _note_settled: the idle
+            # tracker would otherwise hold the channel busy forever.
+            if not await self._await_started_or_drop(item):
+                return
             logger.debug(
                 "processing queue item",
                 extra={

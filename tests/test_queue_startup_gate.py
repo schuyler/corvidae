@@ -82,7 +82,9 @@ async def test_the_wait_is_logged_once_per_item(caplog):
 async def test_processing_an_item_before_startup_touches_nothing_built_yet():
     """The regression itself: on a bare agent (no registry, no tools), the
     entry point must not reach the body that reads them."""
+    settled: list[str] = []
     agent = _agent(started=False)
+    agent._note_settled = lambda channel: settled.append(channel.id)
     task = asyncio.create_task(agent._process_queue_item(_item()))
     await asyncio.sleep(0.01)
     assert not task.done(), "the body ran on an agent with no registry"
@@ -90,3 +92,7 @@ async def test_processing_an_item_before_startup_touches_nothing_built_yet():
     agent._stopping = True
     agent._started_event.set()
     assert await task is None, "a dropped item returns quietly"
+    assert settled == ["test:boot"], (
+        "a dropped item must still report its channel settled, or the idle "
+        "tracker keeps it busy forever"
+    )
