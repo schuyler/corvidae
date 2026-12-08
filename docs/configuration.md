@@ -554,8 +554,8 @@ When compaction rewrites a channel's conversation window, the next real turn pay
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `cache_warm.after` | float | `300` | Seconds a channel must be quiet after a compaction before the warm fires, and the period between repeat fires while a warm keeps failing. `0` disables the plugin. Must be a finite non-negative number no greater than `1e12` — a giant YAML integer warns instead of raising on the float conversion. Invalid values log a warning naming the key and the fallback and use the default; they never fail startup. The watch period is fixed when the watch arms at startup: changing this key, enabling or disabling the warm included, takes a restart. |
-| `cache_warm.max_attempts` | integer | `3` | Warm attempts per compaction before the failing mark is dropped with a warning — the bound on spend when a window fails on every attempt, which would otherwise re-prefill the full window every period. Must be a positive integer no greater than `1000`; `0` is invalid, not a disable (the disable knob is `after`). Invalid values warn naming the key and the fallback and use the default, never failing startup. Re-read on reload; takes effect on the next warm. |
+| `cache_warm.after` | float | `300` | Seconds a channel must be quiet after a compaction before the warm fires, and the period between repeat fires while a warm keeps failing. `0` disables the plugin. Must be a non-negative number. Invalid values log a warning naming the key and the fallback and use the default; they never fail startup. The watch period is fixed when the watch arms at startup: changing this key, enabling or disabling the warm included, takes a restart. |
+| `cache_warm.max_attempts` | integer | `3` | Warm attempts per compaction before the failing mark is dropped with a warning — the bound on spend when a window fails on every attempt, which would otherwise re-prefill the full window every period. Must be a positive integer; `0` is invalid, not a disable (the disable knob is `after`). Invalid values warn naming the key and the fallback and use the default, never failing startup. Re-read on reload; takes effect on the next warm. |
 
 ---
 
@@ -1269,7 +1269,7 @@ No restart is required for the changes listed below. Changes that require restar
 | `web.token` | A changed token logs out every browser (their sockets close and the page says the session expired). A token removed from config falls back to `CORVIDAE_WEB_TOKEN` as the daemon started with it, else a fresh generated one, which is logged. Changing `CORVIDAE_WEB_TOKEN` itself needs a restart. |
 | `agent` defaults | `ChannelRegistry.agent_defaults` is updated. `max_turns`, `max_context_tokens`, `reasoning_history` and `tool_turn_text` are resolved every turn, so running channels pick them up at their next turn; `held_entry_max_chars` is read each time an entry is held; `system_prompt` and `register_prompt` reach only conversations that start after the reload. |
 | `inotify_ping.*` | `InotifyPingPlugin` re-validates the section and re-arms its watches; `enabled: false` stops them. |
-| `cache_warm.max_attempts` | `CacheWarmPlugin` re-reads the cap on reload; it takes effect on the next warm. Every reload also re-borrows the LLM client, mirroring the agent's reload path; LLMPlugin does not swap clients on reload, so the re-borrow returns the same object in normal operation and keeps the previous client when a reload cannot produce one. |
+| `cache_warm.max_attempts` | `CacheWarmPlugin` re-reads the cap on reload; it takes effect on the next warm. |
 
 ### What requires restart
 
