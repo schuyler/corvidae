@@ -281,6 +281,9 @@ class WhatsAppPlugin(TransportPlugin):
             reason = params.get("reason") or ("open" if linked else "unknown")
             if reason != self._session_state:
                 if not linked and reason == "loggedOut":
+                    # The connect-time twin of this warning lives in
+                    # _report_status; the two sentences differ only in tense
+                    # ("was" vs "is") — keep them in sync.
                     logger.warning(
                         "whatsapp: the link was logged out and the sidecar has "
                         "stopped retrying; re-pair it — until then nothing is "

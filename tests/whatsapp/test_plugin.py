@@ -9,6 +9,7 @@ message.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import logging
@@ -188,12 +189,13 @@ async def test_an_already_logged_out_link_warns_at_connect_time(tmp_path, caplog
                 if r.levelno >= logging.WARNING
             ))
             assert plugin._session_state == "loggedOut"
-            [line] = [r.getMessage() for r in caplog.records
-                      if r.levelno >= logging.WARNING and "re-pair" in r.getMessage()]
         finally:
             await plugin.on_stop()
             await sidecar.stop()
-    assert "logged out" in line
+    lines = [r.getMessage() for r in caplog.records
+             if r.levelno >= logging.WARNING and "re-pair" in r.getMessage()]
+    assert len(lines) == 1, lines
+    assert "logged out" in lines[0]
 
 
 async def test_a_socket_drop_warns_and_the_loop_reconnects(tmp_path, caplog):
@@ -207,29 +209,34 @@ async def test_a_socket_drop_warns_and_the_loop_reconnects(tmp_path, caplog):
     with caplog.at_level(logging.WARNING, logger="corvidae.whatsapp"):
         plugin, _recorder, _pm = await _plugin(tmp_path)
         try:
-            await _wait_for(lambda: plugin._client is not None)
-            assert sidecar.writer is not None
+            # Wait on the fake side's writer, not plugin._client: the plugin
+            # can set _client before the fake's accept handler has run, and
+            # closing a None writer would fail the test on a race, not a defect.
+            await _wait_for(lambda: sidecar.writer is not None)
             sidecar.writer.close()  # sidecar-side EOF: the read loop sees no line
             await _wait_for(lambda: any("connection dropped" in r.getMessage()
                                         for r in caplog.records
-                                        if r.levelno >= logging.WARNING), timeout=10.0)
-            # The loop dials again after RECONNECT_DELAY and asks status a
-            # second time; a loop killed by close()'s re-raise never gets here.
+                                        if r.levelno >= logging.WARNING), timeout=6.0)
+            # The loop dials again after RECONNECT_DELAY and a fresh status
+            # call lands; a loop killed by close()'s re-raise never gets here.
             await _wait_for(lambda: len([r for r in sidecar.requests
                                          if r["method"] == "status"]) >= 2,
-                            timeout=15.0)
+                            timeout=12.0)
         finally:
             await plugin.on_stop()
             await sidecar.stop()
 
 
 def test_the_plugin_names_no_private_read_task():
-    """criterion 5's static pin: the plugin's source reaches no private
-    _read_task; it serves through the public wait_until_closed() seam."""
+    """criterion 5's static pin: the plugin's code reaches no _read_task
+    attribute — an AST scan, so comments and docstrings stay free to discuss
+    the seam — and it serves through the public wait_until_closed()."""
     source = (Path(__file__).resolve().parents[2]
               / "packages" / "corvidae-whatsapp" / "corvidae_whatsapp" / "plugin.py"
-              ).read_text()
-    assert "_read_task" not in source
+              ).read_text(encoding="utf-8")
+    accessed = {node.attr for node in ast.walk(ast.parse(source))
+                if isinstance(node, ast.Attribute)}
+    assert "_read_task" not in accessed
     assert "wait_until_closed" in source
 
 
