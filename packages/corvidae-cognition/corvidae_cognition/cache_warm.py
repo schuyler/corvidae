@@ -1,89 +1,59 @@
 """CacheWarmPlugin — warm-on-idle prefill after compaction (issue #993).
 
-When compaction rewrites a channel's conversation window, the next real
-turn pays a full-window prefill before the first generated token. The
-plugin marks the channel when the compactor reports the summary
-applied — the ``on_compaction`` broadcast, fired after
-``replace_with_summary`` succeeded — and once the
-channel has been quiet for ``cache_warm.after`` seconds, issues a
-prefill-only call so the provider's KV cache is warm when the turn
-arrives.
+When compaction rewrites a channel's window, the next turn pays a
+full-window prefill before its first token. The plugin marks the channel
+on the ``on_compaction`` broadcast — the compactor's post-replace success
+signal — and, once the channel has been quiet for ``cache_warm.after``
+seconds, issues one prefill-only call so the provider's KV cache is warm
+when the turn arrives.
 
-Payload fidelity is the point. The warm renders the prompt the way the
-turn path does: ``build_prompt`` with the same arguments the turn
-passes (the channel's pending tool-call ids as a frozenset, the
-resolved ``mid_conversation_system_role``), the window's own tool view
-schemas as ``tools=`` (``None`` when empty — the same conversion the
-turn's request builder makes), a client from ``llm.get_client()`` (the
-default chat profile, the same borrow the agent makes), under the
-channel's ``lease_scope``. The request body differs in generation
-parameters only (``extra_body={"max_tokens": 1}``); the rendered
-prefix — messages and tool schemas — matches the turn's, so what the
-warm populates is what the next turn reuses; a divergent payload would
-replace the cache the next turn needs. ``lease_scope`` carries the attribution
-key; it does not serialise — a message arriving mid-warm runs alongside
-it, and on a one-slot server the turn queues behind the warm.
+Payload fidelity is the point: the warm renders what the turn would
+render — ``build_prompt`` with the turn's arguments (the channel's
+pending tool-call ids, the resolved ``mid_conversation_system_role``),
+the window's tool-view schemas as ``tools=`` (``None`` when empty, as
+the turn's request builder converts), the agent's default-profile client
+borrow, under the channel's ``lease_scope`` — differing only in
+``extra_body={"max_tokens": 1}``. A divergent payload would replace the
+cache the next turn needs.
 
-Bounds, stated: a warm skips rather than diverge — when the window's
-tool view is absent, or its generation differs from the tool registry's,
-the turn would build or re-narrow a different view and render a
-different prefix, so the warm is skipped on any generation difference
-(the registry plugin is a declared dependency, resolved at start).
-The watch period is fixed when the watch arms; changing
-``cache_warm.after`` (including enabling or disabling) needs a restart,
-and a start that went inert for lack of a client stays inert until
-restart — a reload does not re-arm the watch. ``on_config_reload``
-re-reads the attempt cap live (the only knob that lands without a
-restart) and re-borrows the client, mirroring the agent's reload path;
-LLMPlugin does not swap clients on reload, so the re-borrow returns the
-same object in normal operation; it neither validates nor applies
-``cache_warm.after`` — the parsed period is always discarded. Pending tool-call ids are
-read at fire time; a result buffered between fire and the next turn
-diverges the prefix around the warm — the same divergence any idle-time
-state change causes.
+Bounds: a warm skips rather than diverge — an absent tool view, or one
+whose generation differs from the registry's, skips the warm (the
+registry is a declared dependency resolved at start). ``after`` is fixed
+when the watch arms; changing it (including enabling or disabling) needs
+a restart, and an inert start stays inert until one. ``on_config_reload``
+re-reads the attempt cap live and re-borrows the client; it neither
+validates nor applies ``after``. Pending tool-call ids are read at fire
+time; a result buffered between fire and the next turn diverges the
+prefix, the same drift any idle-time state change causes.
 
 Marker design: single-slot per channel — a later compaction supersedes
-an earlier unwarmed one. The mark holds ``(channel, attempts)``; the
-warm reads the window at fire time (``channel.conversation``), so the
-payload reflects the settled window, compaction summary and any reply
-rows and all. A torn-down channel (conversation ``None``) drops its
-mark.
+an earlier unwarmed one; the mark holds ``(channel, attempts)`` and the
+window is read at fire time. A torn-down channel (conversation ``None``)
+drops its mark.
 
-Race semantics: the callback claims its mark (pop) at fire time. A
-compaction that lands while a warm is in flight installs a fresh mark,
-and the failed warm's write-back uses setdefault — the fresh mark
-survives, with its own attempt budget (a full retry budget for the
-newer event). The write-back also compares generations by identity: a
-mark claimed before a stop→restart cycle is never written into the new
-generation's dict. Two fires for one channel cannot overlap — the
-tracker re-arms a watch only after the callback returns, and this
-plugin registers a single watch — so an out-of-order write-back across
-concurrent fires is not reachable.
+Race semantics: the callback claims its mark (pop) at fire time; a
+compaction landing mid-warm installs a fresh mark that the failed
+warm's setdefault write-back must not clobber. Write-back compares
+generations by identity: a mark claimed before a stop→restart cycle
+never lands in the new generation's dict. Two fires for one channel
+cannot overlap — the tracker re-arms only after the callback returns,
+and this plugin registers a single watch.
 
-Retries: a failed warm keeps the mark and retries on the watch's repeat
-fire until ``cache_warm.max_attempts`` drops it with a warning — the
-bound that turns a persistently failing warm into a bounded cost
-instead of a full-window prefill every period. The callback contains
-its own exceptions: the tracker re-arms only when the callback returns.
-``asyncio.CancelledError`` propagates by design — ``on_stop`` cancels
-the watch, and swallowing cancellation would be wrong.
+Retries: a failed warm keeps the mark until ``cache_warm.max_attempts``
+drops it with a warning. The callback contains its own exceptions;
+``asyncio.CancelledError`` propagates (``on_stop`` cancels the watch).
 
 Config:
     cache_warm:
-      after: 300          # channel-quiet seconds before the warm fires;
-                          # absent -> 300; 0 -> disabled; invalid -> warn
-                          # and default (never raise)
-      max_attempts: 3     # warm attempts per compaction before the mark
-                          # is dropped; 0 is invalid (the disable knob is
-                          # `after`, not this) -> warn and default
+      after: 300          # quiet seconds before the warm; absent -> 300;
+                          # 0 -> disabled; invalid -> warn and default
+      max_attempts: 3     # attempts before the mark is dropped; 0 is
+                          # invalid (the disable knob is `after`)
 
-Logging:
-    - INFO: disabled at start, watching at start, each warm issued (rows
-      prefilled)
-    - WARNING: invalid knob values (naming the knob and the fallback,
-      not the value — the operator reads their own config), a warm
-      failure with its attempt count, the cap dropping a mark, no LLM
-      client at start
+Logging: INFO disabled/watching at start and each warm issued; WARNING
+invalid knobs (naming the knob and the fallback, not the value), a
+failed warm with its attempt count, the cap dropping a mark, no client
+at start.
 """
 
 from __future__ import annotations
@@ -385,6 +355,7 @@ class CacheWarmPlugin(CorvidaePlugin):
             # Torn down between mark and fire; the mark dies with it.
             return
         view = conv.tool_view
+        assert self._tools_registry is not None  # resolved in on_start
         if view is None or view.generation != self._tools_registry.generation:
             # The turn resolves the view through the agent — builds it
             # when absent, re-narrows it when the registry has moved —
