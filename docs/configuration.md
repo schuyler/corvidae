@@ -1034,7 +1034,7 @@ whatsapp:
   send_media_root: state/whatsapp-outbox
 ```
 
-One cap governs media in both directions: the sidecar takes at most 25 MiB inbound, and `send_whatsapp_media` refuses a larger file. Delivery is at-most-once and one slow chat can briefly hold the others — both are deliberate; see [plugin-guide.md](plugin-guide.md) ("Writing a transport") for the limits and their reasoning.
+One cap governs media in both directions: the sidecar takes at most 25 MiB inbound, and `send_whatsapp_media` refuses a larger file. Delivery is at-most-once and one slow chat can hold the others — both are deliberate; see [plugin-guide.md](plugin-guide.md) ("Writing a transport") for the limits and their reasoning.
 
 ---
 
