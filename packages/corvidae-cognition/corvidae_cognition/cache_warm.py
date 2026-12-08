@@ -14,15 +14,18 @@ the window's tool-view schemas as ``tools=`` (``None`` when empty, as
 the turn's request builder converts), the agent's default-profile client
 borrow, under the channel's ``lease_scope`` — differing only in
 ``extra_body={"max_tokens": 1}``. A divergent payload would replace the
-cache the next turn needs.
+cache the next turn needs. ``lease_scope`` carries the attribution key;
+it does not serialise — a message arriving mid-warm runs alongside it,
+and on a one-slot server the turn queues behind the warm.
 
 Bounds: a warm skips rather than diverge — an absent tool view, or one
 whose generation differs from the registry's, skips the warm (the
 registry is a declared dependency resolved at start). ``after`` is fixed
 when the watch arms; changing it (including enabling or disabling) needs
 a restart, and an inert start stays inert until one. ``on_config_reload``
-re-reads the attempt cap live and re-borrows the client; it neither
-validates nor applies ``after``. Pending tool-call ids are read at fire
+re-reads the attempt cap live and re-borrows the client (LLMPlugin does
+not swap clients on reload, so the re-borrow normally returns the same
+object); it neither validates nor applies ``after``. Pending tool-call ids are read at fire
 time; a result buffered between fire and the next turn diverges the
 prefix, the same drift any idle-time state change causes.
 
@@ -47,8 +50,9 @@ Config:
     cache_warm:
       after: 300          # quiet seconds before the warm; absent -> 300;
                           # 0 -> disabled; invalid -> warn and default
-      max_attempts: 3     # attempts before the mark is dropped; 0 is
-                          # invalid (the disable knob is `after`)
+      max_attempts: 3     # attempts before the mark is dropped;
+                          # invalid (0 is not a disable — that's
+                          # `after`) -> warn and default
 
 Logging: INFO disabled/watching at start and each warm issued; WARNING
 invalid knobs (naming the knob and the fallback, not the value), a

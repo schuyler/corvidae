@@ -316,7 +316,8 @@ async def test_uncompacted_turn_warms_nothing():
         conv.append({"role": "assistant", "content": "reply"})
         # The production turn path fires the resolve_compaction chain on
         # every turn; the pre-fix design marked through it. Drive the seam
-        # so this pin is not vacuous against that design.
+        # so this pin is not vacuous against that design — the shipped
+        # plugin has no such method, so the branch normally never runs.
         seam = getattr(env["plugin"], "resolve_compaction", None)
         if seam is not None:
             await seam(env["channel"], conv, 4096)
@@ -351,6 +352,9 @@ async def test_warm_skips_when_tool_view_absent_or_stale():
         conv.tool_view = None
         _settle(env)
         await _compact(env, conv)
+        # The marking control: without it a plugin that never marks would
+        # pass this phase vacuously.
+        assert CHANNEL in env["plugin"]._pending
         await env["clock"].advance(WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 0
         assert env["plugin"]._pending == {}
@@ -358,6 +362,7 @@ async def test_warm_skips_when_tool_view_absent_or_stale():
         conv.tool_view = SimpleNamespace(schemas=[{"name": "old_tool"}], generation=7)
         env["tools"].generation = 8
         await _compact(env, conv)
+        assert CHANNEL in env["plugin"]._pending
         await env["clock"].advance(WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 0
         assert env["plugin"]._pending == {}
