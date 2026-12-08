@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from pathlib import Path
 
 import pytest
 from _optional_extras import optional_extra
@@ -193,6 +194,43 @@ async def test_an_already_logged_out_link_warns_at_connect_time(tmp_path, caplog
             await plugin.on_stop()
             await sidecar.stop()
     assert "logged out" in line
+
+
+async def test_a_socket_drop_warns_and_the_loop_reconnects(tmp_path, caplog):
+    """The sidecar closing the socket mid-serve must warn 'connection dropped'
+    and the loop must reconnect: the seam that delivers the drop outcome is
+    the client's public wait_until_closed(), and close() reaps the read task
+    without re-raising an outcome its caller has already seen
+    (corvidae#1247 criterion 5)."""
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    await sidecar.start()
+    with caplog.at_level(logging.WARNING, logger="corvidae.whatsapp"):
+        plugin, _recorder, _pm = await _plugin(tmp_path)
+        try:
+            await _wait_for(lambda: plugin._client is not None)
+            assert sidecar.writer is not None
+            sidecar.writer.close()  # sidecar-side EOF: the read loop sees no line
+            await _wait_for(lambda: any("connection dropped" in r.getMessage()
+                                        for r in caplog.records
+                                        if r.levelno >= logging.WARNING), timeout=10.0)
+            # The loop dials again after RECONNECT_DELAY and asks status a
+            # second time; a loop killed by close()'s re-raise never gets here.
+            await _wait_for(lambda: len([r for r in sidecar.requests
+                                         if r["method"] == "status"]) >= 2,
+                            timeout=15.0)
+        finally:
+            await plugin.on_stop()
+            await sidecar.stop()
+
+
+def test_the_plugin_names_no_private_read_task():
+    """criterion 5's static pin: the plugin's source reaches no private
+    _read_task; it serves through the public wait_until_closed() seam."""
+    source = (Path(__file__).resolve().parents[2]
+              / "packages" / "corvidae-whatsapp" / "corvidae_whatsapp" / "plugin.py"
+              ).read_text()
+    assert "_read_task" not in source
+    assert "wait_until_closed" in source
 
 
 async def test_a_media_only_message_names_the_fetched_file(tmp_path):

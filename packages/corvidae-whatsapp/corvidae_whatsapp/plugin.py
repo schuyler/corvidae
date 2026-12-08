@@ -206,7 +206,7 @@ class WhatsAppPlugin(TransportPlugin):
             logger.info("whatsapp: connected to the sidecar at %s", self._socket_path)
             try:
                 await self._report_status()
-                await client._read_task
+                await client.wait_until_closed()
             except asyncio.CancelledError:
                 raise
             except Exception:
