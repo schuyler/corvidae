@@ -9,7 +9,8 @@ turn arrives.
 
 The warm renders the prompt the way the turn does: ``build_prompt`` with
 the channel's pending tool-call ids and the agent's current
-``mid_conversation_system_role`` (read at warm time, so a reload reaches it), and the window's own tool schemas as
+``mid_conversation_system_role`` (read at warm time, so a reload reaches
+it), and the window's own tool schemas as
 ``tools=`` (``None`` when empty), under the channel's ``lease_scope``.
 Only generation parameters differ (``max_tokens: 1``), so the warm
 populates the prefix the turn reuses; a divergent payload would replace

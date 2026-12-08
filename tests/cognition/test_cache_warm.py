@@ -103,7 +103,8 @@ async def _warm_env(
     an event) — the two are mutually exclusive; entering with both raises
     (the check runs at enter, not at call). ``capture`` is a list the chat
     side effect appends ``get_attribution()`` to, per call. ``client_none``
-    makes llm.get_client() return None. ``start=False`` leaves the plugin unstarted (the inert test).
+    makes llm.get_client() return None. ``start=False`` leaves the plugin
+    unstarted.
     """
     if chat_side_effect is not None and warm_fails:
         raise ValueError(
