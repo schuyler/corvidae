@@ -46,7 +46,9 @@ GUARD_MODULE = "test_extra_guard.py"
 
 if not _PRESENT:
     # Ignore the directory's test modules by name rather than by glob: the guard
-    # module must survive, and `*.py` would take it with the rest.
+    # module must survive, and `*.py` would take it with the rest. The list is
+    # derived from the directory at import time, not hand-maintained, so a new
+    # test module needs no edit here.
     collect_ignore = sorted(
         path.name
         for path in Path(__file__).parent.glob("test_*.py")
