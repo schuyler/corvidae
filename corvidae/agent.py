@@ -204,6 +204,11 @@ def _is_refusal(answer: object) -> bool:
     return answer is False or isinstance(answer, Refusal)
 
 
+#: How long a dequeued item waits for startup before it is dropped with a
+#: warning: a boot that stalls must not pin the consumer (#1371).
+STARTUP_WAIT_S = 60.0
+
+
 class QueueItemRole(Enum):
     USER = "user"
     NOTIFICATION = "notification"
@@ -1617,7 +1622,19 @@ class Agent(CorvidaePlugin):
             "starting", item.channel.id,
             extra={"channel": item.channel.id, "trace_id": item.trace_id},
         )
-        await self._started_event.wait()
+        try:
+            await asyncio.wait_for(self._started_event.wait(), STARTUP_WAIT_S)
+        except TimeoutError:
+            # A boot that stalls must not pin the consumer forever: the item is
+            # dropped with a line naming it, the same visible outcome as a
+            # startup that aborted (#1371).
+            logger.warning(
+                "queue item for channel %s (trace_id %s) was not processed: the "
+                "agent did not finish starting within %ss",
+                item.channel.id, item.trace_id, STARTUP_WAIT_S,
+                extra={"channel": item.channel.id, "trace_id": item.trace_id},
+            )
+            return False
         if self._stopping or not self._started:
             logger.warning(
                 "queue item for channel %s (trace_id %s) was not processed: the "

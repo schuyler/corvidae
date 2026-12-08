@@ -96,3 +96,20 @@ async def test_processing_an_item_before_startup_touches_nothing_built_yet():
         "a dropped item must still report its channel settled, or the idle "
         "tracker keeps it busy forever"
     )
+
+
+async def test_a_boot_that_stalls_drops_the_item_instead_of_pinning(monkeypatch, caplog):
+    """The startup wait is bounded: a boot that never posts the event drops the
+    item with a warning rather than holding the consumer forever (#1371)."""
+    from corvidae import agent as agent_module
+
+    monkeypatch.setattr(agent_module, "STARTUP_WAIT_S", 0.05)
+    caplog.set_level(logging.WARNING, logger="corvidae.agent")
+    agent = _agent(started=False)
+    settled: list[str] = []
+    agent._note_settled = lambda channel: settled.append(channel.id)
+    assert await agent._process_queue_item(_item()) is None
+    assert any(
+        "did not finish starting" in record.getMessage() for record in caplog.records
+    ), [r.getMessage() for r in caplog.records]
+    assert settled == ["test:boot"]
