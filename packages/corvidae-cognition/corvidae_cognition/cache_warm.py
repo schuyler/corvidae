@@ -8,8 +8,8 @@ a one-token ``chat`` call so the provider's KV cache is warm when the
 turn arrives.
 
 The warm renders the prompt the way the turn does: ``build_prompt`` with
-the channel's pending tool-call ids and the resolved
-``mid_conversation_system_role``, and the window's own tool schemas as
+the channel's pending tool-call ids and the agent's current
+``mid_conversation_system_role`` (read at warm time, so a reload reaches it), and the window's own tool schemas as
 ``tools=`` (``None`` when empty), under the channel's ``lease_scope``.
 Only generation parameters differ (``max_tokens: 1``), so the warm
 populates the prefix the turn reuses; a divergent payload would replace
@@ -38,7 +38,7 @@ from __future__ import annotations
 
 import logging
 
-from corvidae.agent import MID_CONVERSATION_SYSTEM_ROLES
+from corvidae.agent import Agent
 from corvidae.attribution import lease_scope, reset_attribution, set_attribution
 from corvidae.hooks import CorvidaePlugin, get_dependency, hookimpl
 from corvidae.idle import IdleTracker, IdleWatch
@@ -81,33 +81,18 @@ def _parse_max_attempts(config: dict) -> int:
     return attempts
 
 
-def _resolve_mid_role(config: dict) -> str:
-    """The role the agent resolves for ``agent.mid_conversation_system_role``.
-
-    An unsupported value falls back to "system", as the agent does; the
-    agent owns the warning.
-    """
-    agent_config = config.get("agent")
-    role = (
-        agent_config.get("mid_conversation_system_role", "system")
-        if isinstance(agent_config, dict)
-        else "system"
-    )
-    return role if role in MID_CONVERSATION_SYSTEM_ROLES else "system"
-
-
 class CacheWarmPlugin(CorvidaePlugin):
     """Marks compacted windows and prefills them while the channel is quiet."""
 
-    depends_on = frozenset({"idle", "llm", "tools"})
+    depends_on = frozenset({"idle", "llm", "tools", "agent"})
     reloadable_keys = ("cache_warm.max_attempts",)
 
     def __init__(self) -> None:
         self._after: float = DEFAULT_AFTER
         self._max_attempts: int = DEFAULT_MAX_ATTEMPTS
-        self._mid_role: str = "system"
         self._client: LLMClient | None = None
         self._tools: ToolCollectionPlugin | None = None
+        self._agent: Agent | None = None
         self._watch: IdleWatch | None = None
         # channel_id -> (channel, attempts). None while inert (before
         # start, disabled, no client, after stop).
@@ -118,7 +103,6 @@ class CacheWarmPlugin(CorvidaePlugin):
         await super().on_init(pm, config)
         self._after = _parse_after(config)
         self._max_attempts = _parse_max_attempts(config)
-        self._mid_role = _resolve_mid_role(config)
 
     @hookimpl
     async def on_config_reload(self, config: dict) -> None:
@@ -131,6 +115,7 @@ class CacheWarmPlugin(CorvidaePlugin):
             return
         idle = get_dependency(self.pm, "idle", IdleTracker)
         self._tools = get_dependency(self.pm, "tools", ToolCollectionPlugin)
+        self._agent = get_dependency(self.pm, "agent", Agent)
         self._client = get_dependency(self.pm, "llm", LLMPlugin).get_client()
         if self._client is None:
             logger.warning(
@@ -188,7 +173,7 @@ class CacheWarmPlugin(CorvidaePlugin):
         try:
             messages = conv.build_prompt(
                 frozenset(channel.pending_tool_call_ids),
-                mid_conversation_system_role=self._mid_role,
+                mid_conversation_system_role=self._agent.mid_conversation_system_role,
             )
             with lease_scope(channel_id):
                 await self._client.chat(

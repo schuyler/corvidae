@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, NonCallableMagicMock
 
 from _optional_extras import optional_extra
 
+from corvidae.agent import Agent
 from corvidae.attribution import get_attribution
 from corvidae.context import ContextWindow
 from corvidae.llm_plugin import LLMPlugin
@@ -90,7 +91,6 @@ async def _warm_env(
     max_attempts=ABSENT,
     warm_fails=False,
     client_none=False,
-    agent_cfg=None,
     start=True,
     capture=None,
     chat_side_effect=None,
@@ -103,9 +103,7 @@ async def _warm_env(
     an event) — the two are mutually exclusive; entering with both raises
     (the check runs at enter, not at call). ``capture`` is a list the chat
     side effect appends ``get_attribution()`` to, per call. ``client_none``
-    makes llm.get_client() return None. ``agent_cfg`` is the ``agent:``
-    section (the mid_conversation_system_role mirror). ``start=False``
-    leaves the plugin unstarted (the inert test).
+    makes llm.get_client() return None. ``start=False`` leaves the plugin unstarted (the inert test).
     """
     if chat_side_effect is not None and warm_fails:
         raise ValueError(
@@ -133,6 +131,9 @@ async def _warm_env(
     tools = NonCallableMagicMock(spec=ToolCollectionPlugin)
     tools.generation = 0
     pm.register(tools, name="tools")
+    agent = NonCallableMagicMock(spec=Agent)
+    agent.mid_conversation_system_role = "system"
+    pm.register(agent, name="agent")
 
     section = {}
     if not isinstance(after, _Absent):
@@ -142,8 +143,6 @@ async def _warm_env(
     config = {}
     if section:
         config["cache_warm"] = section
-    if agent_cfg is not None:
-        config["agent"] = agent_cfg
 
     plugin = CacheWarmPlugin()
     channel = _FakeChannel()
@@ -271,8 +270,10 @@ async def test_empty_tool_view_sends_no_tools():
         assert env["client"].chat.await_args.kwargs["tools"] is None
 
 
-async def test_nondefault_mid_role_reaches_payload():
-    async with _warm_env(agent_cfg={"mid_conversation_system_role": "user"}) as env:
+async def test_warm_uses_the_agents_current_mid_role():
+    """The role is read from the agent at warm time, so a reload that changes
+    ``agent.mid_conversation_system_role`` reaches the next warm."""
+    async with _warm_env() as env:
         conv = _window(env["channel"])
         seen = []
         orig_build = conv.build_prompt
@@ -282,6 +283,7 @@ async def test_nondefault_mid_role_reaches_payload():
             return orig_build(*args, **kwargs)
 
         conv.build_prompt = spy
+        env["pm"].get_plugin("agent").mid_conversation_system_role = "user"
         _settle(env)
         await _compact(env, conv)
         await env["clock"].advance(WATCH_PERIOD + 5)
