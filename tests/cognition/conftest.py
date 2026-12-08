@@ -1,5 +1,7 @@
 """Shared fixtures for the cognition tests."""
 
+from pathlib import Path
+
 import pytest
 from _optional_extras import _reason, extra_importable
 from helpers import KERNEL_LLM_STAGES
@@ -37,8 +39,19 @@ def llm_stages_registered(monkeypatch):
 # `extra_importable` rather than `find_spec`, because a package that is present
 # but broken must fail loudly instead of vanishing quietly.
 _PRESENT = extra_importable(MODULE)
+
+#: Collected either way, so a directory-only run has something to report and
+#: exits 0 rather than 5 (#1398).
+GUARD_MODULE = "test_extra_guard.py"
+
 if not _PRESENT:
-    collect_ignore_glob = ["*.py"]
+    # Ignore the directory's test modules by name rather than by glob: the guard
+    # module must survive, and `*.py` would take it with the rest.
+    collect_ignore = sorted(
+        path.name
+        for path in Path(__file__).parent.glob("test_*.py")
+        if path.name != GUARD_MODULE
+    )
 
 
 def pytest_configure(config):
