@@ -57,8 +57,19 @@ if not _PRESENT:
 
 
 def pytest_configure(config):
-    """Say why the directory collected nothing, in one actionable line."""
-    if not _PRESENT:
-        config.issue_config_time_warning(
-            pytest.PytestWarning(_reason(MODULE)), stacklevel=2
-        )
+    """Say why the directory collected nothing, in one actionable line.
+
+    Written through the terminal reporter rather than raised as a config-time
+    warning: a warning is invisible under --disable-warnings, and it arrives
+    inside the warnings summary banner instead of as one skip-shaped line. The
+    whole value here is the line being seen (#1399).
+    """
+    if _PRESENT:
+        return
+    line = _reason(MODULE)
+    reporter = config.pluginmanager.get_plugin("terminalreporter")
+    if reporter is not None:
+        reporter.write_line(line)
+    else:
+        # `-p no:terminal`: there is no reporter to hand the line to.
+        print(line)

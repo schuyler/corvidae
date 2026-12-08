@@ -71,6 +71,20 @@ def test_the_directory_imports_nothing_when_the_extra_is_absent(tmp_path):
     assert proc.returncode == 0, output[-2000:]
 
 
+def test_the_line_survives_disable_warnings(tmp_path):
+    """The reason must be seen even when warnings are off (#1399).
+
+    It used to go through `config.issue_config_time_warning`, which is silent
+    under `--disable-warnings` and hides the text inside the warnings summary.
+    """
+    proc = _run(tmp_path, True, "--disable-warnings")
+    output = proc.stdout + proc.stderr
+
+    assert "--extra cognition" in output, output[-2000:]
+    assert "warnings summary" not in output, output[-2000:]
+    assert proc.returncode == 0, output[-2000:]
+
+
 @requires_extra("corvidae_cognition")
 def test_the_directory_collects_with_the_extra_installed(tmp_path):
     """The control: the guard must not stand in the way when the extra is there.
