@@ -42,8 +42,10 @@ def _run(
     if with_blocker:
         (tmp_path / "block_cognition.py").write_text(BLOCKER)
         entries.insert(0, str(tmp_path))
+    # `-q` belongs to the terminal plugin, so a run without it must not pass it.
+    quiet = [] if "no:terminal" in extra_args else ["-q"]
     return subprocess.run(
-        [sys.executable, "-m", "pytest", TARGET, "-q", "-p", "no:cacheprovider"]
+        [sys.executable, "-m", "pytest", TARGET, *quiet, "-p", "no:cacheprovider"]
         + (["-p", "block_cognition"] if with_blocker else [])
         + list(extra_args),
         cwd=REPO,
@@ -68,6 +70,16 @@ def test_the_directory_imports_nothing_when_the_extra_is_absent(tmp_path):
     assert "ModuleNotFoundError" not in output, output[-2000:]
     assert "--extra cognition" in output, output[-2000:]
     assert "skipped" in output, output[-2000:]
+    assert proc.returncode == 0, output[-2000:]
+
+
+def test_the_line_still_prints_without_the_terminal_plugin(tmp_path):
+    """`-p no:terminal` removes the reporter the line is written through, so
+    the fallback has to carry it (#1399)."""
+    proc = _run(tmp_path, True, "-p", "no:terminal")
+    output = proc.stdout + proc.stderr
+
+    assert "--extra cognition" in output, output[-2000:]
     assert proc.returncode == 0, output[-2000:]
 
 
