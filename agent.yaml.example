@@ -311,6 +311,17 @@ agent:
 #   message_chunk_size: 10000          # max UTF-8 bytes per message, 100-10000
 #   default_topic: corvidae            # where a reply goes when no topic is known
 
+# WhatsApp transport connection settings (optional — omit to disable WhatsApp;
+# corvidae connects to an already-running Baileys sidecar, it does not spawn
+# or supervise one — see docs/whatsapp-ops.md for pairing and
+# docs/configuration.md ("whatsapp") for the keys)
+# whatsapp:
+#   socket: /run/corvidae/whatsapp.sock    # sidecar JSON-RPC unix socket
+#   allow:                                 # numbers or JIDs, compared by digits;
+#     - "+15551234567"                     # default-deny: an empty list refuses everyone
+#   media_dir: state/whatsapp-media        # where the sidecar writes inbound media
+#   send_media_root: state/whatsapp-outbox # send_whatsapp_media may only read under here
+
 # Web transport: a browser chat UI (optional — omit to disable). Log in at
 # http://127.0.0.1:8765/?token=<token>. The token is shell access to this
 # machine; see docs/configuration.md ("web") for remote access and

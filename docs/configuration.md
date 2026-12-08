@@ -1012,6 +1012,32 @@ webhook:
 
 ---
 
+## `whatsapp` — WhatsApp transport
+
+The `whatsapp` section is optional. If absent, `WhatsAppPlugin` loads but stays inert: no socket, no channels, no registered tools, nothing logged above `DEBUG`. If present, it must be well-formed — a missing or empty `socket`, a non-string or empty `media_dir` or `send_media_root`, or an `allow` that is neither a list of non-empty strings nor a single string raises at startup naming the offending field.
+
+The `whatsapp` extra adds the transport (`packages/corvidae-whatsapp`): a plugin that speaks newline-delimited JSON-RPC 2.0 to a Baileys sidecar — a Node process holding the linked WhatsApp session, and the only thing that talks to WhatsApp. corvidae connects to an already-running sidecar and does not start or supervise one. Pairing, the start command and failure modes are covered in [whatsapp-ops.md](whatsapp-ops.md); the wire contract and the media rules live in the sidecar's own README. What untrusted text and media may reach the agent is [threat-model.md](threat-model.md) finding 33.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `whatsapp.socket` | string | *required* | Path to the sidecar's unix socket. The connect loop never gives up: a sidecar that is not up is retried every 5 s — the first failed attempt logs a WARNING naming the socket and the start command, the rest log at DEBUG with the count, and a fresh WARNING follows every 300 s so a long outage stays visible without burying the log. |
+| `whatsapp.allow` | list of strings, or one string | `[]` | The numbers or JIDs permitted to drive the agent, compared by digits: `15551234567@s.whatsapp.net`, `+15551234567` and `15551234567` are the same person. Default-deny — a sender whose digits match no entry never reaches the agent, and the refusal logs at WARNING naming the sender's JID. An empty list warns at startup that every message will be refused. |
+| `whatsapp.media_dir` | string | `state/whatsapp-media` | Directory the sidecar writes inbound media into. The plugin refuses any path the sidecar reports that does not resolve inside this root, so a sidecar bug cannot point the agent at an arbitrary file. |
+| `whatsapp.send_media_root` | string | `state/whatsapp-outbox` | The only directory tree the `send_whatsapp_media` tool may read from. A relative path resolves under this root; anything resolving outside is refused with an error naming the root. Like Signal's `send_attachment_root`, it is defence in depth, not a security boundary: `shell` and `write_file` can copy any file into it ([threat-model.md](threat-model.md) finding 33). |
+
+```yaml
+whatsapp:
+  socket: /run/corvidae/whatsapp.sock
+  allow:
+    - "+15551234567"
+  media_dir: state/whatsapp-media
+  send_media_root: state/whatsapp-outbox
+```
+
+One cap governs media in both directions: the sidecar takes at most 25 MiB inbound, and `send_whatsapp_media` refuses a larger file. Delivery is at-most-once and one slow chat can briefly hold the others — both are deliberate; see [plugin-guide.md](plugin-guide.md) ("Writing a transport") for the limits and their reasoning.
+
+---
+
 ## `acp` — ACP stdio transport
 
 The `acp` section is optional and does not enable ACP by itself. ACP mode
