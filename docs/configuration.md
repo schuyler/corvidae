@@ -546,6 +546,19 @@ The retention score formula is `importance × (1 + 0.5 × log1p(retrieval_count)
 
 ---
 
+## `cache_warm` — warm-on-idle prefill after compaction (#993)
+
+Requires the cognition extra (`--extra cognition` on your `uv sync` line; see [cognition.md](cognition.md)). Without it these keys are ignored.
+
+When compaction rewrites a channel's conversation window, the next real turn pays a full-window prefill before the first generated token. `CacheWarmPlugin` marks the channel after the compactor has replaced the window — the mark exists only when the replace succeeded — and once the channel has been quiet for `cache_warm.after` seconds, issues one prefill-only call — the prompt the next turn would build, rendered with the same messages and tool schemas, capped to one generated token — so the server's KV cache is warm when the turn arrives (design: [cognition.md](cognition.md#cachewarmplugin)). A warm never fires without a compaction: ordinary turn activity does not mark, and a channel that never goes quiet is not warmed at all. The warm's rendering matches the turn's, so what the warm populates is what the next turn reuses — on a one-slot server a divergent warm payload would replace the cache the next turn needs; the rendering-parity bounds are listed in the plugin reference.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `cache_warm.after` | float | `300` | Seconds a channel must be quiet after a compaction before the warm fires, and the period between repeat fires while a warm keeps failing. `0` disables the plugin. Must be a non-negative number. Invalid values log a warning naming the key and the fallback and use the default; they never fail startup. The watch period is fixed when the watch arms at startup: changing this key, enabling or disabling the warm included, takes a restart. |
+| `cache_warm.max_attempts` | integer | `3` | Warm attempts per compaction before the failing mark is dropped with a warning — the bound on spend when a window fails on every attempt, which would otherwise re-prefill the full window every period. Must be a positive integer; `0` is invalid, not a disable (the disable knob is `after`). Invalid values warn naming the key and the fallback and use the default, never failing startup. Re-read on reload; takes effect on the next warm. |
+
+---
+
 ## `fork_log` — the cognition fork log (#1204, #1229)
 
 Requires the cognition extra (`--extra cognition`). The fork log records every
@@ -1256,6 +1269,7 @@ No restart is required for the changes listed below. Changes that require restar
 | `web.token` | A changed token logs out every browser (their sockets close and the page says the session expired). A token removed from config falls back to `CORVIDAE_WEB_TOKEN` as the daemon started with it, else a fresh generated one, which is logged. Changing `CORVIDAE_WEB_TOKEN` itself needs a restart. |
 | `agent` defaults | `ChannelRegistry.agent_defaults` is updated. `max_turns`, `max_context_tokens`, `reasoning_history` and `tool_turn_text` are resolved every turn, so running channels pick them up at their next turn; `held_entry_max_chars` is read each time an entry is held; `system_prompt` and `register_prompt` reach only conversations that start after the reload. |
 | `inotify_ping.*` | `InotifyPingPlugin` re-validates the section and re-arms its watches; `enabled: false` stops them. |
+| `cache_warm.max_attempts` | `CacheWarmPlugin` re-reads the cap on reload; it takes effect on the next warm. |
 
 ### What requires restart
 
@@ -1279,6 +1293,7 @@ again.
 | `llm.*` (every provider and profile, including `llm.providers.main`, plus `llm.defaults` and `llm.stages`) | Read at startup. A reload that changes any of it logs a restart-only warning per changed key and `llm config changed; LLM providers, profiles, llm.stages and llm.defaults apply on restart` and keeps the running clients. A malformed `llm:` section still refuses the whole reload. A reload is not checked against the registered stages, so a `llm.stages` entry of the wrong kind passes the reload and fails the next startup. |
 | `memory.*` (including `memory.consolidation_fork_prompt`) | `MemoryPlugin` reads its section at init only. That includes `memory.idle_consolidate_after`, `memory.consolidate_after_tokens`, `memory.entry_target_tokens` and `memory.retention.*`: the idle watch and retention timer are set when the plugin starts, and the token threshold is read once then. |
 | `heartbeat.after` | `HeartbeatPlugin` reads it at init and registers its idle watch at start. Putting the heartbeat to sleep or waking it takes a restart. |
+| `cache_warm.after` | The warm watch's period is fixed when the watch arms at startup; changing the period — enabling or disabling the warm included — takes a restart. The attempt cap reloads (above). |
 | `timepiece.*` | `TimepiecePlugin` reads its section in `on_init` and has no reload hook. |
 | `daemon.shutdown_timeout`, `daemon.exit_timeout` | Read once at startup by the runtime. Validated on every reload: a bad value refuses the whole reload (one ERROR naming the key and the value, the running config unchanged), so a typo is caught when it is saved rather than at the next restart. A valid change logs the restart-only warning and applies on restart (the restart tool's pre-flight checks it too). |
 | `tools.max_result_chars`, `tools.read_file_window_fraction`, `tools.shell_timeout`, `tools.web_fetch_timeout`, `tools.call_timeout`, `tools.timeouts` | Deferred; not currently implemented in hot-reload path. A bad `tools.call_timeout`, `tools.timeouts` or `tools.read_file_window_fraction` value still refuses the whole reload (see Error handling). |
