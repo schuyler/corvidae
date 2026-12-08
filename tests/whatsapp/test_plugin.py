@@ -171,6 +171,30 @@ async def test_a_logged_out_link_names_the_fix(tmp_path, caplog):
         await sidecar.stop()
 
 
+async def test_an_already_logged_out_link_warns_at_connect_time(tmp_path, caplog):
+    """A sidecar already loggedOut when the plugin connects must produce the
+    re-pair WARNING too — the connect-time state used to suppress it, because
+    _report_status set _session_state and the session notification's warning
+    fires only on a transition (corvidae#1247 criterion 4)."""
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    sidecar.replies["status"] = {"state": "loggedOut", "linked": False, "connected": False}
+    await sidecar.start()
+    with caplog.at_level(logging.WARNING, logger="corvidae.whatsapp"):
+        plugin, _recorder, _pm = await _plugin(tmp_path)
+        try:
+            await _wait_for(lambda: any(
+                "re-pair" in r.getMessage() for r in caplog.records
+                if r.levelno >= logging.WARNING
+            ))
+            assert plugin._session_state == "loggedOut"
+            [line] = [r.getMessage() for r in caplog.records
+                      if r.levelno >= logging.WARNING and "re-pair" in r.getMessage()]
+        finally:
+            await plugin.on_stop()
+            await sidecar.stop()
+    assert "logged out" in line
+
+
 async def test_a_media_only_message_names_the_fetched_file(tmp_path):
     """get_media's path is named in the text, so a caption-less photo still arrives."""
     media_dir = tmp_path / "state" / "whatsapp-media"

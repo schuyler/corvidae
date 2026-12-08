@@ -230,7 +230,17 @@ class WhatsAppPlugin(TransportPlugin):
             return
         state = (status or {}).get("state", "unknown")
         self._session_state = state
-        logger.info("whatsapp: sidecar link state is %s", state)
+        if state == "loggedOut":
+            # The session notification's re-pair WARNING fires only on a
+            # transition, so a link already logged out when the plugin connects
+            # would never warn at all — the connect-time state suppressed it
+            # (corvidae#1247 criterion 4, round-3 review of corvidae#1233).
+            logger.warning(
+                "whatsapp: the link is logged out and the sidecar has stopped "
+                "retrying; re-pair it — until then nothing is sent or received"
+            )
+        else:
+            logger.info("whatsapp: sidecar link state is %s", state)
 
     def _log_sidecar_error(self, what: str, exc: SidecarError) -> None:
         """One operator-facing line per sidecar error, naming the fix."""
