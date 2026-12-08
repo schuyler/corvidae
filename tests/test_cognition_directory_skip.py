@@ -54,10 +54,12 @@ def _run(
 
 
 def test_the_directory_imports_nothing_when_the_extra_is_absent(tmp_path):
-    """One line naming the extra, and no collection error out of any module.
+    """One line naming the extra, no collection error, and a clean exit.
 
-    Exit code 5 is pytest's "no tests collected", which is what this directory is
-    without the extra: everything is ignored before import.
+    Exit code 5 is pytest's "no tests collected", and this directory used to
+    produce it without the extra because everything was ignored before import.
+    #1398 replaced that with one collected, skipped guard module, so a
+    directory-only run reports the absence and exits 0.
     """
     proc = _run(tmp_path, True)
     output = proc.stdout + proc.stderr
@@ -65,7 +67,8 @@ def test_the_directory_imports_nothing_when_the_extra_is_absent(tmp_path):
     assert "error during collection" not in output, output[-2000:]
     assert "ModuleNotFoundError" not in output, output[-2000:]
     assert "--extra cognition" in output, output[-2000:]
-    assert proc.returncode == 5, output[-2000:]
+    assert "skipped" in output, output[-2000:]
+    assert proc.returncode == 0, output[-2000:]
 
 
 @requires_extra("corvidae_cognition")
