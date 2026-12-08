@@ -106,6 +106,7 @@ async def build_plugin_and_channel(
     mock_send: bool = True,
     mock_on_agent_response: bool = True,
     db_path: str = ":memory:",
+    started: bool = True,
 ):
     """Assemble plugin graph with an in-memory (or ``db_path`` file) DB.
 
@@ -120,6 +121,9 @@ async def build_plugin_and_channel(
         mock_on_agent_response: If True, replace on_agent_response hook with AsyncMock.
         db_path: The session DB; a file path lets a second connection (e.g.
             a read-only probe) see what the turn persisted.
+        started: Whether the agent counts as started. True models a running
+            agent, which is what most tests drive; False leaves it unstarted
+            for the startup-hold tests (#1371).
     """
     from unittest.mock import AsyncMock
 
@@ -175,10 +179,10 @@ async def build_plugin_and_channel(
     plugin.pm = pm
     plugin._registry = registry
     plugin._fence_key = b"k" * 32
-    # A registry here means a started agent: the queue path waits for startup
-    # before it touches per-channel config (#1371), and these tests drive that
-    # path directly without running on_start.
-    plugin._mark_started()
+    # Most tests drive the running agent's paths directly; the startup-hold
+    # tests need the unstarted state and pass started=False (#1371).
+    if started:
+        plugin._mark_started()
 
     channel = registry.get_or_create(
         "test",
