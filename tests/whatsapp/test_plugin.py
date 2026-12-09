@@ -1141,3 +1141,33 @@ async def test_a_string_error_code_is_not_fatal(tmp_path, caplog):
     finally:
         await plugin.on_stop()
         await sidecar.stop()
+
+
+async def test_a_sender_absent_lid_chat_resolves_via_chat_jid(tmp_path):
+    """Merge fidelity with corvidae#1461: the @lid trigger reads the combined
+    jid (sender falling back to chat), so a sender-absent message whose
+    chat_jid is an @lid resolves against the mapping like main does -- the
+    trigger must not be sender-only."""
+    auth_dir = tmp_path / "auth"
+    lid = "51913789816979@lid"
+    auth_dir.mkdir(parents=True)
+    (auth_dir / f"lid-mapping-{lid.split('@')[0]}_reverse.json").write_text(
+        json.dumps(CHAT.split("@")[0]), encoding="utf-8")
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    await sidecar.start()
+    plugin, recorder, _pm = await _plugin(
+        tmp_path,
+        config={"whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                             "allow": [CHAT], "auth_dir": str(auth_dir)}},
+    )
+    try:
+        await _wait_for(lambda: plugin._client is not None)
+        await sidecar.notify("message", {
+            "id": "LIDC1", "chat_jid": lid, "from_me": False,
+            "text": "sender absent", "ts": 21,
+        })
+        await _wait_for(lambda: bool(recorder.messages))
+        assert recorder.messages[0][2] == "sender absent"
+    finally:
+        await plugin.on_stop()
+        await sidecar.stop()
