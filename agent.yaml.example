@@ -320,7 +320,7 @@ agent:
 #   allow:                                 # numbers or JIDs, compared by digits;
 #     - "+15551234567"                     # default-deny; chats named in allow_groups still get through
 #   allow_groups:                          # group JIDs (@g.us) tracked as discussions;
-#     - "120363332452553918@g.us"          # compared whole, not digits; every member reaches the agent
+#     - "120363332452553918@g.us"          # whole-JID, not digits; the group's members all reach the agent
 #   media_dir: state/whatsapp-media        # where the sidecar writes inbound media
 #   send_media_root: state/whatsapp-outbox # send_whatsapp_media may only read under here
 

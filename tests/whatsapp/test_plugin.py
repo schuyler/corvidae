@@ -731,7 +731,7 @@ async def test_group_entries_match_regardless_of_spelling(tmp_path, caplog):
     try:
         await _wait_for(lambda: plugin._client is not None)
         await sidecar.notify("message", {
-            "id": "G5", "chat_jid": GROUP, "sender_jid": MEMBER,
+            "id": "G5", "chat_jid": "  120363332452553918@G.US  ", "sender_jid": MEMBER,
             "from_me": False, "text": "spelling does not matter", "ts": 5,
         })
         await _wait_for(lambda: bool(recorder.messages))
@@ -790,7 +790,8 @@ async def test_an_empty_allow_with_groups_warns_about_the_group_door(tmp_path, c
     try:
         warnings = [r.getMessage() for r in caplog.records if "empty" in r.getMessage()]
         assert any("allow_groups" in m for m in warnings)
-        assert not any("every message will be refused" in m for m in warnings)
+        assert not any("every message will be refused" in r.getMessage()
+                       for r in caplog.records)
         await _wait_for(lambda: plugin._client is not None)
         await sidecar.notify("message", {
             "id": "G8", "chat_jid": GROUP, "sender_jid": MEMBER,
@@ -853,6 +854,35 @@ async def test_a_refused_message_does_not_mark_its_wamid_seen(tmp_path, caplog):
             await _wait_for(lambda: bool(recorder.messages))
         assert len(recorder.messages) == 1
         assert recorder.messages[0][2] == "admitted second"
+    finally:
+        await plugin.on_stop()
+        await sidecar.stop()
+
+
+async def test_a_group_nobody_named_is_refused_when_another_group_is(tmp_path, caplog):
+    """The chat door compares whole ids: naming one group does not admit
+    another, and the refusal says which chat was turned away."""
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    await sidecar.start()
+    plugin, recorder, _pm = await _plugin(
+        tmp_path, config={"whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                                       "allow": [CHAT],
+                                       "allow_groups": [GROUP]}},
+    )
+    try:
+        await _wait_for(lambda: plugin._client is not None)
+        with caplog.at_level(logging.WARNING, logger="corvidae.whatsapp"):
+            await sidecar.notify("message", {
+                "id": "G9", "chat_jid": "120363332452553919@g.us",
+                "sender_jid": MEMBER, "from_me": False,
+                "text": "wrong group", "ts": 12,
+            })
+            await _wait_for(lambda: any("refused a message" in r.getMessage()
+                                        for r in caplog.records))
+        refusal = next(r.getMessage() for r in caplog.records
+                       if "refused a message" in r.getMessage())
+        assert "120363332452553919@g.us" in refusal
+        assert recorder.messages == []
     finally:
         await plugin.on_stop()
         await sidecar.stop()

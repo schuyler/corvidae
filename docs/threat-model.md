@@ -2476,7 +2476,9 @@ socket can speak as any allowlisted number, or claim a chat named in
 the file and puts `[<kind>: <path>]` in the text, so the agent can open it
 with its own tools. A path that does not resolve inside `whatsapp.media_dir`
 is refused, so a sidecar bug cannot point the agent at an arbitrary file.
-The file's content is a sender's, untrusted like their text.
+The file's content is a sender's, untrusted like their text. The group door
+extends this reach: every member of an allowed group can trigger a fetch
+into `whatsapp.media_dir`.
 
 **`send_whatsapp_media`.** Registered only when a `whatsapp:` block is
 configured, it sends a file of up to 25 MiB, with a caption, to a WhatsApp
