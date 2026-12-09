@@ -2458,10 +2458,11 @@ WhatsApp session and is the only thing that talks to WhatsApp
 message reaches the agent when its sender's digits match an entry in
 `whatsapp.allow`, or when its chat JID equals an entry in
 `whatsapp.allow_groups` — a tracked group discussion admits every member,
-whatever the sender's digits. An entry that is not a group JID is warned
-at startup: a wrong-suffix one admits a chat with exactly that id,
-bypassing the sender-digits check for that chat; comma-joined or digitless
-ones match nothing. The check runs before a channel is created or
+whatever the sender's digits. An entry that is not a group JID fails at
+startup rather than being warned about: a wrong suffix would otherwise
+admit a chat with exactly that id and bypass the sender-digits check for
+it, so both doors now fail closed (#1463). The check runs before a channel
+is created or
 any media is fetched. Unlike Signal, a refusal is logged at WARNING with the
 sender's and the chat's JIDs. Channels are keyed by chat, so an allowlisted
 sender in a group opens a channel for the group; `allow_groups` admits the
