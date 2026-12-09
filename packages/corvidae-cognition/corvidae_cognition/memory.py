@@ -4701,9 +4701,13 @@ class MemoryPlugin(CorvidaePlugin):
         """Load the sqlite-vec extension into the connection.
 
         Returns False (never raises) when the Python build lacks
-        ``enable_load_extension`` or the extension fails to load — the
-        caller degrades to FTS5-only retrieval (§4.12). Kept as a method so
-        tests can monkeypatch the failure mode.
+        ``enable_load_extension``, when the package cannot be imported,
+        when the loadable path cannot be obtained, or when the extension
+        fails to load after its one retry
+        (#1235: a refused load is retried once after a re-enable attempt —
+        the load is attempted even if the re-enable raises) — the caller
+        degrades to FTS5-only retrieval (§4.12). Kept as a method so tests
+        can monkeypatch the failure mode.
         """
         # The three failure paths are logged separately and by name (#1372):
         # a silent `return False` here is how a permanent FTS5 degrade went
@@ -4727,28 +4731,84 @@ class MemoryPlugin(CorvidaePlugin):
                 exc_info=True,
             )
             return False
+        # One outer try/finally: every exit after the opening enable — the
+        # import failure, the loadable_path() failure, and the load's
+        # success, refusal and retry — runs the finally's re-disable, so
+        # every such exit attempts to turn extension loading back off. A
+        # guard with a bare `return False` above the load's try would
+        # bypass it, and the import path had that same shape before the
+        # nesting. The opening enable's own failure exits above the try —
+        # nothing was enabled there.
         try:
-            import sqlite_vec
-        except Exception as exc:
-            logger.warning(
-                "sqlite-vec cannot load: the package did not import (%s: %s); "
-                "vector retrieval is off",
-                type(exc).__name__, exc, exc_info=True,
-            )
-            return False
-        try:
-            await db.load_extension(sqlite_vec.loadable_path())
+            try:
+                import sqlite_vec
+            except Exception as exc:
+                logger.warning(
+                    "sqlite-vec cannot load: the package did not import "
+                    "(%s: %s); vector retrieval is off",
+                    type(exc).__name__, exc, exc_info=True,
+                )
+                return False
+            # Cached so every record names the same path. Guarded: a raise
+            # from loadable_path() must become the documented return False,
+            # not escape a method whose contract is never raises.
+            try:
+                path = sqlite_vec.loadable_path()
+            except Exception as exc:
+                logger.warning(
+                    "sqlite-vec cannot load: loadable_path() raised (%s: %s; "
+                    "sqlite %s); vector retrieval is off",
+                    type(exc).__name__, exc, sqlite3.sqlite_version,
+                    exc_info=True,
+                )
+                return False
+            await db.load_extension(path)
             return True
         except Exception as exc:
             # `not authorized` lands here: SQLite refused the load on a
-            # connection that otherwise reads and writes.
+            # connection that otherwise reads and writes, while this
+            # function's opening enable did not raise (it would have
+            # returned above). The census (#1235) shows the refusal is
+            # intermittent across boots; the cause analysis lives in the
+            # issue. Retry after a re-enable and record which outcome
+            # happened — the records are facts, not a diagnosis.
             logger.warning(
                 "sqlite-vec cannot load: load_extension(%s) refused "
-                "(%s: %s; sqlite %s); vector retrieval is off",
-                sqlite_vec.loadable_path(), type(exc).__name__, exc,
+                "(%s: %s; sqlite %s); retrying once after re-enable",
+                path, type(exc).__name__, exc,
                 sqlite3.sqlite_version, exc_info=True,
             )
-            return False
+            reenabled = False
+            try:
+                await db.enable_load_extension(True)
+                reenabled = True
+            except Exception as re_exc:
+                logger.warning(
+                    "sqlite-vec retry: enable_load_extension raised "
+                    "(%s: %s); attempting the load anyway",
+                    type(re_exc).__name__, re_exc, exc_info=True,
+                )
+            try:
+                await db.load_extension(path)
+            except Exception as retry_exc:
+                logger.warning(
+                    "sqlite-vec cannot load: the retry was refused too "
+                    "(%s: %s; opening attempt: %s: %s; re-enable: %s; "
+                    "path %s; sqlite %s); vector retrieval is off",
+                    type(retry_exc).__name__, retry_exc,
+                    type(exc).__name__, exc,
+                    "ok" if reenabled else "raised",
+                    path,
+                    sqlite3.sqlite_version, exc_info=True,
+                )
+                return False
+            logger.info(
+                "sqlite-vec load_extension was refused (%s: %s); the retry "
+                "succeeded (re-enable: %s; path %s) — vector retrieval is on",
+                type(exc).__name__, exc,
+                "ok" if reenabled else "raised", path,
+            )
+            return True
         finally:
             try:
                 await db.enable_load_extension(False)
