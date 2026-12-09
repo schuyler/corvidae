@@ -391,14 +391,18 @@ class WhatsAppPlugin(TransportPlugin):
         sender_jid = message.get("sender_jid") or ""
         chat_jid = message.get("chat_jid") or ""
         admitted_chat = bool(chat_jid) and _group_key(chat_jid) in self._allow_groups
-        sender_digits = _bare_number(sender_jid or chat_jid)
+        # main's combined-JID semantics (#1461): the resolution trigger and the
+        # digits both read sender_jid falling back to chat_jid, so a merge must
+        # not narrow the trigger to the sender alone.
+        origin_jid = sender_jid or chat_jid
+        sender_digits = _bare_number(origin_jid)
         if (not admitted_chat and sender_digits not in self._allow
-                and sender_jid.endswith("@lid")):
-            resolved = self._resolve_lid(sender_jid)
+                and origin_jid.endswith("@lid")):
+            resolved = self._resolve_lid(origin_jid)
             if resolved is not None and resolved in self._allow:
                 logger.info(
                     "whatsapp: resolved LID sender %s to allowlisted number %s",
-                    sender_jid, resolved,
+                    origin_jid, resolved,
                 )
                 sender_digits = resolved
         if not admitted_chat and sender_digits not in self._allow:
