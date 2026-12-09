@@ -828,51 +828,35 @@ async def test_group_entries_match_regardless_of_spelling(tmp_path, caplog):
         await sidecar.stop()
 
 
-async def test_a_non_group_entry_warns_and_admits_only_its_exact_id(tmp_path, caplog):
-    """A well-formed entry that is not a group JID is the soft case: warned
-    at startup, and compared whole — it admits a chat with exactly that id."""
-    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
-    await sidecar.start()
-    with caplog.at_level(logging.WARNING, logger="corvidae.whatsapp"):
-        plugin, recorder, _pm = await _plugin(
+async def test_a_non_group_entry_fails_at_startup(tmp_path):
+    """A wrong-suffix entry used to warn and then admit a chat with exactly
+    that id, bypassing the sender door for that chat: a config typo became a
+    bypass. It fails closed now, as the LID path does (#1463)."""
+    with pytest.raises(ValueError, match="not a group JID"):
+        await _plugin(
             tmp_path, config={"whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
                                            "allow": [CHAT],
                                            "allow_groups": ["9191919191@s.whatsapp.net"]}},
         )
-    try:
-        assert any("@g.us" in r.getMessage() and "9191919191" in r.getMessage()
-                   for r in caplog.records)
-        await _wait_for(lambda: plugin._client is not None)
-        await sidecar.notify("message", {
-            "id": "G6", "chat_jid": "9191919191@s.whatsapp.net",
-            "sender_jid": MEMBER, "from_me": False,
-            "text": "exact-id chat", "ts": 6,
-        })
-        await _wait_for(lambda: bool(recorder.messages))
-        assert recorder.messages[0][2] == "exact-id chat"
-        # the negative half: a near-miss id is not admitted by the entry
-        await sidecar.notify("message", {
-            "id": "G7", "chat_jid": "9191919192@s.whatsapp.net",
-            "sender_jid": MEMBER, "from_me": False,
-            "text": "near miss", "ts": 7,
-        })
-        await _wait_for(lambda: any("refused a message" in r.getMessage()
-                                    and "9191919192" in r.getMessage()
-                                    for r in caplog.records))
-        assert len(recorder.messages) == 1
-        # and the domain matters: the entry's digits under @g.us are a different chat
-        await sidecar.notify("message", {
-            "id": "G10", "chat_jid": "9191919191@g.us",
-            "sender_jid": MEMBER, "from_me": False,
-            "text": "domain variant", "ts": 16,
-        })
-        await _wait_for(lambda: any("refused a message" in r.getMessage()
-                                    and "9191919191@g.us" in r.getMessage()
-                                    for r in caplog.records))
-        assert len(recorder.messages) == 1
-    finally:
-        await plugin.on_stop()
-        await sidecar.stop()
+
+
+async def test_a_comma_joined_group_entry_fails_at_startup(tmp_path):
+    """The other spelling that matched nothing: a YAML list, not a string."""
+    with pytest.raises(ValueError, match="comma"):
+        await _plugin(
+            tmp_path, config={"whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                                           "allow": [CHAT],
+                                           "allow_groups": ["111@g.us,222@g.us"]}},
+        )
+
+
+async def test_a_digitless_group_entry_fails_at_startup(tmp_path):
+    with pytest.raises(ValueError, match="not a group JID"):
+        await _plugin(
+            tmp_path, config={"whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                                           "allow": [CHAT],
+                                           "allow_groups": ["team-chat@g.us"]}},
+        )
 
 
 async def test_an_empty_allow_with_groups_warns_about_the_group_door(tmp_path, caplog):

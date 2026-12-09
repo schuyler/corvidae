@@ -119,10 +119,10 @@ the list, an `@lid` address is a candidate explanation.
 member's** messages into the group's channel, whatever their numbers — group
 tracking, not personal admission. It is compared on the whole normalized JID
 (case and surrounding whitespace do not matter), because a group id is not a
-phone number. An entry that is not a group JID warns at startup: one with a
-wrong suffix still compares whole and admits a chat with exactly that id
-(bypassing the sender-digits check for that chat), while a comma-joined or
-digitless entry matches nothing — use a YAML list of `digits@g.us` ids. A
+phone number. Every entry must be a group JID: a wrong suffix, a comma-joined
+string or a digitless name raises at startup, naming the entry and the field —
+a wrong suffix used to admit a chat with exactly that id while bypassing the
+sender-digits check for it. Use a YAML list of `digits@g.us` ids. A
 group JID in `allow` admits nobody from the group either: that field
 compares sender digits, and a group id's digits belong to no member, so
 name groups in `allow_groups` and people in `allow`. An unnamed group

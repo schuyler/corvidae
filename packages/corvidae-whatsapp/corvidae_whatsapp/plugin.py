@@ -66,6 +66,10 @@ def _bare_number(value: str) -> str:
     return match.group(1) if match else value.strip().lower()
 
 
+#: A WhatsApp group JID: digits, then the group suffix. Nothing else is a group.
+_GROUP_JID = re.compile(r"^[0-9]+@g\.us$")
+
+
 def _group_key(value: str) -> str:
     """Normalize a group JID so entry spelling cannot decide admission."""
     return value.strip().lower()
@@ -156,20 +160,22 @@ class WhatsAppPlugin(TransportPlugin):
                 "whatsapp: config field 'allow_groups' must be a list of group JIDs, "
                 f"got {allow_groups!r}"
             )
-        self._allow_groups = frozenset(_group_key(a) for a in allow_groups)
         for entry in allow_groups:
             if "," in entry:
-                logger.warning(
-                    "whatsapp: allow_groups entry %r contains a comma; each entry must"
-                    " be one JID -- use a YAML list, not a comma string", entry,
+                raise ValueError(
+                    "whatsapp: config field 'allow_groups' entry contains a comma; "
+                    "each entry must be one JID -- use a YAML list, not a comma "
+                    f"string, got {entry!r}"
                 )
-            key = _group_key(entry)
-            if not re.match(r"^[0-9]+@g\.us$", key):
-                logger.warning(
-                    "whatsapp: allow_groups entry %r is not a group JID"
-                    " (digits@g.us); it will only match a chat with that exact id",
-                    entry,
+            if not _GROUP_JID.match(_group_key(entry)):
+                # A wrong suffix used to warn and then admit a chat with exactly
+                # that id, bypassing the sender door for it: a config typo
+                # became a bypass (#1463). Fail closed, as the LID path does.
+                raise ValueError(
+                    "whatsapp: config field 'allow_groups' entry is not a group JID "
+                    f"(digits@g.us), got {entry!r}"
                 )
+        self._allow_groups = frozenset(_group_key(a) for a in allow_groups)
         if not self._allow:
             if self._allow_groups:
                 logger.warning(
