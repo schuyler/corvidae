@@ -86,7 +86,7 @@ business in a journald copy.
 
 ## Configure corvidae
 
-The transport reads one `whatsapp` block from `agent.yaml`. Four keys, read in
+The transport reads one `whatsapp` block from `agent.yaml`. Five keys, read in
 `packages/corvidae-whatsapp/corvidae_whatsapp/plugin.py`:
 
 | key | default | meaning |
@@ -95,6 +95,7 @@ The transport reads one `whatsapp` block from `agent.yaml`. Four keys, read in
 | `media_dir` | `state/whatsapp-media` | where inbound attachments land; a relative value resolves against the daemon's cwd, so set it absolute |
 | `send_media_root` | `state/whatsapp-outbox` | the only root the outbound tool may read from |
 | `allow` | empty | numbers or JIDs permitted to reach the agent |
+| `allow_groups` | empty | group JIDs (`@g.us`) whose discussions reach the agent — every member, whatever their numbers |
 
 A present-but-malformed block raises at startup rather than being ignored, and
 `socket` is refused empty, so a typo fails loudly at boot instead of at the first
@@ -113,6 +114,28 @@ follows from the code as written. What is *not* established is whether such addr
 ever arrive in an ordinary DM, which is why no test pins it; see the sidecar README's
 open-questions list. If someone you expect is silently ignored and their number is in
 the list, an `@lid` address is a candidate explanation.
+
+`allow_groups` is the second door: a group JID named there admits **every
+member's** messages into the group's channel, whatever their numbers — group
+tracking, not personal admission. It is compared on the whole normalized JID
+(case and surrounding whitespace do not matter), because a group id is not a
+phone number. An entry that is not a group JID warns at startup: one with a
+wrong suffix still compares whole and admits a chat with exactly that id
+(bypassing the sender-digits check for that chat), while a comma-joined or
+digitless entry matches nothing — use a YAML list of `digits@g.us` ids. A
+group JID in `allow` admits nobody from the group either: that field
+compares sender digits, and a group id's digits belong to no member, so
+name groups in `allow_groups` and people in `allow`. An unnamed group
+admits nobody through this door: its members are refused unless `allow`
+names them, and the refusal names both the sender and the chat. The field stays
+block-level strict like the others: a value that is neither a string nor
+a list of non-empty strings raises at startup with the field named; a
+bare string is coerced to a single entry, and a whitespace-only entry
+raises too — the shape and comma checks above are the soft, warning-only
+case. To find a
+group's JID, add the account to the group first: when a member not named
+in `allow` speaks, the refusal log names the chat (`...@g.us`), and that
+id goes into `allow_groups`.
 
 There is no default socket on either side. With no socket named the sidecar exits 2
 instead of listening, because `listen(undefined)` is a TCP port on every interface

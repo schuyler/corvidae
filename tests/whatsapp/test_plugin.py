@@ -28,6 +28,8 @@ with optional_extra("corvidae_whatsapp"):
 pytestmark = pytest.mark.timeout(30)
 
 CHAT = "15551234567@s.whatsapp.net"
+GROUP = "120363332452553918@g.us"
+MEMBER = "15559998888@s.whatsapp.net"
 
 
 class FakeSidecar:
@@ -665,6 +667,385 @@ async def test_the_allowlist_matches_digits_not_jid_spelling(tmp_path):
         await sidecar.stop()
 
 
+async def test_an_allowed_group_admits_any_member(tmp_path):
+    """allow_groups opens the chat: a member's number need not be in allow."""
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    await sidecar.start()
+    plugin, recorder, _pm = await _plugin(
+        tmp_path, config={"whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                                       "allow": [CHAT], "allow_groups": [GROUP]}},
+    )
+    try:
+        await _wait_for(lambda: plugin._client is not None)
+        await sidecar.notify("message", {
+            "id": "G1", "chat_jid": GROUP, "sender_jid": MEMBER,
+            "from_me": False, "text": "group hello", "ts": 1,
+        })
+        await _wait_for(lambda: bool(recorder.messages))
+        channel_id, sender, text = recorder.messages[0]
+        assert channel_id == f"whatsapp:{GROUP}"
+        assert sender == MEMBER
+        assert text == "group hello"
+    finally:
+        await plugin.on_stop()
+        await sidecar.stop()
+
+
+async def test_a_group_nobody_authorized_is_refused(tmp_path, caplog):
+    """The group door is default-deny too: an unnamed group reaches nothing."""
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    await sidecar.start()
+    plugin, recorder, _pm = await _plugin(tmp_path)
+    try:
+        await _wait_for(lambda: plugin._client is not None)
+        with caplog.at_level(logging.WARNING, logger="corvidae.whatsapp"):
+            await sidecar.notify("message", {
+                "id": "G2", "chat_jid": GROUP, "sender_jid": MEMBER,
+                "from_me": False, "text": "hello from an unnamed group", "ts": 2,
+                "media": [{"kind": "image", "name": "x", "mime": "image/png", "size": 9}],
+            })
+            await _wait_for(lambda: any("refused a message" in r.getMessage()
+                                        for r in caplog.records))
+        refusal = next(r.getMessage() for r in caplog.records
+                       if "refused a message" in r.getMessage())
+        assert GROUP in refusal
+        assert MEMBER in refusal
+        assert "allow_groups" in refusal
+        assert recorder.messages == []
+        assert not [r for r in sidecar.requests if r["method"] == "get_media"]
+        assert plugin._registry.get(f"whatsapp:{GROUP}") is None
+    finally:
+        await plugin.on_stop()
+        await sidecar.stop()
+
+
+async def test_an_allowlisted_sender_in_a_group_still_gets_through(tmp_path):
+    """The sender door stays open: allow names a person, allow_groups names a chat."""
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    await sidecar.start()
+    plugin, recorder, _pm = await _plugin(
+        tmp_path, config={"whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                                       "allow": [CHAT]}},
+    )
+    try:
+        await _wait_for(lambda: plugin._client is not None)
+        await sidecar.notify("message", {
+            "id": "G3", "chat_jid": GROUP,
+            "sender_jid": "15551234567@s.whatsapp.net",
+            "from_me": False, "text": "from an allowlisted member", "ts": 3,
+        })
+        await _wait_for(lambda: bool(recorder.messages))
+        channel_id, sender, _text = recorder.messages[0]
+        assert channel_id == f"whatsapp:{GROUP}"
+        assert sender == "15551234567@s.whatsapp.net"
+    finally:
+        await plugin.on_stop()
+        await sidecar.stop()
+
+
+async def test_allow_groups_takes_a_single_string(tmp_path):
+    """Like allow, one string is coerced to a one-entry list."""
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    await sidecar.start()
+    plugin, recorder, _pm = await _plugin(
+        tmp_path, config={"whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                                       "allow": [CHAT], "allow_groups": GROUP}},
+    )
+    try:
+        await _wait_for(lambda: plugin._client is not None)
+        await sidecar.notify("message", {
+            "id": "G4", "chat_jid": GROUP, "sender_jid": MEMBER,
+            "from_me": False, "text": "string-config group", "ts": 4,
+        })
+        await _wait_for(lambda: bool(recorder.messages))
+        assert recorder.messages[0][1] == MEMBER
+    finally:
+        await plugin.on_stop()
+        await sidecar.stop()
+
+
+async def test_a_malformed_allow_groups_names_the_key(tmp_path):
+    """A present-but-malformed field fails at startup, naming the key --
+    including empty and whitespace-only entries (which are distinct),
+    a non-string list element (a YAML unquoted numeric id), and a bare
+    whitespace-only string, which the coercion feeds to the same check."""
+    pm = create_plugin_manager()
+    pm.register(ChannelRegistry(), name="registry")
+    plugin = WhatsAppPlugin()
+    pm.register(plugin, name="whatsapp")
+    with pytest.raises(ValueError, match="'allow_groups'"):
+        await plugin.on_init(pm=pm, config={
+            "whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                         "allow_groups": 5},
+        })
+    with pytest.raises(ValueError, match="'allow_groups'"):
+        await plugin.on_init(pm=pm, config={
+            "whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                         "allow": [CHAT], "allow_groups": ["   "]},
+        })
+    with pytest.raises(ValueError, match="'allow_groups'"):
+        await plugin.on_init(pm=pm, config={
+            "whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                         "allow": [CHAT], "allow_groups": [5]},
+        })
+    with pytest.raises(ValueError, match="'allow_groups'"):
+        await plugin.on_init(pm=pm, config={
+            "whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                         "allow": [CHAT], "allow_groups": "   "},
+        })
+    with pytest.raises(ValueError, match="'allow_groups'"):
+        await plugin.on_init(pm=pm, config={
+            "whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                         "allow": [CHAT], "allow_groups": [""]},
+        })
+
+
+async def test_group_entries_match_regardless_of_spelling(tmp_path, caplog):
+    """Entries and incoming chat ids normalize the same way: case and
+    surrounding whitespace do not decide admission, and normalization runs
+    before the @g.us check so a mixed-case entry is not spuriously warned."""
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    await sidecar.start()
+    with caplog.at_level(logging.WARNING, logger="corvidae.whatsapp"):
+        plugin, recorder, _pm = await _plugin(
+            tmp_path, config={"whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                                           "allow": [CHAT],
+                                           "allow_groups": ["  120363332452553918@G.US  "]}},
+        )
+    try:
+        assert not [r for r in caplog.records
+                    if r.levelno >= logging.WARNING
+                    and "@g.us" in r.getMessage().lower()]
+        await _wait_for(lambda: plugin._client is not None)
+        await sidecar.notify("message", {
+            "id": "G5", "chat_jid": "  120363332452553918@G.US  ", "sender_jid": MEMBER,
+            "from_me": False, "text": "spelling does not matter", "ts": 5,
+        })
+        await _wait_for(lambda: bool(recorder.messages))
+        assert recorder.messages[0][2] == "spelling does not matter"
+    finally:
+        await plugin.on_stop()
+        await sidecar.stop()
+
+
+async def test_a_non_group_entry_warns_and_admits_only_its_exact_id(tmp_path, caplog):
+    """A well-formed entry that is not a group JID is the soft case: warned
+    at startup, and compared whole — it admits a chat with exactly that id."""
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    await sidecar.start()
+    with caplog.at_level(logging.WARNING, logger="corvidae.whatsapp"):
+        plugin, recorder, _pm = await _plugin(
+            tmp_path, config={"whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                                           "allow": [CHAT],
+                                           "allow_groups": ["9191919191@s.whatsapp.net"]}},
+        )
+    try:
+        assert any("@g.us" in r.getMessage() and "9191919191" in r.getMessage()
+                   for r in caplog.records)
+        await _wait_for(lambda: plugin._client is not None)
+        await sidecar.notify("message", {
+            "id": "G6", "chat_jid": "9191919191@s.whatsapp.net",
+            "sender_jid": MEMBER, "from_me": False,
+            "text": "exact-id chat", "ts": 6,
+        })
+        await _wait_for(lambda: bool(recorder.messages))
+        assert recorder.messages[0][2] == "exact-id chat"
+        # the negative half: a near-miss id is not admitted by the entry
+        await sidecar.notify("message", {
+            "id": "G7", "chat_jid": "9191919192@s.whatsapp.net",
+            "sender_jid": MEMBER, "from_me": False,
+            "text": "near miss", "ts": 7,
+        })
+        await _wait_for(lambda: any("refused a message" in r.getMessage()
+                                    and "9191919192" in r.getMessage()
+                                    for r in caplog.records))
+        assert len(recorder.messages) == 1
+        # and the domain matters: the entry's digits under @g.us are a different chat
+        await sidecar.notify("message", {
+            "id": "G10", "chat_jid": "9191919191@g.us",
+            "sender_jid": MEMBER, "from_me": False,
+            "text": "domain variant", "ts": 16,
+        })
+        await _wait_for(lambda: any("refused a message" in r.getMessage()
+                                    and "9191919191@g.us" in r.getMessage()
+                                    for r in caplog.records))
+        assert len(recorder.messages) == 1
+    finally:
+        await plugin.on_stop()
+        await sidecar.stop()
+
+
+async def test_an_empty_allow_with_groups_warns_about_the_group_door(tmp_path, caplog):
+    """The startup warning stays true: with allow empty, only named chats
+    reach the agent, and the warning says so -- and the group door really
+    carries traffic at that config."""
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    await sidecar.start()
+    with caplog.at_level(logging.WARNING, logger="corvidae.whatsapp"):
+        plugin, recorder, _pm = await _plugin(
+            tmp_path, config={"whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                                           "allow": [], "allow_groups": [GROUP]}},
+        )
+    try:
+        warnings = [r.getMessage() for r in caplog.records if "empty" in r.getMessage()]
+        assert any("allow_groups" in m for m in warnings)
+        assert not any("every message will be refused" in r.getMessage()
+                       for r in caplog.records)
+        await _wait_for(lambda: plugin._client is not None)
+        await sidecar.notify("message", {
+            "id": "G8", "chat_jid": GROUP, "sender_jid": MEMBER,
+            "from_me": False, "text": "group door with empty allow", "ts": 11,
+        })
+        await _wait_for(lambda: bool(recorder.messages))
+        assert recorder.messages[0][2] == "group door with empty allow"
+    finally:
+        await plugin.on_stop()
+        await sidecar.stop()
+
+
+async def test_a_duplicate_id_in_an_allowed_group_starts_one_turn(tmp_path, caplog):
+    """A replayed wamid through the group door is ignored like a DM's; the
+    admission-before-dedup ordering is pinned by the refused-wamid test."""
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    await sidecar.start()
+    plugin, recorder, _pm = await _plugin(
+        tmp_path, config={"whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                                       "allow": [CHAT], "allow_groups": [GROUP]}},
+    )
+    try:
+        await _wait_for(lambda: plugin._client is not None)
+        message = {"id": "SAME-G1", "chat_jid": GROUP, "sender_jid": MEMBER,
+                   "from_me": False, "text": "once", "ts": 8}
+        with caplog.at_level(logging.INFO, logger="corvidae.whatsapp"):
+            await sidecar.notify("message", message)
+            await _wait_for(lambda: bool(recorder.messages))
+            await sidecar.notify("message", message)
+            await _wait_for(lambda: any("duplicate message SAME-G1" in r.getMessage()
+                                        for r in caplog.records))
+        assert len(recorder.messages) == 1
+    finally:
+        await plugin.on_stop()
+        await sidecar.stop()
+
+
+async def test_a_refused_message_does_not_mark_its_wamid_seen(tmp_path, caplog):
+    """Admission runs before the dedup mark: a stranger's refused wamid must
+    not block the same id arriving from an admitted sender later."""
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    await sidecar.start()
+    plugin, recorder, _pm = await _plugin(
+        tmp_path, config={"whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                                       "allow": [CHAT]}},
+    )
+    try:
+        await _wait_for(lambda: plugin._client is not None)
+        with caplog.at_level(logging.WARNING, logger="corvidae.whatsapp"):
+            await sidecar.notify("message", {
+                "id": "DUP-X", "chat_jid": GROUP,
+                "sender_jid": "15550001111@s.whatsapp.net",
+                "from_me": False, "text": "stranger first", "ts": 9,
+            })
+            await _wait_for(lambda: any("refused a message" in r.getMessage()
+                                        for r in caplog.records))
+            await sidecar.notify("message", {
+                "id": "DUP-X", "chat_jid": CHAT, "sender_jid": CHAT,
+                "from_me": False, "text": "admitted second", "ts": 10,
+            })
+            await _wait_for(lambda: bool(recorder.messages))
+        assert len(recorder.messages) == 1
+        assert recorder.messages[0][2] == "admitted second"
+    finally:
+        await plugin.on_stop()
+        await sidecar.stop()
+
+
+async def test_a_group_nobody_named_is_refused_when_another_group_is(tmp_path, caplog):
+    """The chat door compares whole ids: naming one group admits it, and
+    naming another refuses it -- the refusal says which chat was turned away."""
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    await sidecar.start()
+    plugin, recorder, _pm = await _plugin(
+        tmp_path, config={"whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                                       "allow": [CHAT],
+                                       "allow_groups": [GROUP]}},
+    )
+    try:
+        await _wait_for(lambda: plugin._client is not None)
+        with caplog.at_level(logging.WARNING, logger="corvidae.whatsapp"):
+            await sidecar.notify("message", {
+                "id": "G9a", "chat_jid": GROUP, "sender_jid": MEMBER,
+                "from_me": False, "text": "named group", "ts": 12,
+            })
+            await _wait_for(lambda: bool(recorder.messages))
+            await sidecar.notify("message", {
+                "id": "G9", "chat_jid": "120363332452553919@g.us",
+                "sender_jid": MEMBER, "from_me": False,
+                "text": "wrong group", "ts": 13,
+            })
+            await _wait_for(lambda: any("refused a message" in r.getMessage()
+                                        for r in caplog.records))
+        refusal = next(r.getMessage() for r in caplog.records
+                       if "refused a message" in r.getMessage())
+        assert "120363332452553919@g.us" in refusal
+        assert len(recorder.messages) == 1
+        assert recorder.messages[0][2] == "named group"
+    finally:
+        await plugin.on_stop()
+        await sidecar.stop()
+
+
+async def test_an_empty_allow_with_no_groups_warns_every_message_refused(tmp_path, caplog):
+    """The other gating branch: with nothing named anywhere, the startup
+    warning is the original every-message-refused sentence, and the
+    group-door wording does not appear."""
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    await sidecar.start()
+    with caplog.at_level(logging.WARNING, logger="corvidae.whatsapp"):
+        plugin, _recorder, _pm = await _plugin(
+            tmp_path, config={"whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                                           "allow": [], "allow_groups": []}},
+        )
+    try:
+        assert any("every message will be refused" in r.getMessage()
+                   for r in caplog.records)
+        assert not any("only chats named" in r.getMessage()
+                       for r in caplog.records)
+    finally:
+        await plugin.on_stop()
+        await sidecar.stop()
+
+
+async def test_a_message_without_a_chat_jid_is_never_delivered(tmp_path, caplog):
+    """Both chatless paths stop at their guards: a stranger's message is a
+    policy refusal naming "(unknown chat)", an allowlisted sender's reaches
+    the chatless-drop warning; neither is delivered."""
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    await sidecar.start()
+    plugin, recorder, _pm = await _plugin(
+        tmp_path, config={"whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                                       "allow": [CHAT]}},
+    )
+    try:
+        await _wait_for(lambda: plugin._client is not None)
+        with caplog.at_level(logging.WARNING, logger="corvidae.whatsapp"):
+            await sidecar.notify("message", {
+                "id": "NOC-1", "sender_jid": "15550001111@s.whatsapp.net",
+                "from_me": False, "text": "chatless stranger", "ts": 14,
+            })
+            await _wait_for(lambda: any("(unknown chat)" in r.getMessage()
+                                        for r in caplog.records))
+            await sidecar.notify("message", {
+                "id": "NOC-2", "sender_jid": CHAT,
+                "from_me": False, "text": "chatless known", "ts": 15,
+            })
+            await _wait_for(lambda: any("without a chat_jid" in r.getMessage()
+                                        for r in caplog.records))
+        assert recorder.messages == []
+    finally:
+        await plugin.on_stop()
+        await sidecar.stop()
+
+
 async def test_a_session_logged_out_notification_warns_and_names_repairing(tmp_path, caplog):
     """The `session` notification is {linked, reason}; loggedOut must warn (#1220 R5).
 
@@ -757,6 +1138,36 @@ async def test_a_string_error_code_is_not_fatal(tmp_path, caplog):
         # The loop is still alive: the very next request gets its reply.
         sidecar.replies["status"] = {"state": "connected", "linked": True}
         assert (await plugin._client.call("status", {}))["state"] == "connected"
+    finally:
+        await plugin.on_stop()
+        await sidecar.stop()
+
+
+async def test_a_sender_absent_lid_chat_resolves_via_chat_jid(tmp_path):
+    """Merge fidelity with corvidae#1461: the @lid trigger reads the combined
+    jid (sender falling back to chat), so a sender-absent message whose
+    chat_jid is an @lid resolves against the mapping like main does -- the
+    trigger must not be sender-only."""
+    auth_dir = tmp_path / "auth"
+    lid = "51913789816979@lid"
+    auth_dir.mkdir(parents=True)
+    (auth_dir / f"lid-mapping-{lid.split('@')[0]}_reverse.json").write_text(
+        json.dumps(CHAT.split("@")[0]), encoding="utf-8")
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    await sidecar.start()
+    plugin, recorder, _pm = await _plugin(
+        tmp_path,
+        config={"whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                             "allow": [CHAT], "auth_dir": str(auth_dir)}},
+    )
+    try:
+        await _wait_for(lambda: plugin._client is not None)
+        await sidecar.notify("message", {
+            "id": "LIDC1", "chat_jid": lid, "from_me": False,
+            "text": "sender absent", "ts": 21,
+        })
+        await _wait_for(lambda: bool(recorder.messages))
+        assert recorder.messages[0][2] == "sender absent"
     finally:
         await plugin.on_stop()
         await sidecar.stop()

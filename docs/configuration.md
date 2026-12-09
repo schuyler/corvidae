@@ -1014,14 +1014,15 @@ webhook:
 
 ## `whatsapp` — WhatsApp transport
 
-The `whatsapp` section is optional. If absent, `WhatsAppPlugin` loads but stays inert: no socket, no channels, no registered tools, nothing logged above `DEBUG`. If present, it must be well-formed — a missing or empty `socket`, a non-string or empty `media_dir` or `send_media_root`, or an `allow` that is neither a list of non-empty strings nor a single string raises at startup naming the offending field.
+The `whatsapp` section is optional. If absent, `WhatsAppPlugin` loads but stays inert: no socket, no channels, no registered tools, nothing logged above `DEBUG`. If present, it must be well-formed — a missing or empty `socket`, a non-string or empty `media_dir` or `send_media_root`, or either `allow` or `allow_groups` being neither a list of non-empty strings nor a single string raises at startup naming the offending field.
 
 The `whatsapp` extra adds the transport (`packages/corvidae-whatsapp`): a plugin that speaks newline-delimited JSON-RPC 2.0 to a Baileys sidecar — a Node process holding the linked WhatsApp session, and the only thing that talks to WhatsApp. corvidae connects to an already-running sidecar and does not start or supervise one. Pairing, the start command and failure modes are covered in [whatsapp-ops.md](whatsapp-ops.md); the wire contract and the media rules live in the sidecar's own README. What untrusted text and media may reach the agent is [threat-model.md](threat-model.md) finding 33.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `whatsapp.socket` | string | *required* | Path to the sidecar's unix socket. The connect loop never gives up: a sidecar that is not up is retried every 5 s — the first failed attempt logs a WARNING naming the socket and the start command, the rest log at DEBUG with the count, and a fresh WARNING follows every 300 s so a long outage stays visible without burying the log. |
-| `whatsapp.allow` | list of strings, or one string | `[]` | The numbers or JIDs permitted to drive the agent, compared by digits: `15551234567@s.whatsapp.net`, `+15551234567` and `15551234567` are the same person. Default-deny — a sender whose digits match no entry never reaches the agent, and the refusal logs at WARNING naming the sender's JID. An empty list warns at startup that every message will be refused. |
+| `whatsapp.allow` | list of strings, or one string | `[]` | The numbers or JIDs permitted to drive the agent, compared by digits: `15551234567@s.whatsapp.net`, `+15551234567` and `15551234567` are the same person. Default-deny — a sender whose digits match no entry never reaches the agent through the sender door, and the refusal logs at WARNING naming the sender's and the chat's JIDs and both config fields. An empty list warns at startup: every message is refused unless `whatsapp.allow_groups` names its chat. |
+| `whatsapp.allow_groups` | list of strings, or one string | `[]` | The group JIDs (`...@g.us`) whose discussions are tracked: every member's message reaches the agent through the group's channel, whatever the sender's digits. Compared on the whole normalized JID, not digits — a group id is not a phone number; whitespace-only entries raise, and the entries that survive validation warn when they are not group JIDs: a wrong-suffix one still admits a chat with exactly that id; a comma-joined or digitless one matches nothing. An unnamed group admits nobody through this door: its members are refused unless `allow` names them. |
 | `whatsapp.media_dir` | string | `state/whatsapp-media` | Directory the sidecar writes inbound media into. The plugin refuses any path the sidecar reports that does not resolve inside this root, so a sidecar bug cannot point the agent at an arbitrary file. |
 | `whatsapp.send_media_root` | string | `state/whatsapp-outbox` | The only directory tree the `send_whatsapp_media` tool may read from. A relative path resolves under this root; anything resolving outside is refused with an error naming the root. Like Signal's `send_attachment_root`, it is defence in depth, not a security boundary: `shell` and `write_file` can copy any file into it ([threat-model.md](threat-model.md) finding 33). |
 
@@ -1030,6 +1031,8 @@ whatsapp:
   socket: /run/corvidae/whatsapp.sock
   allow:
     - "+15551234567"
+  allow_groups:
+    - "120363332452553918@g.us"
   media_dir: state/whatsapp-media
   send_media_root: state/whatsapp-outbox
 ```

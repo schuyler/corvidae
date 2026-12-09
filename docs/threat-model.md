@@ -2454,21 +2454,32 @@ talks to a Baileys sidecar over a unix socket; the sidecar holds the linked
 WhatsApp session and is the only thing that talks to WhatsApp
 (whatsapp-ops.md).
 
-**Who reaches the agent.** Default-deny, as on Signal: a message reaches the
-agent only when its sender's digits match an entry in `whatsapp.allow`, and
-the check runs before a channel is created or any media is fetched. Unlike
-Signal, a refusal is logged at WARNING with the sender's JID. Channels are
-keyed by chat, so an allowlisted sender in a group opens a channel for the
-group: other members' messages are refused, but the agent's replies go to
-the whole group. The plugin trusts the sender JID the sidecar reports, so
-whoever can connect to the socket can speak as any allowlisted number; the
-socket is the operator's to protect (whatsapp-ops.md gives it mode 0600).
+**Who reaches the agent.** Default-deny, as on Signal, with two doors: a
+message reaches the agent when its sender's digits match an entry in
+`whatsapp.allow`, or when its chat JID equals an entry in
+`whatsapp.allow_groups` — a tracked group discussion admits every member,
+whatever the sender's digits. An entry that is not a group JID is warned
+at startup: a wrong-suffix one admits a chat with exactly that id,
+bypassing the sender-digits check for that chat; comma-joined or digitless
+ones match nothing. The check runs before a channel is created or
+any media is fetched. Unlike Signal, a refusal is logged at WARNING with the
+sender's and the chat's JIDs. Channels are keyed by chat, so an allowlisted
+sender in a group opens a channel for the group; `allow_groups` admits the
+whole group to that same channel, so anyone in an allowed group can address
+the agent through it and the agent's replies go to the whole group — a
+tracked group is an admission surface as wide as its membership. The plugin
+trusts the sender JID the sidecar reports, so whoever can connect to the
+socket can speak as any allowlisted number, or claim a chat named in
+`allow_groups` with any sender; the socket is the operator's to protect
+(whatsapp-ops.md gives it mode 0600).
 
 **Inbound media.** For an admitted message the plugin asks the sidecar for
 the file and puts `[<kind>: <path>]` in the text, so the agent can open it
 with its own tools. A path that does not resolve inside `whatsapp.media_dir`
 is refused, so a sidecar bug cannot point the agent at an arbitrary file.
-The file's content is a sender's, untrusted like their text.
+The file's content is a sender's, untrusted like their text. The group door
+extends this reach: every member of an allowed group can trigger a fetch
+into `whatsapp.media_dir`.
 
 **`send_whatsapp_media`.** Registered only when a `whatsapp:` block is
 configured, it sends a file of up to 25 MiB, with a caption, to a WhatsApp

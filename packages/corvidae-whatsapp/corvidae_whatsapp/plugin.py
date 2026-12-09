@@ -66,6 +66,11 @@ def _bare_number(value: str) -> str:
     return match.group(1) if match else value.strip().lower()
 
 
+def _group_key(value: str) -> str:
+    """Normalize a group JID so entry spelling cannot decide admission."""
+    return value.strip().lower()
+
+
 #: Default root the outbound tool may read files from.
 DEFAULT_SEND_ROOT = "state/whatsapp-outbox"
 
@@ -92,6 +97,8 @@ class WhatsAppPlugin(TransportPlugin):
         self._send_root: Path = Path(DEFAULT_SEND_ROOT)
         #: Default-deny: a number not named here never reaches the agent.
         self._allow: frozenset[str] = frozenset()
+        #: Group JIDs whose discussions reach the agent regardless of sender.
+        self._allow_groups: frozenset[str] = frozenset()
         self._client: SidecarClient | None = None
         self._connect_task: asyncio.Task | None = None
         self._session_state: str = "unknown"
@@ -141,11 +148,40 @@ class WhatsAppPlugin(TransportPlugin):
                 f"got {allow!r}"
             )
         self._allow = frozenset(_bare_number(a) for a in allow)
-        if not self._allow:
-            logger.warning(
-                "whatsapp: whatsapp.allow is empty, so every message will be refused;"
-                " name the numbers that may talk to this account",
+        allow_groups = block.get("allow_groups", [])
+        if isinstance(allow_groups, str):
+            allow_groups = [allow_groups]
+        if not isinstance(allow_groups, list) or any(not isinstance(a, str) or not a.strip() for a in allow_groups):
+            raise ValueError(
+                "whatsapp: config field 'allow_groups' must be a list of group JIDs, "
+                f"got {allow_groups!r}"
             )
+        self._allow_groups = frozenset(_group_key(a) for a in allow_groups)
+        for entry in allow_groups:
+            if "," in entry:
+                logger.warning(
+                    "whatsapp: allow_groups entry %r contains a comma; each entry must"
+                    " be one JID -- use a YAML list, not a comma string", entry,
+                )
+            key = _group_key(entry)
+            if not re.match(r"^[0-9]+@g\.us$", key):
+                logger.warning(
+                    "whatsapp: allow_groups entry %r is not a group JID"
+                    " (digits@g.us); it will only match a chat with that exact id",
+                    entry,
+                )
+        if not self._allow:
+            if self._allow_groups:
+                logger.warning(
+                    "whatsapp: whatsapp.allow is empty; no sender will be admitted by"
+                    " digits -- only chats named in whatsapp.allow_groups will reach"
+                    " the agent",
+                )
+            else:
+                logger.warning(
+                    "whatsapp: whatsapp.allow is empty, so every message will be refused;"
+                    " name the numbers that may talk to this account",
+                )
         auth_dir = block.get("auth_dir", DEFAULT_AUTH_DIR)
         if not isinstance(auth_dir, str) or not auth_dir:
             raise ValueError(
@@ -347,21 +383,33 @@ class WhatsAppPlugin(TransportPlugin):
         if message.get("from_me"):
             return
         # Default-deny, and before anything else: a stranger's message must
-        # neither create a channel nor trigger a media download.
-        sender_jid = message.get("sender_jid") or message.get("chat_jid") or ""
-        sender_digits = _bare_number(sender_jid)
-        if sender_digits not in self._allow and sender_jid.endswith("@lid"):
-            resolved = self._resolve_lid(sender_jid)
+        # neither create a channel nor trigger a media download. Two doors: a
+        # sender named in whatsapp.allow, or a chat named in whatsapp.allow_groups
+        # (a tracked group discussion -- every member's message reaches the agent).
+        # A sender arriving as @lid is resolved to its phone number against the
+        # sidecar's mapping before the digits door is judged (#1459).
+        sender_jid = message.get("sender_jid") or ""
+        chat_jid = message.get("chat_jid") or ""
+        admitted_chat = bool(chat_jid) and _group_key(chat_jid) in self._allow_groups
+        # main's combined-JID semantics (#1461): the resolution trigger and the
+        # digits both read sender_jid falling back to chat_jid, so a merge must
+        # not narrow the trigger to the sender alone.
+        origin_jid = sender_jid or chat_jid
+        sender_digits = _bare_number(origin_jid)
+        if (not admitted_chat and sender_digits not in self._allow
+                and origin_jid.endswith("@lid")):
+            resolved = self._resolve_lid(origin_jid)
             if resolved is not None and resolved in self._allow:
                 logger.info(
                     "whatsapp: resolved LID sender %s to allowlisted number %s",
-                    sender_jid, resolved,
+                    origin_jid, resolved,
                 )
                 sender_digits = resolved
-        if sender_digits not in self._allow:
+        if not admitted_chat and sender_digits not in self._allow:
             logger.warning(
-                "whatsapp: refused a message from %s; it is not in whatsapp.allow",
-                sender_jid or "(unknown sender)",
+                "whatsapp: refused a message from %s in %s; the sender is not in"
+                " whatsapp.allow and the chat is not in whatsapp.allow_groups",
+                sender_jid or "(unknown sender)", chat_jid or "(unknown chat)",
             )
             return
         # A reconnect replays unacked messages, so the same wamid can arrive
@@ -371,7 +419,6 @@ class WhatsAppPlugin(TransportPlugin):
             logger.info("whatsapp: duplicate message %s in %s; ignored", wamid,
                         message.get("chat_jid"))
             return
-        chat_jid = message.get("chat_jid")
         text = message.get("text") or ""
         if not chat_jid:
             logger.warning("whatsapp: message without a chat_jid; dropping")
