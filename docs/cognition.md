@@ -2567,13 +2567,21 @@ the fork makes no tool calls and does not wait. After the exchange:
   reply is parsed from text; with none it does.
 - `critique.fork_timeout` (default 120 s) bounds the whole fork, wall clock,
   pauses included. Past it, or a channel busy past it before the fork starts,
-  every lens is skipped with a warning naming lens, channel and trace and
-  reporting the elapsed wait before the miss — the fork's own run, or the
-  busy-channel stretch that held it off; nothing is recorded. The provenance fork
-  has no deadline. A fork that finishes inside the limit but past more than half
+  the batch is skipped with one warning naming the lenses (joined with `+`, as
+  the fork row names them), channel and trace, and reporting the elapsed wait
+  before the miss — the fork's own run, or the busy-channel stretch that held
+  it off; nothing is recorded. The provenance fork has no deadline. A fork that finishes inside the limit but past more than half
   of it logs a slow-fork warning naming the lens set, trace, channel, elapsed
   seconds and the allowance, and its objections still count — that line is the
   early signal.
+
+  A skip line is counted per **row**, and rows come in two units: one per fork
+  (the deadline, the compaction and the unusable-reply branches, naming a
+  `+`-joined batch) and one per lens (a lens the reply left out). A counter
+  that groups by reason therefore mixes units for the fork-level reasons, so
+  divide a batch-unit count by the turns it covers, not by the lenses named in
+  it; a per-lens rate for those reasons is not expressible from these lines
+  (#1402).
 
 A lens that ran reports, in a critique record,
 
