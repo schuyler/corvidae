@@ -697,8 +697,8 @@ async def test_allow_groups_takes_a_single_string(tmp_path):
 
 async def test_a_malformed_allow_groups_names_the_key(tmp_path):
     """A present-but-malformed field fails at startup, naming the key --
-    including a whitespace-only entry, which is not an empty string in
-    disguise."""
+    including a whitespace-only entry (not an empty string in disguise)
+    and a non-string list element (a YAML unquoted numeric id)."""
     pm = create_plugin_manager()
     pm.register(ChannelRegistry(), name="registry")
     plugin = WhatsAppPlugin()
@@ -712,6 +712,11 @@ async def test_a_malformed_allow_groups_names_the_key(tmp_path):
         await plugin.on_init(pm=pm, config={
             "whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
                          "allow": [CHAT], "allow_groups": ["   "]},
+        })
+    with pytest.raises(ValueError, match="'allow_groups'"):
+        await plugin.on_init(pm=pm, config={
+            "whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                         "allow": [CHAT], "allow_groups": [5]},
         })
 
 
@@ -773,6 +778,16 @@ async def test_a_non_group_entry_warns_and_admits_only_its_exact_id(tmp_path, ca
         })
         await _wait_for(lambda: any("refused a message" in r.getMessage()
                                     and "9191919192" in r.getMessage()
+                                    for r in caplog.records))
+        assert len(recorder.messages) == 1
+        # and the domain matters: the entry's digits under @g.us are a different chat
+        await sidecar.notify("message", {
+            "id": "G10", "chat_jid": "9191919191@g.us",
+            "sender_jid": MEMBER, "from_me": False,
+            "text": "domain variant", "ts": 16,
+        })
+        await _wait_for(lambda: any("refused a message" in r.getMessage()
+                                    and "9191919191@g.us" in r.getMessage()
                                     for r in caplog.records))
         assert len(recorder.messages) == 1
     finally:
