@@ -697,7 +697,7 @@ async def test_allow_groups_takes_a_single_string(tmp_path):
 
 async def test_a_malformed_allow_groups_names_the_key(tmp_path):
     """A present-but-malformed field fails at startup, naming the key --
-    including a whitespace-only entry (not an empty string in disguise),
+    including empty and whitespace-only entries (which are distinct),
     a non-string list element (a YAML unquoted numeric id), and a bare
     whitespace-only string, which the coercion feeds to the same check."""
     pm = create_plugin_manager()
@@ -723,6 +723,11 @@ async def test_a_malformed_allow_groups_names_the_key(tmp_path):
         await plugin.on_init(pm=pm, config={
             "whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
                          "allow": [CHAT], "allow_groups": "   "},
+        })
+    with pytest.raises(ValueError, match="'allow_groups'"):
+        await plugin.on_init(pm=pm, config={
+            "whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                         "allow": [CHAT], "allow_groups": [""]},
         })
 
 
