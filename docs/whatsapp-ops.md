@@ -128,9 +128,9 @@ compares sender digits, and a group id's digits belong to no member, so
 name groups in `allow_groups` and people in `allow`. An unnamed group
 admits nobody through this door: its members are refused unless `allow`
 names them, and the refusal names both the sender and the chat. The field
-stays block-level strict like the others: a non-string, non-list, or
-whitespace-only `allow_groups` raises at startup, while the entry checks
-above are the soft, warning-only case. To find a group's JID, add the
+stays block-level strict like the others: a value that is neither a
+string nor a list of non-empty, non-whitespace strings raises at startup,
+while the entry checks above are the soft, warning-only case. To find a group's JID, add the
 account to the group first: when a member not named in `allow` speaks, the
 refusal log names the chat (`...@g.us`), and that id goes into
 `allow_groups`.
