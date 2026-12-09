@@ -2151,8 +2151,8 @@ class CritiquePlugin(CorvidaePlugin):
         fork_sha: bytes | None = None,
         **kwargs,
     ) -> None:
-        """Log that one lens was skipped: lens, trace, channel and what was
-        missing (PRD §3.8.5).
+        """Log that a lens — or a '+'-joined batch (#1289) — was skipped:
+        lens, trace, channel and what was missing (PRD §3.8.5).
 
         ``fork_sha`` names the prompt that was abandoned, for the write-offs that
         follow a dispatched fork (#1337). Without it a skip line and a late
@@ -2162,8 +2162,9 @@ class CritiquePlugin(CorvidaePlugin):
         """
         logger.warning(
             "critique lens %s skipped for trace %s on channel %s: %s; "
-            "no objections from this lens%s",
+            "no objections from %s%s",
             lens, trace_id, channel.id, reason,
+            "this lens" if "+" not in lens else "these lenses",
             "" if fork_sha is None else f" (fork prompt_sha256={fork_sha.hex()})",
             extra={"channel": channel.id, "trace_id": trace_id,
                    "fork_prompt_sha256": None if fork_sha is None else fork_sha.hex()},

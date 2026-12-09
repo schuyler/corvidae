@@ -9,9 +9,11 @@ message.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import logging
+from pathlib import Path
 
 import pytest
 from _optional_extras import optional_extra
@@ -171,6 +173,73 @@ async def test_a_logged_out_link_names_the_fix(tmp_path, caplog):
     finally:
         await plugin.on_stop()
         await sidecar.stop()
+
+
+async def test_an_already_logged_out_link_warns_at_connect_time(tmp_path, caplog):
+    """A sidecar already loggedOut when the plugin connects must produce the
+    re-pair WARNING too — the connect-time state used to suppress it, because
+    _report_status set _session_state and the session notification's warning
+    fires only on a transition (corvidae#1247 criterion 4)."""
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    sidecar.replies["status"] = {"state": "loggedOut", "linked": False, "connected": False}
+    await sidecar.start()
+    with caplog.at_level(logging.WARNING, logger="corvidae.whatsapp"):
+        plugin, _recorder, _pm = await _plugin(tmp_path)
+        try:
+            await _wait_for(lambda: any(
+                "re-pair" in r.getMessage() for r in caplog.records
+                if r.levelno >= logging.WARNING
+            ))
+            assert plugin._session_state == "loggedOut"
+        finally:
+            await plugin.on_stop()
+            await sidecar.stop()
+    lines = [r.getMessage() for r in caplog.records
+             if r.levelno >= logging.WARNING and "re-pair" in r.getMessage()]
+    assert len(lines) == 1, lines
+    assert "logged out" in lines[0]
+
+
+async def test_a_socket_drop_warns_and_the_loop_reconnects(tmp_path, caplog):
+    """The sidecar closing the socket mid-serve must warn 'connection dropped'
+    and the loop must reconnect: the seam that delivers the drop outcome is
+    the client's public wait_until_closed(), and close() reaps the read task
+    without re-raising an outcome its caller has already seen
+    (corvidae#1247 criterion 5)."""
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    await sidecar.start()
+    with caplog.at_level(logging.WARNING, logger="corvidae.whatsapp"):
+        plugin, _recorder, _pm = await _plugin(tmp_path)
+        try:
+            # Wait on the fake side's writer, not plugin._client: the plugin
+            # can set _client before the fake's accept handler has run, and
+            # closing a None writer would fail the test on a race, not a defect.
+            await _wait_for(lambda: sidecar.writer is not None)
+            sidecar.writer.close()  # sidecar-side EOF: the read loop sees no line
+            await _wait_for(lambda: any("connection dropped" in r.getMessage()
+                                        for r in caplog.records
+                                        if r.levelno >= logging.WARNING), timeout=6.0)
+            # The loop dials again after RECONNECT_DELAY and a fresh status
+            # call lands; a loop killed by close()'s re-raise never gets here.
+            await _wait_for(lambda: len([r for r in sidecar.requests
+                                         if r["method"] == "status"]) >= 2,
+                            timeout=12.0)
+        finally:
+            await plugin.on_stop()
+            await sidecar.stop()
+
+
+def test_the_plugin_names_no_private_read_task():
+    """criterion 5's static pin: the plugin's code reaches no _read_task
+    attribute — an AST scan, so comments and docstrings stay free to discuss
+    the seam — and it serves through the public wait_until_closed()."""
+    source = (Path(__file__).resolve().parents[2]
+              / "packages" / "corvidae-whatsapp" / "corvidae_whatsapp" / "plugin.py"
+              ).read_text(encoding="utf-8")
+    accessed = {node.attr for node in ast.walk(ast.parse(source))
+                if isinstance(node, ast.Attribute)}
+    assert "_read_task" not in accessed
+    assert "wait_until_closed" in source
 
 
 async def test_a_media_only_message_names_the_fetched_file(tmp_path):

@@ -13,10 +13,10 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import json
 import logging
 import re
 import time
-
 from pathlib import Path
 
 from corvidae.channel import Channel, ChannelConfig, ChannelRegistry
@@ -74,6 +74,10 @@ def _group_key(value: str) -> str:
 #: Default root the outbound tool may read files from.
 DEFAULT_SEND_ROOT = "state/whatsapp-outbox"
 
+#: Default directory the sidecar keeps its auth state in. It holds the LID to
+#: phone-number mapping the transport resolves against (#1459).
+DEFAULT_AUTH_DIR = "state/whatsapp-auth"
+
 
 class WhatsAppPlugin(TransportPlugin):
     """The WhatsApp transport.
@@ -101,6 +105,8 @@ class WhatsAppPlugin(TransportPlugin):
         self._registry: ChannelRegistry | None = None
         #: Message ids already handed to the agent, oldest first.
         self._seen: collections.OrderedDict[str, None] = collections.OrderedDict()
+        #: LID digits -> resolved phone digits, successes only (#1459).
+        self._lid_cache: dict[str, str] = {}
         #: Consecutive failed connect attempts, and when the last one warned.
         self._connect_failures: int = 0
         self._last_connect_warn: float = 0.0
@@ -176,8 +182,15 @@ class WhatsAppPlugin(TransportPlugin):
                     "whatsapp: whatsapp.allow is empty, so every message will be refused;"
                     " name the numbers that may talk to this account",
                 )
+        auth_dir = block.get("auth_dir", DEFAULT_AUTH_DIR)
+        if not isinstance(auth_dir, str) or not auth_dir:
+            raise ValueError(
+                "whatsapp: config field 'auth_dir' must be a non-empty path, "
+                f"got {auth_dir!r}"
+            )
         self._media_root = Path(media_dir)
         self._send_root = Path(send_root)
+        self._auth_dir = Path(auth_dir)
 
     @hookimpl
     async def on_start(self, config: dict) -> None:
@@ -242,7 +255,7 @@ class WhatsAppPlugin(TransportPlugin):
             logger.info("whatsapp: connected to the sidecar at %s", self._socket_path)
             try:
                 await self._report_status()
-                await client._read_task
+                await client.wait_until_closed()
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -266,7 +279,17 @@ class WhatsAppPlugin(TransportPlugin):
             return
         state = (status or {}).get("state", "unknown")
         self._session_state = state
-        logger.info("whatsapp: sidecar link state is %s", state)
+        if state == "loggedOut":
+            # The session notification's re-pair WARNING fires only on a
+            # transition, so a link already logged out when the plugin connects
+            # would never warn at all — the connect-time state suppressed it
+            # (corvidae#1247 criterion 4, round-3 review of corvidae#1233).
+            logger.warning(
+                "whatsapp: the link is logged out and the sidecar has stopped "
+                "retrying; re-pair it — until then nothing is sent or received"
+            )
+        else:
+            logger.info("whatsapp: sidecar link state is %s", state)
 
     def _log_sidecar_error(self, what: str, exc: SidecarError) -> None:
         """One operator-facing line per sidecar error, naming the fix."""
@@ -307,6 +330,9 @@ class WhatsAppPlugin(TransportPlugin):
             reason = params.get("reason") or ("open" if linked else "unknown")
             if reason != self._session_state:
                 if not linked and reason == "loggedOut":
+                    # The connect-time twin of this warning lives in
+                    # _report_status; the two sentences differ only in tense
+                    # ("was" vs "is") — keep them in sync.
                     logger.warning(
                         "whatsapp: the link was logged out and the sidecar has "
                         "stopped retrying; re-pair it — until then nothing is "
@@ -318,6 +344,40 @@ class WhatsAppPlugin(TransportPlugin):
         else:
             logger.debug("whatsapp: ignoring notification %s", method)
 
+    def _resolve_lid(self, jid: str) -> str | None:
+        """The phone-number digits behind an ``@lid`` sender, or None.
+
+        WhatsApp hands out LIDs (linked IDs) as sender privacy identifiers, and
+        the allowlist holds phone numbers, so a LID sender was refused however
+        well its number was configured (#1459). The sidecar writes the mapping
+        at pairing time, ``lid-mapping-<lid>_reverse.json``, holding the phone
+        JID; this reads it. An unreadable or missing file resolves to None and
+        the caller keeps refusing -- an unresolvable LID must never be admitted.
+        """
+        digits = _bare_number(jid)
+        cached = self._lid_cache.get(digits)
+        if cached is not None:
+            return cached
+        path = self._auth_dir / f"lid-mapping-{digits}_reverse.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        resolved: str | None = None
+        if isinstance(data, str) and data.strip():
+            resolved = _bare_number(data)
+        elif isinstance(data, dict):
+            for key in ("jid", "phone_jid", "pn"):
+                value = data.get(key)
+                if isinstance(value, str) and value.strip():
+                    resolved = _bare_number(value)
+                    break
+        if resolved:
+            # Cache successes only: a mapping written after pairing was first
+            # attempted must be picked up on the next message.
+            self._lid_cache[digits] = resolved
+        return resolved
+
     async def _on_incoming(self, message: dict) -> None:
         """Turn one inbound WhatsApp message into a channel message."""
         if message.get("from_me"):
@@ -326,13 +386,25 @@ class WhatsAppPlugin(TransportPlugin):
         # neither create a channel nor trigger a media download. Two doors: a
         # sender named in whatsapp.allow, or a chat named in whatsapp.allow_groups
         # (a tracked group discussion -- every member's message reaches the agent).
+        # A sender arriving as @lid is resolved to its phone number against the
+        # sidecar's mapping before the digits door is judged (#1459).
         sender_jid = message.get("sender_jid") or ""
         chat_jid = message.get("chat_jid") or ""
         admitted_chat = bool(chat_jid) and _group_key(chat_jid) in self._allow_groups
-        if not admitted_chat and _bare_number(sender_jid or chat_jid) not in self._allow:
+        sender_digits = _bare_number(sender_jid or chat_jid)
+        if (not admitted_chat and sender_digits not in self._allow
+                and sender_jid.endswith("@lid")):
+            resolved = self._resolve_lid(sender_jid)
+            if resolved is not None and resolved in self._allow:
+                logger.info(
+                    "whatsapp: resolved LID sender %s to allowlisted number %s",
+                    sender_jid, resolved,
+                )
+                sender_digits = resolved
+        if not admitted_chat and sender_digits not in self._allow:
             logger.warning(
-                "whatsapp: refused a message from %s in %s; neither the sender nor"
-                " the chat is in whatsapp.allow / whatsapp.allow_groups",
+                "whatsapp: refused a message from %s in %s; the sender is not in"
+                " whatsapp.allow and the chat is not in whatsapp.allow_groups",
                 sender_jid or "(unknown sender)", chat_jid or "(unknown chat)",
             )
             return

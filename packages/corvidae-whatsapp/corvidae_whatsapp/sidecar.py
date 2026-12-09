@@ -109,6 +109,25 @@ class SidecarClient:
         self._read_task = asyncio.create_task(self._read_loop())
         self._worker = asyncio.create_task(self._work_loop())
 
+    async def wait_until_closed(self) -> None:
+        """The serve seam: wait until the connection ends.
+
+        The read loop's own outcome propagates to the caller — a
+        ConnectionError means the sidecar closed the socket, which is the
+        caller's cue to warn and reconnect. close() reaps the task afterwards
+        without re-raising an outcome the caller has already seen.
+
+        A cancellation is the one outcome that does not identify its cause:
+        if close() runs concurrently and cancels the read task, CancelledError
+        propagates here and the caller cannot tell shutdown from a drop. Both
+        mean "the connection ended"; the caller's own teardown path decides
+        which it was.
+        """
+        task = self._read_task
+        if task is None:
+            return
+        await task
+
     async def close(self) -> None:
         """Stop the read loop and drop the connection."""
         task, self._read_task = self._read_task, None
@@ -118,6 +137,15 @@ class SidecarClient:
                 await task
             except asyncio.CancelledError:
                 pass
+            except Exception as exc:
+                # The read loop's outcome (an EOF ConnectionError, say) already
+                # reached its caller through wait_until_closed(); reaping must
+                # not re-raise it into the caller's cleanup path, or a drop
+                # would kill the reconnect loop instead of feeding it. Log at
+                # DEBUG so the teardown path — where close() is the only
+                # observer — does not lose an unexpected read-loop failure
+                # entirely.
+                logger.debug("whatsapp: read task ended during reap: %r", exc)
         worker, self._worker = self._worker, None
         if worker is not None:
             worker.cancel()

@@ -334,6 +334,7 @@ async def test_r5_3_compaction_during_the_fork_is_a_miss(tmp_path, caplog, round
         [text] = _warnings(caplog, "skipped")
         assert "predictive" in text and "trace kw3 " in text and env.channel.id in text
         assert "compacted while the fork ran" in text
+        assert "no objections from this lens" in text
         # A second request was never sent.
         assert agent.events == ["request 1"]
         assert "critique" not in (await _read_outcomes(env.recorder, "kw3"))
@@ -421,6 +422,7 @@ async def test_a_deadline_miss_is_one_skip_for_the_batch_not_one_per_lens(tmp_pa
         [text] = _warnings(caplog, "exceeded critique.fork_timeout")
         assert "predictive" in text and "constrained" in text, text
         assert "predictive+constrained" in text or "constrained+predictive" in text
+        assert "no objections from these lenses" in text, text
     finally:
         await _teardown(env)
 
