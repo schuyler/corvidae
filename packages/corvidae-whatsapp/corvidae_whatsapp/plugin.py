@@ -206,7 +206,7 @@ class WhatsAppPlugin(TransportPlugin):
             logger.info("whatsapp: connected to the sidecar at %s", self._socket_path)
             try:
                 await self._report_status()
-                await client._read_task
+                await client.wait_until_closed()
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -230,7 +230,17 @@ class WhatsAppPlugin(TransportPlugin):
             return
         state = (status or {}).get("state", "unknown")
         self._session_state = state
-        logger.info("whatsapp: sidecar link state is %s", state)
+        if state == "loggedOut":
+            # The session notification's re-pair WARNING fires only on a
+            # transition, so a link already logged out when the plugin connects
+            # would never warn at all — the connect-time state suppressed it
+            # (corvidae#1247 criterion 4, round-3 review of corvidae#1233).
+            logger.warning(
+                "whatsapp: the link is logged out and the sidecar has stopped "
+                "retrying; re-pair it — until then nothing is sent or received"
+            )
+        else:
+            logger.info("whatsapp: sidecar link state is %s", state)
 
     def _log_sidecar_error(self, what: str, exc: SidecarError) -> None:
         """One operator-facing line per sidecar error, naming the fix."""
@@ -271,6 +281,9 @@ class WhatsAppPlugin(TransportPlugin):
             reason = params.get("reason") or ("open" if linked else "unknown")
             if reason != self._session_state:
                 if not linked and reason == "loggedOut":
+                    # The connect-time twin of this warning lives in
+                    # _report_status; the two sentences differ only in tense
+                    # ("was" vs "is") — keep them in sync.
                     logger.warning(
                         "whatsapp: the link was logged out and the sidecar has "
                         "stopped retrying; re-pair it — until then nothing is "
