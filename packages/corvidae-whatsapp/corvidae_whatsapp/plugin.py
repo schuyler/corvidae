@@ -152,10 +152,17 @@ class WhatsAppPlugin(TransportPlugin):
             )
         self._allow_groups = frozenset(_group_key(a) for a in allow_groups)
         for entry in allow_groups:
-            if not _group_key(entry).endswith("@g.us"):
+            if "," in entry:
                 logger.warning(
-                    "whatsapp: allow_groups entry %r does not end in @g.us; it will"
-                    " only match a chat with that exact id", entry,
+                    "whatsapp: allow_groups entry %r contains a comma; each entry must"
+                    " be one JID -- use a YAML list, not a comma string", entry,
+                )
+            key = _group_key(entry)
+            if not key.endswith("@g.us") or not key[: -len("@g.us")]:
+                logger.warning(
+                    "whatsapp: allow_groups entry %r is not a group JID"
+                    " (digits@g.us); it will only match a chat with that exact id",
+                    entry,
                 )
         if not self._allow:
             if self._allow_groups:
@@ -321,8 +328,8 @@ class WhatsAppPlugin(TransportPlugin):
         # (a tracked group discussion -- every member's message reaches the agent).
         sender_jid = message.get("sender_jid") or ""
         chat_jid = message.get("chat_jid") or ""
-        in_group = bool(chat_jid) and _group_key(chat_jid) in self._allow_groups
-        if not in_group and _bare_number(sender_jid or chat_jid) not in self._allow:
+        admitted_chat = bool(chat_jid) and _group_key(chat_jid) in self._allow_groups
+        if not admitted_chat and _bare_number(sender_jid or chat_jid) not in self._allow:
             logger.warning(
                 "whatsapp: refused a message from %s in %s; neither the sender nor"
                 " the chat is in whatsapp.allow / whatsapp.allow_groups",

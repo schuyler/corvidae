@@ -1014,7 +1014,7 @@ webhook:
 
 ## `whatsapp` — WhatsApp transport
 
-The `whatsapp` section is optional. If absent, `WhatsAppPlugin` loads but stays inert: no socket, no channels, no registered tools, nothing logged above `DEBUG`. If present, it must be well-formed — a missing or empty `socket`, a non-string or empty `media_dir` or `send_media_root`, or an `allow` — or an `allow_groups` — that is neither a list of non-empty strings nor a single string raises at startup naming the offending field.
+The `whatsapp` section is optional. If absent, `WhatsAppPlugin` loads but stays inert: no socket, no channels, no registered tools, nothing logged above `DEBUG`. If present, it must be well-formed — a missing or empty `socket`, a non-string or empty `media_dir` or `send_media_root`, or either `allow` or `allow_groups` being neither a list of non-empty strings nor a single string raises at startup naming the offending field.
 
 The `whatsapp` extra adds the transport (`packages/corvidae-whatsapp`): a plugin that speaks newline-delimited JSON-RPC 2.0 to a Baileys sidecar — a Node process holding the linked WhatsApp session, and the only thing that talks to WhatsApp. corvidae connects to an already-running sidecar and does not start or supervise one. Pairing, the start command and failure modes are covered in [whatsapp-ops.md](whatsapp-ops.md); the wire contract and the media rules live in the sidecar's own README. What untrusted text and media may reach the agent is [threat-model.md](threat-model.md) finding 33.
 
