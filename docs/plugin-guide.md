@@ -1948,9 +1948,11 @@ class MyTransport(TransportPlugin):
         await self.client.post(channel.scope, event.text)
 ```
 
-`conversational` is a plain fact about the transport, default `False`. Plugins that tailor the system prompt to chats read it: with the `silence` plugin loaded, a conversational transport's channels get the silence instruction, and a transport left at `False`, third-party ones included, never does. IRC, Discord, Signal and Zulip set it; ACP, web and the CLI don't.
+`conversational` is a plain fact about the transport, default `False`. Plugins that tailor the system prompt to chats read it: with the `silence` plugin loaded, a conversational transport's channels get the silence instruction, and a transport left at `False`, third-party ones included, never does. IRC, Discord, Signal, WhatsApp and Zulip set it; ACP, web and the CLI don't.
 
 The filter is `owns(channel)`, which by default is `channel.matches_transport(self.transport)`. Override it to narrow it: `WebPlugin` also requires that it is enabled. Widening is reserved for one case, the CLI's `attach()` (#1059), which claims a channel no other transport owns and refuses one that another does — anything else that widens gives one channel two owners, and the extras that read this filter (`silence`'s conversational test, `outbound-cap`'s transport check) then treat it as whichever owner they happen to see first. Inbound hooks are not filtered for you; open each inbound hookimpl with `if not self.owns(channel): return`.
+
+The WhatsApp transport carries two delivery limits that are deliberate rather than incidental, and worth knowing before copying its shape. Inbound delivery is at-most-once: a message id is remembered only once the message has been handed to the agent, and the id is recorded even when the hand-over raised — corvidae's hook guard swallows the raise, so a message whose handler failed is marked seen and its replay is suppressed (a 512-id window covers the replay a reconnect carries). The direction is deliberate: a duplicate turn is worse than a lost one, and an implementation that raised has usually seen the message. Notifications are queued and handled by one worker for every chat, so arrival order holds and the read loop stays free for the replies handlers wait for; the known cost is head-of-line blocking — a handler stuck on a slow sidecar call holds every other chat behind it for up to the client's call timeout (30 s by default), accepted rather than paying for a worker per chat.
 
 ### Transports with per-turn state
 
