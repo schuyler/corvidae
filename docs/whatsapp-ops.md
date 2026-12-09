@@ -119,19 +119,21 @@ the list, an `@lid` address is a candidate explanation.
 member's** messages into the group's channel, whatever their numbers — group
 tracking, not personal admission. It is compared on the whole normalized JID
 (case and surrounding whitespace do not matter), because a group id is not a
-phone number; an entry that is not a group JID — wrong suffix, a comma
-inside, or no digits — warns at startup and still compares whole: it admits
-a chat with exactly that id, never a phone-shaped sender. A group JID in
-`allow` matches nothing, though: that field compares sender digits, so name
-groups in `allow_groups` and people in `allow`. An unnamed group admits
-nobody through this door: its members are refused unless `allow` names them,
-and the refusal names both the sender and the chat. The field stays
-block-level strict like the others: a non-string, non-list, or
-whitespace-only `allow_groups` raises at startup, while the checks on
-well-formed strings — group-JID shape and comma-free — are the soft,
-warning-only case. To find a group's JID, add the account to the group
-first: an unlisted group's refusal log names the chat (`...@g.us`), and
-that id goes into `allow_groups`.
+phone number. An entry that is not a group JID warns at startup: one with a
+wrong suffix still compares whole and admits a chat with exactly that id
+(bypassing the sender-digits check for that chat), while a comma-joined or
+digitless entry matches nothing — use a YAML list of `digits@g.us` ids. A
+group JID in `allow` admits nobody from the group either: that field
+compares sender digits, and a group id's digits belong to no member, so
+name groups in `allow_groups` and people in `allow`. An unnamed group
+admits nobody through this door: its members are refused unless `allow`
+names them, and the refusal names both the sender and the chat. The field
+stays block-level strict like the others: a non-string, non-list, or
+whitespace-only `allow_groups` raises at startup, while the entry checks
+above are the soft, warning-only case. To find a group's JID, add the
+account to the group first: when a member not named in `allow` speaks, the
+refusal log names the chat (`...@g.us`), and that id goes into
+`allow_groups`.
 
 There is no default socket on either side. With no socket named the sidecar exits 2
 instead of listening, because `listen(undefined)` is a TCP port on every interface

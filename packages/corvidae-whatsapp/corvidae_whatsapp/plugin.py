@@ -158,7 +158,7 @@ class WhatsAppPlugin(TransportPlugin):
                     " be one JID -- use a YAML list, not a comma string", entry,
                 )
             key = _group_key(entry)
-            if not key.endswith("@g.us") or not key[: -len("@g.us")]:
+            if not re.match(r"^[0-9]+@g\.us$", key):
                 logger.warning(
                     "whatsapp: allow_groups entry %r is not a group JID"
                     " (digits@g.us); it will only match a chat with that exact id",

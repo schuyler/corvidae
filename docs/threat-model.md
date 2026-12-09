@@ -2459,7 +2459,8 @@ message reaches the agent when its sender's digits match an entry in
 `whatsapp.allow`, or when its chat is a group JID named in
 `whatsapp.allow_groups` — a tracked group discussion admits every member,
 whatever the sender's digits; a well-formed entry that is not a group JID
-is warned at startup and admits a chat with exactly that id. The check runs
+is warned at startup and admits a chat with exactly that id, bypassing the
+sender-digits check for that chat. The check runs
 before a channel is created or
 any media is fetched. Unlike Signal, a refusal is logged at WARNING with the
 sender's and the chat's JIDs. Channels are keyed by chat, so an allowlisted
