@@ -2577,7 +2577,8 @@ the fork makes no tool calls and does not wait. After the exchange:
 
   A skip line is counted per **row**, and rows come in two units: one per fork
   (the deadline, the compaction and the unusable-reply branches, naming a
-  `+`-joined batch) and one per lens (a lens the reply left out). A counter
+  `+`-joined batch), and one per lens (forks switched off for the stage, a
+  channel with no usable target, and a lens the reply left out). A counter
   that groups by reason therefore mixes units for the fork-level reasons, so
   divide a batch-unit count by the turns it covers, not by the lenses named in
   it; a per-lens rate for those reasons is not expressible from these lines
