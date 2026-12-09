@@ -427,3 +427,30 @@ async def test_a_host_with_pre_existing_unembedded_chunks_heals(
 
     await index.reconcile()
     assert calls["embed"] >= 1, "a settled hash must not protect a chunk with no vector"
+
+
+async def test_busy_timeout_config_reaches_the_index_connection(build, tmp_path):
+    """#1418: daemon.sqlite_busy_timeout_ms must travel through the plugin's
+    config pass-through into the index connection's PRAGMA. The index-level
+    tests in test_markdown_recall_index.py hand the constructor their own
+    number, so a rewire of the plugin's busy_timeout_ms argument would leave
+    them green while the configured value never reaches the connection."""
+    root = tmp_path / "notes"
+    write_folder(root, {"a.md": "# A\n\nhello\n"})
+    config = {
+        "markdown_recall": {"root": str(root)},
+        "daemon": {"sqlite_busy_timeout_ms": 4321},
+    }
+    env = await build(config, root)
+    source = env.source
+    db = await source._index._connect()
+    try:
+        async with db.execute("PRAGMA busy_timeout") as cursor:
+            row = await cursor.fetchone()
+        assert row[0] == 4321, (
+            f"daemon.sqlite_busy_timeout_ms=4321 did not reach the index "
+            f"connection (PRAGMA busy_timeout read {row[0]})"
+        )
+    finally:
+        await db.close()
+        await source.on_stop()
