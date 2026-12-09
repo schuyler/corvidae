@@ -127,13 +127,14 @@ group JID in `allow` admits nobody from the group either: that field
 compares sender digits, and a group id's digits belong to no member, so
 name groups in `allow_groups` and people in `allow`. An unnamed group
 admits nobody through this door: its members are refused unless `allow`
-names them, and the refusal names both the sender and the chat. The field
-stays block-level strict like the others: a value that is neither a
-string nor a list of non-empty, non-whitespace strings raises at startup,
-while the entry checks above are the soft, warning-only case. To find a group's JID, add the
-account to the group first: when a member not named in `allow` speaks, the
-refusal log names the chat (`...@g.us`), and that id goes into
-`allow_groups`.
+names them, and the refusal names both the sender and the chat. The field stays
+block-level strict like the others: a value that is neither a string nor
+a list of strings raises at startup, a bare string is coerced to a single
+entry, and any entry that is empty or whitespace-only raises too — the
+shape and comma checks above are the soft, warning-only case. To find a
+group's JID, add the account to the group first: when a member not named
+in `allow` speaks, the refusal log names the chat (`...@g.us`), and that
+id goes into `allow_groups`.
 
 There is no default socket on either side. With no socket named the sidecar exits 2
 instead of listening, because `listen(undefined)` is a TCP port on every interface
