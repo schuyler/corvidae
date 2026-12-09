@@ -95,6 +95,7 @@ The transport reads one `whatsapp` block from `agent.yaml`. Four keys, read in
 | `media_dir` | `state/whatsapp-media` | where inbound attachments land; a relative value resolves against the daemon's cwd, so set it absolute |
 | `send_media_root` | `state/whatsapp-outbox` | the only root the outbound tool may read from |
 | `allow` | empty | numbers or JIDs permitted to reach the agent |
+| `allow_groups` | empty | group JIDs (`@g.us`) whose discussions reach the agent — every member, whatever their numbers |
 
 A present-but-malformed block raises at startup rather than being ignored, and
 `socket` is refused empty, so a typo fails loudly at boot instead of at the first
@@ -113,6 +114,13 @@ follows from the code as written. What is *not* established is whether such addr
 ever arrive in an ordinary DM, which is why no test pins it; see the sidecar README's
 open-questions list. If someone you expect is silently ignored and their number is in
 the list, an `@lid` address is a candidate explanation.
+
+`allow_groups` is the second door: a group JID named there admits **every
+member's** messages into the group's channel, whatever their numbers — group
+tracking, not personal admission. It is compared on the whole normalized JID
+(case and surrounding whitespace do not matter), because a group id is not a
+phone number; entries that do not end in `@g.us` warn at startup. Unnamed
+groups stay default-deny, and the refusal names both the sender and the chat.
 
 There is no default socket on either side. With no socket named the sidecar exits 2
 instead of listening, because `listen(undefined)` is a TCP port on every interface

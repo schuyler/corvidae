@@ -26,6 +26,8 @@ with optional_extra("corvidae_whatsapp"):
 pytestmark = pytest.mark.timeout(30)
 
 CHAT = "15551234567@s.whatsapp.net"
+GROUP = "120363332452553918@g.us"
+MEMBER = "15559998888@s.whatsapp.net"
 
 
 class FakeSidecar:
@@ -591,6 +593,135 @@ async def test_the_allowlist_matches_digits_not_jid_spelling(tmp_path):
         })
         await _wait_for(lambda: bool(recorder.messages))
         assert recorder.messages[0][2] == "hi"
+    finally:
+        await plugin.on_stop()
+        await sidecar.stop()
+
+
+async def test_an_allowed_group_admits_any_member(tmp_path):
+    """allow_groups opens the chat: a member's number need not be in allow."""
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    await sidecar.start()
+    plugin, recorder, _pm = await _plugin(
+        tmp_path, config={"whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                                       "allow": [CHAT], "allow_groups": [GROUP]}},
+    )
+    try:
+        await _wait_for(lambda: plugin._client is not None)
+        await sidecar.notify("message", {
+            "id": "G1", "chat_jid": GROUP, "sender_jid": MEMBER,
+            "from_me": False, "text": "group hello", "ts": 1,
+        })
+        await _wait_for(lambda: bool(recorder.messages))
+        channel_id, sender, text = recorder.messages[0]
+        assert channel_id == f"whatsapp:{GROUP}"
+        assert sender == MEMBER
+        assert text == "group hello"
+    finally:
+        await plugin.on_stop()
+        await sidecar.stop()
+
+
+async def test_a_group_nobody_authorized_is_refused(tmp_path, caplog):
+    """The group door is default-deny too: an unnamed group reaches nothing."""
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    await sidecar.start()
+    plugin, recorder, _pm = await _plugin(tmp_path)
+    try:
+        await _wait_for(lambda: plugin._client is not None)
+        with caplog.at_level(logging.WARNING, logger="corvidae.whatsapp"):
+            await sidecar.notify("message", {
+                "id": "G2", "chat_jid": GROUP, "sender_jid": MEMBER,
+                "from_me": False, "text": "hello from an unnamed group", "ts": 2,
+                "media": [{"kind": "image", "name": "x", "mime": "image/png", "size": 9}],
+            })
+            await _wait_for(lambda: any("refused a message" in r.getMessage()
+                                        for r in caplog.records))
+        refusal = next(r.getMessage() for r in caplog.records
+                       if "refused a message" in r.getMessage())
+        assert GROUP in refusal
+        assert "allow_groups" in refusal
+        assert recorder.messages == []
+        assert not [r for r in sidecar.requests if r["method"] == "get_media"]
+        assert plugin._registry.get(f"whatsapp:{GROUP}") is None
+    finally:
+        await plugin.on_stop()
+        await sidecar.stop()
+
+
+async def test_an_allowlisted_sender_in_a_group_still_gets_through(tmp_path):
+    """The sender door stays open: allow names a person, allow_groups names a chat."""
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    await sidecar.start()
+    plugin, recorder, _pm = await _plugin(tmp_path)
+    try:
+        await _wait_for(lambda: plugin._client is not None)
+        await sidecar.notify("message", {
+            "id": "G3", "chat_jid": GROUP,
+            "sender_jid": "15551234567@s.whatsapp.net",
+            "from_me": False, "text": "from an allowlisted member", "ts": 3,
+        })
+        await _wait_for(lambda: bool(recorder.messages))
+        channel_id, sender, _text = recorder.messages[0]
+        assert channel_id == f"whatsapp:{GROUP}"
+        assert sender == "15551234567@s.whatsapp.net"
+    finally:
+        await plugin.on_stop()
+        await sidecar.stop()
+
+
+async def test_allow_groups_takes_a_single_string(tmp_path):
+    """Like allow, one string is coerced to a one-entry list."""
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    await sidecar.start()
+    plugin, recorder, _pm = await _plugin(
+        tmp_path, config={"whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                                       "allow": [CHAT], "allow_groups": GROUP}},
+    )
+    try:
+        await _wait_for(lambda: plugin._client is not None)
+        await sidecar.notify("message", {
+            "id": "G4", "chat_jid": GROUP, "sender_jid": MEMBER,
+            "from_me": False, "text": "string-config group", "ts": 4,
+        })
+        await _wait_for(lambda: bool(recorder.messages))
+        assert recorder.messages[0][1] == MEMBER
+    finally:
+        await plugin.on_stop()
+        await sidecar.stop()
+
+
+async def test_a_malformed_allow_groups_names_the_key(tmp_path):
+    """A present-but-malformed field fails at startup, naming the key."""
+    pm = create_plugin_manager()
+    pm.register(ChannelRegistry(), name="registry")
+    plugin = WhatsAppPlugin()
+    pm.register(plugin, name="whatsapp")
+    with pytest.raises(ValueError, match="'allow_groups'"):
+        await plugin.on_init(pm=pm, config={
+            "whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                         "allow_groups": 5},
+        })
+
+
+async def test_group_entries_match_regardless_of_spelling(tmp_path):
+    """Entries and incoming chat ids normalize the same way: case and
+    surrounding whitespace do not decide admission."""
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    await sidecar.start()
+    plugin, recorder, _pm = await _plugin(
+        tmp_path, config={"whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                                       "allow": [CHAT],
+                                       "allow_groups": ["  120363332452553918@G.US  "]}},
+    )
+    try:
+        await _wait_for(lambda: plugin._client is not None)
+        await sidecar.notify("message", {
+            "id": "G5", "chat_jid": GROUP, "sender_jid": MEMBER,
+            "from_me": False, "text": "spelling does not matter", "ts": 5,
+        })
+        await _wait_for(lambda: bool(recorder.messages))
+        assert recorder.messages[0][2] == "spelling does not matter"
     finally:
         await plugin.on_stop()
         await sidecar.stop()
