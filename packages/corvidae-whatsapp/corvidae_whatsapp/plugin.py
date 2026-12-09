@@ -142,15 +142,10 @@ class WhatsAppPlugin(TransportPlugin):
                 f"got {allow!r}"
             )
         self._allow = frozenset(_bare_number(a) for a in allow)
-        if not self._allow:
-            logger.warning(
-                "whatsapp: whatsapp.allow is empty, so every message will be refused;"
-                " name the numbers that may talk to this account",
-            )
         allow_groups = block.get("allow_groups", [])
         if isinstance(allow_groups, str):
             allow_groups = [allow_groups]
-        if not isinstance(allow_groups, list) or any(not isinstance(a, str) or not a for a in allow_groups):
+        if not isinstance(allow_groups, list) or any(not isinstance(a, str) or not a.strip() for a in allow_groups):
             raise ValueError(
                 "whatsapp: config field 'allow_groups' must be a list of group JIDs, "
                 f"got {allow_groups!r}"
@@ -161,6 +156,18 @@ class WhatsAppPlugin(TransportPlugin):
                 logger.warning(
                     "whatsapp: allow_groups entry %r does not end in @g.us; it will"
                     " only match a chat with that exact id", entry,
+                )
+        if not self._allow:
+            if self._allow_groups:
+                logger.warning(
+                    "whatsapp: whatsapp.allow is empty; no sender will be admitted by"
+                    " digits -- only chats named in whatsapp.allow_groups will reach"
+                    " the agent",
+                )
+            else:
+                logger.warning(
+                    "whatsapp: whatsapp.allow is empty, so every message will be refused;"
+                    " name the numbers that may talk to this account",
                 )
         self._media_root = Path(media_dir)
         self._send_root = Path(send_root)

@@ -86,7 +86,7 @@ business in a journald copy.
 
 ## Configure corvidae
 
-The transport reads one `whatsapp` block from `agent.yaml`. Four keys, read in
+The transport reads one `whatsapp` block from `agent.yaml`. Five keys, read in
 `packages/corvidae-whatsapp/corvidae_whatsapp/plugin.py`:
 
 | key | default | meaning |
@@ -119,8 +119,13 @@ the list, an `@lid` address is a candidate explanation.
 member's** messages into the group's channel, whatever their numbers — group
 tracking, not personal admission. It is compared on the whole normalized JID
 (case and surrounding whitespace do not matter), because a group id is not a
-phone number; entries that do not end in `@g.us` warn at startup. Unnamed
-groups stay default-deny, and the refusal names both the sender and the chat.
+phone number; an entry that does not end in `@g.us` warns at startup and
+still compares whole — it admits a chat with exactly that id, never a
+phone-shaped sender. An unnamed group admits nobody through this door: its
+members are refused unless `allow` names them, and the refusal names both
+the sender and the chat. The field stays block-level strict like the others:
+a non-string, non-list `allow_groups` raises at startup, while the `@g.us`
+check on a well-formed entry is the soft, warning-only case.
 
 There is no default socket on either side. With no socket named the sidecar exits 2
 instead of listening, because `listen(undefined)` is a TCP port on every interface

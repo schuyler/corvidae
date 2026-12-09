@@ -692,7 +692,9 @@ async def test_allow_groups_takes_a_single_string(tmp_path):
 
 
 async def test_a_malformed_allow_groups_names_the_key(tmp_path):
-    """A present-but-malformed field fails at startup, naming the key."""
+    """A present-but-malformed field fails at startup, naming the key --
+    including a whitespace-only entry, which is not an empty string in
+    disguise."""
     pm = create_plugin_manager()
     pm.register(ChannelRegistry(), name="registry")
     plugin = WhatsAppPlugin()
@@ -702,18 +704,26 @@ async def test_a_malformed_allow_groups_names_the_key(tmp_path):
             "whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
                          "allow_groups": 5},
         })
+    with pytest.raises(ValueError, match="'allow_groups'"):
+        await plugin.on_init(pm=pm, config={
+            "whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                         "allow": [CHAT], "allow_groups": ["   "]},
+        })
 
 
-async def test_group_entries_match_regardless_of_spelling(tmp_path):
+async def test_group_entries_match_regardless_of_spelling(tmp_path, caplog):
     """Entries and incoming chat ids normalize the same way: case and
-    surrounding whitespace do not decide admission."""
+    surrounding whitespace do not decide admission, and normalization runs
+    before the @g.us check so a mixed-case entry is not spuriously warned."""
     sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
     await sidecar.start()
-    plugin, recorder, _pm = await _plugin(
-        tmp_path, config={"whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
-                                       "allow": [CHAT],
-                                       "allow_groups": ["  120363332452553918@G.US  "]}},
-    )
+    with caplog.at_level(logging.WARNING, logger="corvidae.whatsapp"):
+        plugin, recorder, _pm = await _plugin(
+            tmp_path, config={"whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                                           "allow": [CHAT],
+                                           "allow_groups": ["  120363332452553918@G.US  "]}},
+        )
+    assert not [r for r in caplog.records if "@g.us" in r.getMessage()]
     try:
         await _wait_for(lambda: plugin._client is not None)
         await sidecar.notify("message", {
@@ -722,6 +732,32 @@ async def test_group_entries_match_regardless_of_spelling(tmp_path):
         })
         await _wait_for(lambda: bool(recorder.messages))
         assert recorder.messages[0][2] == "spelling does not matter"
+    finally:
+        await plugin.on_stop()
+        await sidecar.stop()
+
+
+async def test_a_non_group_entry_warns_and_admits_only_its_exact_id(tmp_path, caplog):
+    """A well-formed entry that is not a group JID is the soft case: warned
+    at startup, and compared whole — it admits a chat with exactly that id."""
+    sidecar = FakeSidecar(str(tmp_path / "whatsapp.sock"))
+    await sidecar.start()
+    with caplog.at_level(logging.WARNING, logger="corvidae.whatsapp"):
+        plugin, recorder, _pm = await _plugin(
+            tmp_path, config={"whatsapp": {"socket": str(tmp_path / "whatsapp.sock"),
+                                           "allow": [CHAT],
+                                           "allow_groups": ["9191919191@s.whatsapp.net"]}},
+        )
+    try:
+        assert any("@g.us" in r.getMessage() for r in caplog.records)
+        await _wait_for(lambda: plugin._client is not None)
+        await sidecar.notify("message", {
+            "id": "G6", "chat_jid": "9191919191@s.whatsapp.net",
+            "sender_jid": MEMBER, "from_me": False,
+            "text": "exact-id chat", "ts": 6,
+        })
+        await _wait_for(lambda: bool(recorder.messages))
+        assert recorder.messages[0][2] == "exact-id chat"
     finally:
         await plugin.on_stop()
         await sidecar.stop()
