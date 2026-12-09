@@ -2464,10 +2464,11 @@ sender's and the chat's JIDs. Channels are keyed by chat, so an allowlisted
 sender in a group opens a channel for the group; `allow_groups` admits the
 whole group to that same channel, so anyone in an allowed group can address
 the agent through it and the agent's replies go to the whole group — a
-tracked group is an admission surface as wide as its membership. The plugin trusts the sender JID the sidecar reports, so
-whoever can connect to the socket can speak as any allowlisted number, or
-claim an `allow_groups` chat with any sender; the socket is the operator's to
-protect (whatsapp-ops.md gives it mode 0600).
+tracked group is an admission surface as wide as its membership. The plugin
+trusts the sender JID the sidecar reports, so whoever can connect to the
+socket can speak as any allowlisted number, or claim a chat named in
+`allow_groups` with any sender; the socket is the operator's to protect
+(whatsapp-ops.md gives it mode 0600).
 
 **Inbound media.** For an admitted message the plugin asks the sidecar for
 the file and puts `[<kind>: <path>]` in the text, so the agent can open it

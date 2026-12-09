@@ -125,7 +125,9 @@ phone-shaped sender. An unnamed group admits nobody through this door: its
 members are refused unless `allow` names them, and the refusal names both
 the sender and the chat. The field stays block-level strict like the others:
 a non-string, non-list `allow_groups` raises at startup, while the `@g.us`
-check on a well-formed entry is the soft, warning-only case.
+check on a well-formed entry is the soft, warning-only case. To find a group's
+JID, add the account to the group first: an unlisted group's refusal log names
+the chat (`...@g.us`), and that id goes into `allow_groups`.
 
 There is no default socket on either side. With no socket named the sidecar exits 2
 instead of listening, because `listen(undefined)` is a TCP port on every interface
