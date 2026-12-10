@@ -10,14 +10,17 @@ never warn; R8 an operator override gets the target too.
 import logging
 
 import pytest
-from corvidae_cognition.memory import (
-    DEFAULT_CONSOLIDATION_FORK_PROMPT,
-    DEFAULT_ENTRY_TARGET_TOKENS,
-    RecordStamp,
-    consolidation_instruction,
-    entry_size_sentence,
-    resolve_entry_target_tokens,
-)
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory import (
+        DEFAULT_CONSOLIDATION_FORK_PROMPT,
+        DEFAULT_ENTRY_TARGET_TOKENS,
+        RecordStamp,
+        consolidation_instruction,
+        entry_size_sentence,
+        resolve_entry_target_tokens,
+    )
 from helpers import FakeForkAgent, add_kernel_registry, window_of
 
 from corvidae.context import count_tokens

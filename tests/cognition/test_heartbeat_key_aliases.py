@@ -12,11 +12,14 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from _optional_extras import optional_extra
 
 from corvidae.hooks import create_plugin_manager
 from corvidae.llm_plugin import LLMPlugin
-from corvidae_cognition.goals import GoalsPlugin
-from corvidae_cognition.memory import MemoryPlugin
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.goals import GoalsPlugin
+    from corvidae_cognition.memory import MemoryPlugin
 from helpers import with_chat_llm
 
 

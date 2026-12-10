@@ -17,16 +17,19 @@ from pathlib import Path
 import aiosqlite
 import click
 import pytest
+from _optional_extras import optional_extra
 from click.testing import CliRunner
-from corvidae_cognition import reconsolidate as rc
-from corvidae_cognition.memory import (
-    MEMORY_DDL,
-    MEMORY_FTS_DDL,
-    MEMORY_FTS_INSERT_TRIGGER,
-    MEMORY_FTS_UPDATE_TRIGGER,
-    MEMORY_PROMPT_DDL,
-    prompt_hash,
-)
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition import reconsolidate as rc
+    from corvidae_cognition.memory import (
+        MEMORY_DDL,
+        MEMORY_FTS_DDL,
+        MEMORY_FTS_INSERT_TRIGGER,
+        MEMORY_FTS_UPDATE_TRIGGER,
+        MEMORY_PROMPT_DDL,
+        prompt_hash,
+    )
 
 from corvidae.fork import ViewInputs
 from corvidae.persistence import init_db

@@ -9,8 +9,11 @@ import pytest
 
 pytest.importorskip("corvidae_cognition")
 
-from corvidae_cognition import probe as probe_mod  # noqa: E402
-from corvidae_cognition.probe import PROBE_RETRY_SECONDS, ReadOnlyProbe  # noqa: E402
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition import probe as probe_mod  # noqa: E402
+    from corvidae_cognition.probe import PROBE_RETRY_SECONDS, ReadOnlyProbe  # noqa: E402
 
 CONSEQUENCE = "the widget stays off until things_fts exists"
 

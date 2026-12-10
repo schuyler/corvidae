@@ -51,13 +51,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 import pytest
-
-from corvidae.context import MessageType
-from corvidae.hooks import final_was_unsent, hookimpl
-from corvidae.outbound import OutboundMessage
-from corvidae.queue import SerialQueue
-from corvidae.tool import tool_to_schema
-from corvidae.trace import mint_trace_id
 from fake_clock import install_kernel_clock
 from helpers import build_plugin_and_channel, drain, drain_task_queue, sent_texts
 from llm_response_fixtures import (
@@ -65,6 +58,13 @@ from llm_response_fixtures import (
     _make_tool_call,
     _make_tool_call_response,
 )
+
+from corvidae.context import MessageType
+from corvidae.hooks import final_was_unsent, hookimpl
+from corvidae.outbound import OutboundMessage
+from corvidae.queue import SerialQueue
+from corvidae.tool import tool_to_schema
+from corvidae.trace import mint_trace_id
 
 #: The minimum allowance a channel gets when nothing else sets one (seconds).
 DEFAULT_MINIMUM = 5.0
@@ -291,8 +291,9 @@ async def make_env(P, tmp_path):
         clock = install_kernel_clock(plugin.pm)[0]
 
         # The trace protocol plugin owns on_trace_record, which the hold fires.
-        from corvidae.hooks import install_plugin_hookspecs
         from corvidae_cognition.trace import TracePlugin
+
+        from corvidae.hooks import install_plugin_hookspecs
 
         plugin.pm.register(TracePlugin(plugin.pm), name="trace")
         trace, spy, offers = TraceSpy(), NotifySpy(), OfferSpy()
@@ -538,8 +539,9 @@ async def _wire_decline(
     all). ``silence=False`` is the operator's ``plugins.disabled`` case; ``conversational=None``
         leaves the channel unclaimed, the ``internal:*``
     case; ``False`` is a task-shaped transport that must be answered."""
-    from corvidae.hooks import TransportPlugin
     from corvidae_cognition.silence import SilencePlugin
+
+    from corvidae.hooks import TransportPlugin
 
     pm = env.plugin.pm
     if silence:

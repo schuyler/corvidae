@@ -1,8 +1,10 @@
 """Unit tests for chunking — no ChromaDB required."""
 
 import pytest
+from _optional_extras import optional_extra
 
-from corvidae_cognition.markdown_recall.chunking import chunk_page
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.markdown_recall.chunking import chunk_page
 
 
 class TestChunkPage:

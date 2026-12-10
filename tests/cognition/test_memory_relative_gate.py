@@ -23,12 +23,15 @@ import statistics
 import time
 
 import pytest
+from _optional_extras import optional_extra
 from helpers import memory_turn
-from corvidae_cognition.memory import (
-    DEFAULT_BAND_MODERATE_Z,
-    DEFAULT_BAND_STRONG_Z,
-    RELATIVE_MIN_RECORDS,
-)
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory import (
+        DEFAULT_BAND_MODERATE_Z,
+        DEFAULT_BAND_STRONG_Z,
+        RELATIVE_MIN_RECORDS,
+    )
 
 from .test_memory_retrieval import (
     EMBED_CONFIG,

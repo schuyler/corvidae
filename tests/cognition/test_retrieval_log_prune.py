@@ -5,7 +5,10 @@ redacted."""
 import time
 
 import pytest
-from corvidae_cognition.retention import run_retention_job
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.retention import run_retention_job
 
 from tests.cognition.test_memory_retrieval import (
     EMBED_CONFIG,

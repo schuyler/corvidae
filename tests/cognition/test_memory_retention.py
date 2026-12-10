@@ -10,39 +10,45 @@ Test naming follows the plan's acceptance criteria (bootstrap-mapping §3.1,
 phase-1b.md WP1b.1). Clock-frozen via unittest.mock.patch('time.time').
 """
 
-import asyncio
-import json
 import logging
 import math
 import time
-from unittest.mock import AsyncMock, MagicMock, patch, call
 
 import aiosqlite
 import pytest
+from _optional_extras import optional_extra
 
 # PRIMARY IMPORT FAILURE — all tests below fail at collection time with
 # ModuleNotFoundError: No module named 'corvidae.retention'
 from helpers import attach_store, fresh_session_db_path, memory_turn
-from corvidae_cognition.retention import (
-    retention_score,
-    run_retention_job,
-    RETRIEVAL_BOOST,
-)
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.retention import (
+        RETRIEVAL_BOOST,
+        retention_score,
+        run_retention_job,
+    )
+
+from fake_clock import install_kernel_clock
+from helpers import add_kernel_held, add_kernel_registry, stub_llm_config, with_chat_llm
 
 from corvidae.channel import Channel
 from corvidae.context import ContextWindow, MessageType
 from corvidae.hooks import create_plugin_manager
 from corvidae.llm_plugin import LLMPlugin
-from fake_clock import install_kernel_clock
-from helpers import add_kernel_held, add_kernel_registry, stub_llm_config, with_chat_llm
+
 from .vec_seed import load_vec_for_seed
-from corvidae_cognition.memory import MemoryPlugin
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory import MemoryPlugin
 from corvidae.persistence import PersistencePlugin, init_db
+
 # Cross-WP dependency: MemoryToolsPlugin lives in WP1b.3. Tests in this file
 # (WP1b.1) will not collect until WP1b.3's module exists — the collection error
 # shifts from corvidae.retention to corvidae.tools.memory_tools if only WP1b.1
 # is implemented. Implement WP1b.1 and WP1b.3 together to unlock these tests.
-from corvidae_cognition.memory_tools import MemoryToolsPlugin
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory_tools import MemoryToolsPlugin
 
 
 # ---------------------------------------------------------------------------
@@ -537,7 +543,6 @@ class TestDemotionRetrievalIntegration:
 
     async def test_demoted_excluded_from_before_compose(self):
         """Passive retrieval (before_compose) must skip demoted records."""
-        from corvidae.context import MessageType
         memory, embedder, channel, db = await build_retention_env()
         channel.conversation = ContextWindow(channel.id)
 
@@ -559,7 +564,6 @@ class TestDemotionRetrievalIntegration:
         channel.conversation.append({"role": "user", "content": "ESP32 wifi issue"})
         await memory_turn(memory, channel=channel, trace_id=None)
 
-        from corvidae.context import MessageType
         context_msgs = [
             m for m in channel.conversation.messages
             if m.get("_message_type") == MessageType.CONTEXT

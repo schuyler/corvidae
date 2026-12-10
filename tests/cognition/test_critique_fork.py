@@ -6,20 +6,36 @@ fork misses skips alone with a warning and no standalone call (#320, PRD
 
 import json
 import logging
-
-import pytest
 from unittest.mock import AsyncMock
 
-from corvidae_cognition.critique import DEFAULT_FORK_PROMPTS
-from corvidae.fork import ForkRefused, quote
+import pytest
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.critique import DEFAULT_FORK_PROMPTS
+from helpers import FakeForkAgent, window_of
 
 from corvidae.context import MessageType
-from helpers import FakeForkAgent, window_of
+from corvidae.fork import ForkRefused, quote
+
 from .test_critique import (
-    CLAIM, CUE_FREE_REPLY, EMPTY_VERDICT, SUPPORTED_VERDICT, SYSTEM_PROMPT, TOOL_TEXT, UNSUPPORTED_VERDICT,
-    FakeAppraisal, RenderingForkAgent, verdicts_text, _run_next_task,
-    _provenance_env, _provenance_exchange, _provenance_instructions, _read_outcomes,
-    _run_provenance, _teardown, build_critique,
+    CUE_FREE_REPLY,
+    EMPTY_VERDICT,
+    SUPPORTED_VERDICT,
+    SYSTEM_PROMPT,
+    TOOL_TEXT,
+    UNSUPPORTED_VERDICT,
+    FakeAppraisal,
+    RenderingForkAgent,
+    _provenance_env,
+    _provenance_exchange,
+    _provenance_instructions,
+    _read_outcomes,
+    _run_next_task,
+    _run_provenance,
+    _teardown,
+    build_critique,
+    verdicts_text,
 )
 
 FORK_VERDICT = json.dumps({"objections": [{"claim": "it was Tuesday", "objection": "you said Monday"}]})

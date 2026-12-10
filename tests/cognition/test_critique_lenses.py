@@ -28,21 +28,25 @@ installed before critique's ``on_init`` runs.
 import contextlib
 import dataclasses
 import json
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
+from _optional_extras import optional_extra
 
 from corvidae.hooks import CorvidaePlugin, hookimpl
-from corvidae_cognition.critique import FORKS_OFF_REASON
 
-from helpers import FakeForkAgent, window_of
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.critique import FORKS_OFF_REASON
+
+from helpers import window_of
+
 from tests.cognition.test_critique import (
     FakeAppraisal,
     FixedRng,
     _fire,
-    _stage2_hook,
     _read_outcomes,
     _run_next_task,
+    _stage2_hook,
     build_critique,
 )
 

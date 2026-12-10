@@ -14,16 +14,19 @@ import time
 
 import aiosqlite
 import pytest
-
+from _optional_extras import optional_extra
 from fake_clock import DEFAULT_START, install_kernel_clock
 from helpers import add_kernel_registry
-from corvidae_cognition.memory import (
-    DEFAULT_ENTRY_TARGET_TOKENS,
-    MemoryPlugin,
-    consolidation_instruction,
-)
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory import (
+        DEFAULT_ENTRY_TARGET_TOKENS,
+        MemoryPlugin,
+        consolidation_instruction,
+    )
 
 from helpers import FakeForkAgent, window_of
+
 from .test_goals import add_message, ctx_for, env  # noqa: F401  (fixture reused)
 from .test_goals import rows as goals_rows
 from .test_memory_consolidation import (

@@ -17,26 +17,37 @@ import math
 import re
 import time
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
 
 import aiosqlite
 import pytest
+from _optional_extras import optional_extra
+from helpers import (
+    add_kernel_held,
+    add_kernel_registry,
+    attach_store,
+    fresh_session_db_path,
+    memory_turn,
+)
 
-from helpers import attach_store, fresh_session_db_path, add_kernel_held, add_kernel_registry, memory_turn
 from corvidae.channel import Channel
 from corvidae.context import ContextWindow, MessageType
-from corvidae_cognition.funnel import FunnelPlugin
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.funnel import FunnelPlugin
+from fake_clock import install_kernel_clock
+from helpers import stub_llm_config, with_chat_llm
+
 from corvidae.hooks import create_plugin_manager
 from corvidae.llm_plugin import LLMPlugin
 from tests.cognition.trace_helpers import TraceRecorder, add_trace
-from fake_clock import install_kernel_clock
-from helpers import stub_llm_config, with_chat_llm
-from .vec_seed import load_vec_for_seed
-from corvidae_cognition.memory import SQLITE_VEC_KNN_MAX, MemoryPlugin
-from corvidae.persistence import PersistencePlugin, init_db
 
+from .vec_seed import load_vec_for_seed
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory import SQLITE_VEC_KNN_MAX, MemoryPlugin
 from evals.metrics import recall_at_k
 
+from corvidae.persistence import PersistencePlugin, init_db
 
 DIMS = 32
 

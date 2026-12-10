@@ -7,10 +7,13 @@ nothing raises, and corvidae simply never calls it on shutdown.
 from __future__ import annotations
 
 import pytest
+from _optional_extras import optional_extra
 
 from corvidae.hooks import create_plugin_manager
-from corvidae_cognition.critique import CritiquePlugin
-from corvidae_cognition.memory import MemoryPlugin
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.critique import CritiquePlugin
+    from corvidae_cognition.memory import MemoryPlugin
 
 
 @pytest.mark.parametrize(

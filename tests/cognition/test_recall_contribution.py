@@ -24,9 +24,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import aiosqlite
-import pytest
-from corvidae_cognition.markdown_recall import MarkdownRecallPlugin
-from corvidae_cognition.recall import RecallSourceMixin
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.markdown_recall import MarkdownRecallPlugin
+    from corvidae_cognition.recall import RecallSourceMixin
 from fake_clock import install_kernel_clock
 
 from corvidae.channel import Channel

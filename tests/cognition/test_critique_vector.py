@@ -25,37 +25,38 @@ every task critique queued. Appraisal is driven through its real fork path.
 """
 
 import json
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
+from _optional_extras import optional_extra
 
-from corvidae.hooks import CorvidaePlugin, hookimpl
 from corvidae.fork import quote
-from corvidae_cognition.critique import (
-    NO_REPLY_MARKER,
-    PROVENANCE_NOTE,
-    RETENTION_WAKE_NOTE,
-)
+from corvidae.hooks import CorvidaePlugin, hookimpl
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.critique import (
+        NO_REPLY_MARKER,
+        PROVENANCE_NOTE,
+        RETENTION_WAKE_NOTE,
+    )
 
 from helpers import FakeForkAgent, window_of
+
 from tests.cognition.test_appraisal_hooks import PeerSpy, _wire
-from tests.cognition.test_appraisal_stage2 import (
-    _read_appraisal,
-    _teardown as _teardown_appraisal,
-    build_env as build_appraisal_env,
-)
+from tests.cognition.test_appraisal_stage2 import _read_appraisal
+from tests.cognition.test_appraisal_stage2 import _teardown as _teardown_appraisal
+from tests.cognition.test_appraisal_stage2 import build_env as build_appraisal_env
 from tests.cognition.test_critique import (
-    CLAIM,
+    UNSUPPORTED_VERDICT,
     FakeAppraisal,
     FixedRng,
     RenderingForkAgent,
-    UNSUPPORTED_VERDICT,
     _fire,
-    _stage2_hook,
     _provenance_exchange,
     _read_outcomes,
     _run_next_task,
     _run_provenance,
+    _stage2_hook,
     _teardown,
     build_critique,
 )

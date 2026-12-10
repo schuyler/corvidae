@@ -483,155 +483,20 @@ def _scanned_files() -> list[pathlib.Path]:
 
 #: Every module-scope import of an optional extra's package that currently sits
 #: outside an ``optional_extra()`` guard, as ``relative/path.py:package``. This is
-#: a ledger of existing debt, not an exemption: an import whose file-and-package
+#: A ledger of existing debt, not an exemption: an import whose file-and-package
 #: pair is absent here fails the test, and fixing one means deleting its line in
 #: the same commit. Keyed without line numbers because those shift with any
-#: unrelated edit above them. Measured by this scan at 06:22:01Z; tracked in #1313.
-
-
-_UNGUARDED_DEBT = frozenset({
-    "tests/cognition/fork_log_store.py:corvidae_cognition.fork_log.ForkLog",
-    "tests/cognition/test_appraisal_fork.py:corvidae_cognition.appraisal.DEFAULT_STAGE2_FORK_PROMPT",
-    "tests/cognition/test_appraisal_fork.py:corvidae_cognition.appraisal.STAGE2_EXTRA_BODY",
-    "tests/cognition/test_appraisal_no_vector.py:corvidae_cognition.outcome_log.OutcomeLogPlugin",
-    "tests/cognition/test_appraisal_stage2.py:corvidae_cognition.outcome_log.OutcomeLogPlugin",
-    "tests/cognition/test_catchup_late_results.py:corvidae_cognition.memory.CatchupSegment",
-    "tests/cognition/test_catchup_late_results.py:corvidae_cognition.memory.build_catchup_segments",
-    "tests/cognition/test_catchup_late_results.py:corvidae_cognition.memory.logger",
-    "tests/cognition/test_catchup_oversized_tool_call.py:corvidae_cognition.memory.DEFAULT_CONSOLIDATION_FORK_PROMPT",
-    "tests/cognition/test_catchup_oversized_tool_call.py:corvidae_cognition.memory._measured_size",
-    "tests/cognition/test_catchup_oversized_tool_call.py:corvidae_cognition.memory.build_catchup_segments",
-    "tests/cognition/test_catchup_oversized_tool_call.py:corvidae_cognition.memory.logger",
-    "tests/cognition/test_critique.py:corvidae_cognition.outcome_log.OutcomeLogPlugin",
-    "tests/cognition/test_critique_fork.py:corvidae_cognition.critique.DEFAULT_FORK_PROMPTS",
-    "tests/cognition/test_critique_lenses.py:corvidae_cognition.critique.FORKS_OFF_REASON",
-    "tests/cognition/test_critique_one_fork.py:corvidae_cognition.critique",
-    "tests/cognition/test_critique_one_fork.py:corvidae_cognition.critique.DEFAULT_FORK_PROMPTS",
-    "tests/cognition/test_critique_proactivity.py:corvidae_cognition.critique.BUILTIN_LENSES",
-    "tests/cognition/test_critique_proactivity.py:corvidae_cognition.outcome_log._scrub_outcomes_detail",
-    "tests/cognition/test_critique_vector.py:corvidae_cognition.critique.NO_REPLY_MARKER",
-    "tests/cognition/test_critique_vector.py:corvidae_cognition.critique.PROVENANCE_NOTE",
-    "tests/cognition/test_critique_vector.py:corvidae_cognition.critique.RETENTION_WAKE_NOTE",
-    "tests/cognition/test_default_prompts.py:corvidae_cognition.critique.DEFAULT_FORK_PROMPTS",
-    "tests/cognition/test_default_prompts.py:corvidae_cognition.memory.DEFAULT_CONSOLIDATION_FORK_PROMPT",
-    "tests/cognition/test_driver_memory_role.py:corvidae_cognition.funnel.FunnelPlugin",
-    "tests/cognition/test_driver_memory_role.py:corvidae_cognition.memory.MemoryPlugin",
-    "tests/cognition/test_embed_width.py:corvidae_cognition.memory.MemoryPlugin",
-    "tests/cognition/test_embed_width.py:corvidae_cognition.retention.run_retention_job",
-    "tests/cognition/test_entry_size_target.py:corvidae_cognition.memory.DEFAULT_CONSOLIDATION_FORK_PROMPT",
-    "tests/cognition/test_entry_size_target.py:corvidae_cognition.memory.DEFAULT_ENTRY_TARGET_TOKENS",
-    "tests/cognition/test_entry_size_target.py:corvidae_cognition.memory.RecordStamp",
-    "tests/cognition/test_entry_size_target.py:corvidae_cognition.memory.consolidation_instruction",
-    "tests/cognition/test_entry_size_target.py:corvidae_cognition.memory.entry_size_sentence",
-    "tests/cognition/test_entry_size_target.py:corvidae_cognition.memory.resolve_entry_target_tokens",
-    "tests/cognition/test_fork_log.py:corvidae_cognition.fork_log.ForkLog",
-    "tests/cognition/test_fork_log.py:corvidae_cognition.fork_log.prompt_sha256",
-    "tests/cognition/test_fork_log.py:corvidae_cognition.fork_log.question_sha256",
-    "tests/cognition/test_fork_log_digest_granularity.py:corvidae_cognition.fork_log.ForkLog",
-    "tests/cognition/test_fork_log_digest_granularity.py:corvidae_cognition.fork_log.digest_of",
-    "tests/cognition/test_fork_log_digest_granularity.py:corvidae_cognition.fork_log.prompt_sha256",
-    "tests/cognition/test_fork_log_read_guard.py:corvidae_cognition.fork_log.ForkLog",
-    "tests/cognition/test_fork_log_read_guard.py:corvidae_cognition.fork_log.digest_of",
-    "tests/cognition/test_fork_log_snapshot_capture.py:corvidae_cognition.fork_log.digest_of",
-    "tests/cognition/test_funnel_policy.py:corvidae_cognition.funnel.FunnelPlugin",
-    "tests/cognition/test_funnel_ponder_and_reload.py:corvidae_cognition.funnel",
-    "tests/cognition/test_funnel_ponder_and_reload.py:corvidae_cognition.funnel.FunnelPlugin",
-    "tests/cognition/test_goals.py:corvidae_cognition.goals.GoalsPlugin",
-    "tests/cognition/test_goals.py:corvidae_cognition.goals.goals_command",
-    "tests/cognition/test_goals.py:corvidae_cognition.memory.MemoryPlugin",
-    "tests/cognition/test_goals_repair.py:corvidae_cognition.goals.GOALS_DDL",
-    "tests/cognition/test_goals_repair.py:corvidae_cognition.goals.goals_command",
-    "tests/cognition/test_heartbeat.py:corvidae_cognition.heartbeat.DEFAULT_HEARTBEAT_PROMPT",
-    "tests/cognition/test_heartbeat.py:corvidae_cognition.heartbeat.HEARTBEAT_CHANNEL",
-    "tests/cognition/test_heartbeat.py:corvidae_cognition.heartbeat.HeartbeatPlugin",
-    "tests/cognition/test_heartbeat.py:corvidae_cognition.memory",
-    "tests/cognition/test_heartbeat.py:corvidae_cognition.memory.MemoryPlugin",
-    "tests/cognition/test_heartbeat_key_aliases.py:corvidae_cognition.goals.GoalsPlugin",
-    "tests/cognition/test_heartbeat_key_aliases.py:corvidae_cognition.memory.MemoryPlugin",
-    "tests/cognition/test_heartbeat_window.py:corvidae_cognition.heartbeat.HEARTBEAT_CHANNEL",
-    "tests/cognition/test_heartbeat_window.py:corvidae_cognition.heartbeat.HeartbeatPlugin",
-    "tests/cognition/test_heartbeat_window.py:corvidae_cognition.memory.MemoryPlugin",
-    "tests/cognition/test_heartbeat_window.py:corvidae_cognition.memory.fetch_range_rows",
-    "tests/cognition/test_lease_scopes.py:corvidae_cognition.appraisal.AppraisalPlugin",
-    "tests/cognition/test_lease_scopes.py:corvidae_cognition.appraisal.DEFAULT_STAGE2_FORK_PROMPT",
-    "tests/cognition/test_lease_scopes.py:corvidae_cognition.critique.CritiquePlugin",
-    "tests/cognition/test_lease_scopes.py:corvidae_cognition.critique.DEFAULT_FORK_PROMPTS",
-    "tests/cognition/test_lease_scopes.py:corvidae_cognition.memory.DEFAULT_CONSOLIDATION_FORK_PROMPT",
-    "tests/cognition/test_lease_scopes.py:corvidae_cognition.memory.MemoryPlugin",
-    "tests/cognition/test_lease_scopes.py:corvidae_cognition.outcome_log.OutcomeLogPlugin",
-    "tests/cognition/test_markdown_recall_chunking.py:corvidae_cognition.markdown_recall.chunking.chunk_page",
-    "tests/cognition/test_markdown_recall_frontmatter.py:corvidae_cognition.markdown_recall.frontmatter.parse_frontmatter",
-    "tests/cognition/test_markdown_recall_index.py:corvidae_cognition.markdown_recall.index.Hit",
-    "tests/cognition/test_markdown_recall_index.py:corvidae_cognition.markdown_recall.index.MarkdownIndex",
-    "tests/cognition/test_markdown_recall_index.py:corvidae_cognition.markdown_recall.index._EncoderIdentity",
-    "tests/cognition/test_markdown_recall_plugin.py:corvidae_cognition.markdown_recall.MarkdownRecallPlugin",
-    "tests/cognition/test_markdown_recall_plugin.py:corvidae_cognition.markdown_recall.index.Hit",
-    "tests/cognition/test_markdown_recall_search_hook.py:corvidae_cognition.markdown_recall.MarkdownRecallPlugin",
-    "tests/cognition/test_memory_catchup.py:corvidae_cognition.memory.CONSOLIDATION_EXTRA_BODY",
-    "tests/cognition/test_memory_catchup.py:corvidae_cognition.memory.DEFAULT_CONSOLIDATION_FORK_PROMPT",
-    "tests/cognition/test_memory_catchup.py:corvidae_cognition.memory.DEFAULT_ENTRY_TARGET_TOKENS",
-    "tests/cognition/test_memory_catchup.py:corvidae_cognition.memory._fork_range_sentence",
-    "tests/cognition/test_memory_catchup.py:corvidae_cognition.memory.consolidation_instruction",
-    "tests/cognition/test_memory_consolidation.py:corvidae_cognition.memory.MemoryPlugin",
-    "tests/cognition/test_memory_consolidation.py:corvidae_cognition.memory.RubricPrior",
-    "tests/cognition/test_memory_contribution.py:corvidae_cognition.memory.MemoryPlugin",
-    "tests/cognition/test_memory_contribution.py:corvidae_cognition.memory.WORST_MEMORY_LINE_PREFIX",
-    "tests/cognition/test_memory_dedup.py:corvidae_cognition.memory.MemoryPlugin",
-    "tests/cognition/test_memory_fork.py:corvidae_cognition.memory.DEFAULT_CONSOLIDATION_FORK_PROMPT",
-    "tests/cognition/test_memory_hybrid_retrieval.py:corvidae_cognition.memory.CANDIDATES_CHOICES",
-    "tests/cognition/test_memory_hybrid_retrieval.py:corvidae_cognition.memory.FTS_SIMILARITY_PROXY",
-    "tests/cognition/test_memory_hybrid_retrieval.py:corvidae_cognition.memory.MemoryPlugin",
-    "tests/cognition/test_memory_idle_clock.py:corvidae_cognition.memory",
-    "tests/cognition/test_memory_idle_clock.py:corvidae_cognition.memory.MemoryPlugin",
-    "tests/cognition/test_memory_idle_clock.py:corvidae_cognition.retention",
-    "tests/cognition/test_memory_integration.py:corvidae_cognition.memory.MemoryPlugin",
-    "tests/cognition/test_memory_line_ids.py:corvidae_cognition.memory.WORST_MEMORY_LINE_PREFIX",
-    "tests/cognition/test_memory_line_ids.py:corvidae_cognition.memory._memory_line",
-    "tests/cognition/test_memory_query_context.py:corvidae_cognition.memory.QUERY_CONTEXT_CHOICES",
-    "tests/cognition/test_memory_query_context.py:corvidae_cognition.memory.retrieval_query",
-    "tests/cognition/test_memory_raw_fallback.py:corvidae_cognition.memory.WORST_MEMORY_LINE_PREFIX",
-    "tests/cognition/test_memory_raw_fallback.py:corvidae_cognition.memory.prompt_hash",
-    "tests/cognition/test_memory_recall_identity.py:corvidae_cognition.memory.FTS_SIMILARITY_PROXY",
-    "tests/cognition/test_memory_relative_gate.py:corvidae_cognition.memory.DEFAULT_BAND_MODERATE_Z",
-    "tests/cognition/test_memory_relative_gate.py:corvidae_cognition.memory.DEFAULT_BAND_STRONG_Z",
-    "tests/cognition/test_memory_relative_gate.py:corvidae_cognition.memory.RELATIVE_MIN_RECORDS",
-    "tests/cognition/test_memory_retention.py:corvidae_cognition.memory.MemoryPlugin",
-    "tests/cognition/test_memory_retention.py:corvidae_cognition.memory_tools.MemoryToolsPlugin",
-    "tests/cognition/test_memory_retention.py:corvidae_cognition.retention.RETRIEVAL_BOOST",
-    "tests/cognition/test_memory_retention.py:corvidae_cognition.retention.retention_score",
-    "tests/cognition/test_memory_retention.py:corvidae_cognition.retention.run_retention_job",
-    "tests/cognition/test_memory_retrieval.py:corvidae_cognition.funnel.FunnelPlugin",
-    "tests/cognition/test_memory_retrieval.py:corvidae_cognition.memory.MemoryPlugin",
-    "tests/cognition/test_memory_retrieval.py:corvidae_cognition.memory.SQLITE_VEC_KNN_MAX",
-    "tests/cognition/test_memory_schema.py:corvidae_cognition.memory.MemoryPlugin",
-    "tests/cognition/test_memory_stamps.py:corvidae_cognition.memory.DEFAULT_ENTRY_TARGET_TOKENS",
-    "tests/cognition/test_memory_stamps.py:corvidae_cognition.memory.MemoryPlugin",
-    "tests/cognition/test_memory_stamps.py:corvidae_cognition.memory.consolidation_instruction",
-    "tests/cognition/test_memory_tools.py:corvidae_cognition.memory.MemoryPlugin",
-    "tests/cognition/test_memory_tools.py:corvidae_cognition.memory_tools.MemoryToolsPlugin",
-    "tests/cognition/test_memory_turn_backoff.py:corvidae_cognition.memory.TURN_FORK_FAILURE_LIMIT",
-    "tests/cognition/test_memory_turn_trigger.py:corvidae_cognition.memory.MemoryPlugin",
-    "tests/cognition/test_memory_window_exclusion.py:corvidae_cognition.memory.VEC_OVERFETCH",
-    "tests/cognition/test_plugin_shutdown_wired.py:corvidae_cognition.critique.CritiquePlugin",
-    "tests/cognition/test_plugin_shutdown_wired.py:corvidae_cognition.memory.MemoryPlugin",
-    "tests/cognition/test_recall_contribution.py:corvidae_cognition.markdown_recall.MarkdownRecallPlugin",
-    "tests/cognition/test_recall_contribution.py:corvidae_cognition.recall.RecallSourceMixin",
-    "tests/cognition/test_reconsolidate.py:corvidae_cognition.memory.MEMORY_DDL",
-    "tests/cognition/test_reconsolidate.py:corvidae_cognition.memory.MEMORY_FTS_DDL",
-    "tests/cognition/test_reconsolidate.py:corvidae_cognition.memory.MEMORY_FTS_INSERT_TRIGGER",
-    "tests/cognition/test_reconsolidate.py:corvidae_cognition.memory.MEMORY_FTS_UPDATE_TRIGGER",
-    "tests/cognition/test_reconsolidate.py:corvidae_cognition.memory.MEMORY_PROMPT_DDL",
-    "tests/cognition/test_reconsolidate.py:corvidae_cognition.memory.prompt_hash",
-    "tests/cognition/test_reconsolidate.py:corvidae_cognition.reconsolidate",
-    "tests/cognition/test_redact_cascade.py:corvidae_cognition.memory.MemoryPlugin",
-    "tests/cognition/test_redact_exchange_log.py:corvidae_cognition.outcome_log.redact_exchange_log",
-    "tests/cognition/test_retention_write_txn.py:corvidae_cognition.retention.run_retention_job",
-    "tests/cognition/test_retrieval_benchmark.py:corvidae_cognition.memory.MemoryPlugin",
-    "tests/cognition/test_retrieval_candidates.py:corvidae_cognition.memory.FTS_SIMILARITY_PROXY",
-    "tests/cognition/test_retrieval_log_prune.py:corvidae_cognition.retention.run_retention_job",
-    "tests/cognition/test_skills.py:corvidae_cognition.skills.SkillsPlugin",
-
-})
+#: unrelated edit above them.
+#:
+#: **Empty since #1313.** The last 140 entries were all under `tests/cognition`,
+#: where a guard matters even though the directory's conftest already ignores
+#: those modules when the extra is absent: `collect_ignore` covers directory
+#: collection, so naming one file on the command line still reached its module
+#: scope, and an absent extra there was a collection error rather than a named
+#: skip. Measured before the wrap: `pytest tests/cognition/test_appraisal_fork.py`
+#: with `corvidae_cognition` hidden by a meta-path finder → `1 error during
+#: collection`; after → `1 skipped`.
+_UNGUARDED_DEBT: frozenset[str] = frozenset()
 
 
 def _tree_unguarded_sites() -> dict[str, int]:
@@ -989,14 +854,17 @@ def test_the_ledger_literal_has_no_duplicate_lines():
     source = pathlib.Path(__file__).read_text()
     tree = ast.parse(source)
     for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Assign)
-            and any(getattr(t, "id", "") == "_UNGUARDED_DEBT" for t in node.targets)
-            and isinstance(node.value, ast.Call)
-        ):
-            literal = node.value.args[0]
-            entries = [e.value for e in literal.elts]
-            break
+        targets = node.targets if isinstance(node, ast.Assign) else (
+            [node.target] if isinstance(node, ast.AnnAssign) else [])
+        if not any(getattr(t, "id", "") == "_UNGUARDED_DEBT" for t in targets):
+            continue
+        value = node.value
+        if not isinstance(value, ast.Call):
+            continue
+        # An empty ledger (#1313 wrapped the last entries) is `frozenset()`,
+        # with no literal to read duplicates from, and nothing to duplicate.
+        entries = [e.value for e in value.args[0].elts] if value.args else []
+        break
     else:  # pragma: no cover - the assignment moved
         raise AssertionError("_UNGUARDED_DEBT literal not found")
     duplicates = sorted({e for e in entries if entries.count(e) > 1})

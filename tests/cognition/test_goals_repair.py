@@ -10,8 +10,11 @@ retired_at partition — dry-run by default, --apply to write.
 import time
 
 import pytest
+from _optional_extras import optional_extra
 from click.testing import CliRunner
-from corvidae_cognition.goals import GOALS_DDL, goals_command
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.goals import GOALS_DDL, goals_command
 
 pytest.importorskip("aiosqlite")
 import sqlite3

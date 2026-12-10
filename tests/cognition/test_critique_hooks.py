@@ -24,7 +24,7 @@ nothing on it.
 
 import json
 import logging
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 from corvidae.hooks import CorvidaePlugin, Refusal, hookimpl
 from tests.cognition.test_critique import (

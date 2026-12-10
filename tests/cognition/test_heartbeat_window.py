@@ -20,12 +20,15 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from _optional_extras import optional_extra
 
 from corvidae.channel import Channel
 from corvidae.compaction import CompactionPlugin
 from corvidae.hooks import hookimpl
-from corvidae_cognition.heartbeat import HEARTBEAT_CHANNEL, HeartbeatPlugin
-from corvidae_cognition.memory import MemoryPlugin, fetch_range_rows
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.heartbeat import HEARTBEAT_CHANNEL, HeartbeatPlugin
+    from corvidae_cognition.memory import MemoryPlugin, fetch_range_rows
 from helpers import build_plugin_and_channel, drain
 from llm_response_fixtures import _make_text_response
 

@@ -19,11 +19,13 @@ from typing import Any
 import aiohttp
 import aiosqlite
 import pytest
-from corvidae_cognition.appraisal import DEFAULT_STAGE2_FORK_PROMPT, AppraisalPlugin
-from corvidae_cognition.critique import DEFAULT_FORK_PROMPTS, CritiquePlugin
-from corvidae_cognition.memory import DEFAULT_CONSOLIDATION_FORK_PROMPT, MemoryPlugin
-from corvidae_cognition.outcome_log import OutcomeLogPlugin
-from tests.cognition.trace_helpers import add_trace
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.appraisal import DEFAULT_STAGE2_FORK_PROMPT, AppraisalPlugin
+    from corvidae_cognition.critique import DEFAULT_FORK_PROMPTS, CritiquePlugin
+    from corvidae_cognition.memory import DEFAULT_CONSOLIDATION_FORK_PROMPT, MemoryPlugin
+    from corvidae_cognition.outcome_log import OutcomeLogPlugin
 from fake_clock import install_kernel_clock
 from helpers import build_plugin_and_channel, window_of
 from test_lease_scopes import ScriptedSession, loud_unleased_records, usage_rows
@@ -32,6 +34,7 @@ from corvidae.attribution import reset_attribution, set_attribution
 from corvidae.channel import Channel
 from corvidae.llm_plugin import LLMPlugin
 from corvidae.metrics import UsageLogPlugin
+from tests.cognition.trace_helpers import add_trace
 
 from .test_appraisal_stage2 import VALID_STAGE2_JSON
 from .test_memory_consolidation import CONSOLIDATION_JSON, EMBED_CONFIG, seed_dialog

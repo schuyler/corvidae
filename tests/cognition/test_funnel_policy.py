@@ -29,7 +29,10 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from corvidae_cognition.funnel import FunnelPlugin
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.funnel import FunnelPlugin
 from fake_clock import install_kernel_clock
 
 from corvidae.channel import Channel

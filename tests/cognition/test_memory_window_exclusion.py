@@ -11,8 +11,11 @@ no ids are retrieved as before. The exclusion acts before the cut to k.
 import time
 
 import pytest
+from _optional_extras import optional_extra
 from helpers import memory_turn
-from corvidae_cognition.memory import VEC_OVERFETCH
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory import VEC_OVERFETCH
 
 from tests.cognition.test_memory_retrieval import (
     bow_embed,

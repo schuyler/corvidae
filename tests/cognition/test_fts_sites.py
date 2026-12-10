@@ -12,9 +12,7 @@ their own files).
 import sqlite3
 import time
 
-import aiosqlite
 import pytest
-
 from cognition.test_memory_retrieval import (
     EMBED_CONFIG,
     build_retrieval_env,

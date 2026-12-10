@@ -9,18 +9,19 @@ when the extension is unavailable, and refuses to mix encoders silently.
 
 import logging
 import time
-from unittest.mock import AsyncMock
 
 import aiosqlite
 import pytest
-
+from _optional_extras import optional_extra
 from fake_clock import install_kernel_clock
-from helpers import attach_store, fresh_session_db_path, add_kernel_registry
+from helpers import add_kernel_registry, attach_store, fresh_session_db_path
+
 from corvidae.hooks import create_plugin_manager
 from corvidae.llm_plugin import LLMPlugin
-from corvidae_cognition.memory import MemoryPlugin
-from corvidae.persistence import PersistencePlugin, init_db
 
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory import MemoryPlugin
+from corvidae.persistence import PersistencePlugin, init_db
 
 EMBED_CONFIG = {
     "llm": {

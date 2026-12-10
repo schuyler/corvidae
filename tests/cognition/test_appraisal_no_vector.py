@@ -12,19 +12,31 @@ import logging
 
 import aiosqlite
 import pytest
+from _optional_extras import optional_extra
 
 from corvidae.channel import Channel, ChannelConfig
 from corvidae.context import MessageType
 from corvidae.hooks import create_plugin_manager
 from corvidae.llm_plugin import LLMPlugin
 from corvidae.persistence import PersistencePlugin, init_db
-from corvidae_cognition.outcome_log import OutcomeLogPlugin
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.outcome_log import OutcomeLogPlugin
 
 from fake_clock import install_kernel_clock
-from helpers import add_kernel_registry, attach_store, FakeForkAgent, stub_llm_config, window_of, with_chat_llm
+from helpers import (
+    FakeForkAgent,
+    add_kernel_registry,
+    attach_store,
+    stub_llm_config,
+    window_of,
+    with_chat_llm,
+)
+
+from tests.cognition.trace_helpers import add_trace
+
 from .test_appraisal_hooks import PeerSpy, _wire
 from .test_appraisal_stage2 import StubClient, _read_appraisal, _teardown, build_env
-from tests.cognition.trace_helpers import add_trace
 
 # The six fields the fork no longer asks for.
 _DIMENSIONS = ("valence", "stakes", "ambiguity", "commitment_density", "novelty", "correction")

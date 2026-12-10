@@ -10,10 +10,10 @@ import logging
 
 import aiosqlite
 import pytest
+from helpers import add_kernel_registry
 
 from corvidae.channel import Channel, ChannelRegistry
 from corvidae.hooks import create_plugin_manager
-from helpers import add_kernel_registry
 from tests.cognition.trace_helpers import add_trace, outcomes_file, read_outcomes
 
 CH = Channel(transport="irc", scope="#a")

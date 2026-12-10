@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import aiosqlite
 import pytest
-
 from helpers import FakeForkAgent, add_kernel_registry, window_of
 
 from .test_memory_consolidation import (

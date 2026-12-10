@@ -20,18 +20,20 @@ from types import SimpleNamespace
 
 import aiosqlite
 import pytest
+from _optional_extras import optional_extra
 
 from corvidae.attribution import get_attribution
 from corvidae.channel import Channel, ChannelConfig
 from corvidae.hooks import CorvidaePlugin, create_plugin_manager, hookimpl
 from corvidae.llm_plugin import LLMPlugin
-from corvidae_cognition.outcome_log import OutcomeLogPlugin
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.outcome_log import OutcomeLogPlugin
+from helpers import FakeForkAgent, attach_store, window_of
+
 from corvidae.persistence import PersistencePlugin, init_db
 from corvidae.task import TaskPlugin
-
-from helpers import attach_store, FakeForkAgent, window_of
 from tests.cognition.trace_helpers import TraceRecorder, add_trace
-
 
 # A stage-2 reply as the fork now asks for it: the reply's claims about the
 # past (the appraisal vector was removed, #1189).
@@ -463,7 +465,10 @@ class TestPastClaims:
 
     def test_capped(self):
         from corvidae_cognition.appraisal import (
-            MAX_PAST_CLAIMS, MAX_QUERIES_PER_CLAIM, MAX_QUERY_CHARS, _stage2_from_text,
+            MAX_PAST_CLAIMS,
+            MAX_QUERIES_PER_CLAIM,
+            MAX_QUERY_CHARS,
+            _stage2_from_text,
         )
         reply = {**json.loads(VALID_STAGE2_JSON), "past_claims": [
             {"claim": f"c{i}", "queries": [f"q{j}" + "x" * MAX_QUERY_CHARS for j in range(9)]}
@@ -476,7 +481,9 @@ class TestPastClaims:
 
     def test_schema_and_prompts_ask_for_it(self):
         from corvidae_cognition.appraisal import (
-            DEFAULT_STAGE2_FORK_PROMPT, DEFAULT_STAGE2_PROMPT, STAGE2_SCHEMA,
+            DEFAULT_STAGE2_FORK_PROMPT,
+            DEFAULT_STAGE2_PROMPT,
+            STAGE2_SCHEMA,
         )
         assert "past_claims" in STAGE2_SCHEMA["required"]
         assert STAGE2_SCHEMA["properties"]["past_claims"]["type"] == "array"

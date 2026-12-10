@@ -11,17 +11,22 @@ from pathlib import Path
 
 import pytest
 import yaml
+from _optional_extras import optional_extra
 
 from corvidae.channel import Channel
 from corvidae.context import ContextWindow
-from corvidae_cognition.funnel import FunnelPlugin
-from corvidae.hooks import create_plugin_manager
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.funnel import FunnelPlugin
 from fake_clock import install_kernel_clock
 from helpers import add_kernel_held, add_kernel_registry
-from corvidae.llm_plugin import LLMPlugin
-from corvidae_cognition.memory import MemoryPlugin
-from corvidae.persistence import PersistencePlugin
 
+from corvidae.hooks import create_plugin_manager
+from corvidae.llm_plugin import LLMPlugin
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory import MemoryPlugin
+from corvidae.persistence import PersistencePlugin
 from harness.driver import (
     MEMROLE_CHANNEL,
     MEMROLE_FACT,

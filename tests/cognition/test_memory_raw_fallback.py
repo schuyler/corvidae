@@ -8,8 +8,10 @@ funnel's budgets is pinned by ``test_memory_contribution.py``.
 
 import copy
 
-import pytest
-from corvidae_cognition.memory import WORST_MEMORY_LINE_PREFIX, prompt_hash
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory import WORST_MEMORY_LINE_PREFIX, prompt_hash
 
 from corvidae.context import count_tokens
 

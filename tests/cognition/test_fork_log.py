@@ -5,11 +5,14 @@ from __future__ import annotations
 import zlib
 
 import pytest
-from corvidae_cognition.fork_log import (
-    ForkLog,
-    prompt_sha256,
-    question_sha256,
-)
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.fork_log import (
+        ForkLog,
+        prompt_sha256,
+        question_sha256,
+    )
 
 from tests.cognition.fork_log_store import close_log, open_log
 

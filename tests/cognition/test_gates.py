@@ -24,19 +24,24 @@ import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-
-from corvidae.channel import Channel, ChannelConfig
-from corvidae.hooks import create_plugin_manager, hookimpl
-from corvidae.outbound import OutboundMessage, OutboundProgress
-from corvidae.trace import mint_trace_id
-from helpers import add_kernel_registry, build_plugin_and_channel, drain, drain_task_queue, sent_texts
-from tests.cognition.trace_helpers import TraceRecorder, add_trace
+from helpers import (
+    add_kernel_registry,
+    build_plugin_and_channel,
+    drain,
+    drain_task_queue,
+    sent_texts,
+)
 from llm_response_fixtures import (
     _make_mixed_response,
     _make_text_response,
     _make_tool_call,
 )
 
+from corvidae.channel import Channel, ChannelConfig
+from corvidae.hooks import create_plugin_manager, hookimpl
+from corvidae.outbound import OutboundMessage, OutboundProgress
+from corvidae.trace import mint_trace_id
+from tests.cognition.trace_helpers import TraceRecorder, add_trace
 
 # ---------------------------------------------------------------------------
 # Environment
@@ -404,9 +409,10 @@ class TestOrigin:
         assert await gate._origin(None, {}) == "task"
 
     async def test_evicted_user_trace_resolves_through_the_hook(self, tmp_path):
-        from corvidae_cognition.outcome_log import OutcomeLogPlugin
-        from corvidae.persistence import PersistencePlugin, init_db
         import aiosqlite
+        from corvidae_cognition.outcome_log import OutcomeLogPlugin
+
+        from corvidae.persistence import PersistencePlugin, init_db
 
         async with aiosqlite.connect(str(tmp_path / "sessions.db")) as db:
             await init_db(db)

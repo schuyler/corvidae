@@ -15,8 +15,10 @@ import math
 import time
 
 import pytest
+from _optional_extras import optional_extra
 
-from corvidae_cognition.memory import FTS_SIMILARITY_PROXY
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory import FTS_SIMILARITY_PROXY
 
 from .test_memory_consolidation import build_consolidation_env, seed_dialog
 from .test_memory_retrieval import EMBED_CONFIG, build_retrieval_env, seed_memory

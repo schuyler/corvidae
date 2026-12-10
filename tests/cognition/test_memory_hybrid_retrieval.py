@@ -14,12 +14,15 @@ import time
 
 import aiosqlite
 import pytest
+from _optional_extras import optional_extra
 from helpers import memory_turn
-from corvidae_cognition.memory import (
-    CANDIDATES_CHOICES,
-    FTS_SIMILARITY_PROXY,
-    MemoryPlugin,
-)
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory import (
+        CANDIDATES_CHOICES,
+        FTS_SIMILARITY_PROXY,
+        MemoryPlugin,
+    )
 
 from .test_memory_retrieval import (
     EMBED_CONFIG,

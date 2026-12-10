@@ -1,6 +1,9 @@
 """Unit tests for frontmatter parsing."""
 
-from corvidae_cognition.markdown_recall.frontmatter import parse_frontmatter
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.markdown_recall.frontmatter import parse_frontmatter
 
 
 class TestParseFrontmatter:

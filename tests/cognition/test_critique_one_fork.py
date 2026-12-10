@@ -25,23 +25,37 @@ tests/test_fork_read_only_tools.py.
 
 import asyncio
 import json
-import re
 import logging
+import re
 import time as time_module
 
 import pytest
+from _optional_extras import optional_extra
 
-from corvidae_cognition import critique as critique_module
-from corvidae_cognition.critique import DEFAULT_FORK_PROMPTS
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition import critique as critique_module
+    from corvidae_cognition.critique import DEFAULT_FORK_PROMPTS
 
 from helpers import FakeForkAgent, window_of
+
 from tests.cognition.test_critique import (
-    FakeAppraisal, FixedRng, _read_outcomes, _teardown, build_critique,
+    FakeAppraisal,
+    FixedRng,
+    _read_outcomes,
+    _teardown,
+    build_critique,
 )
 from tests.cognition.test_critique_hooks import _begin
 from tests.cognition.test_critique_vector import (
-    BRIEF, Contributor, _env, _judged_turn, _lens, _warnings, _watch_held,
+    BRIEF,
+    Contributor,
+    _env,
+    _judged_turn,
+    _lens,
+    _warnings,
+    _watch_held,
 )
+
 
 # A keyed reply, as the combined fork's reply format asks for (one key per lens).
 def _keyed(**objections: str) -> str:

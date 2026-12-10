@@ -20,9 +20,12 @@ not in `message_log`, so that probe cannot see this path either.
 from __future__ import annotations
 
 import pytest
+from _optional_extras import optional_extra
 
 from tests.cognition.fork_log_store import close_log, open_log
-from corvidae_cognition.fork_log import ForkLog, digest_of, prompt_sha256
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.fork_log import digest_of
 
 pytestmark = pytest.mark.timeout(30)
 

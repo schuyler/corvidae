@@ -6,7 +6,10 @@ call the tool "did not complete" (R2)."""
 import json
 
 import aiosqlite
-from corvidae_cognition.memory import CatchupSegment, build_catchup_segments, logger
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory import CatchupSegment, build_catchup_segments, logger
 
 from corvidae.context import TOOL_RESULT_ABANDONED, TOOL_RESULT_PENDING
 from corvidae.fork import ViewInputs
