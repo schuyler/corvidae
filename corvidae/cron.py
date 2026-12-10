@@ -126,8 +126,12 @@ def next_fire(
     `after` must be timezone-aware (in `tz`). Returns a timezone-aware
     datetime in `tz`.
 
-    Stepping is done in UTC to avoid the `fold` reset that wall-clock
-    `timedelta` arithmetic causes during DST transitions.
+    Stepping: the minute skip advances `t_utc` directly (#1184). The hour and
+    day skips compute wall-clock targets and convert them to UTC. `timedelta`
+    arithmetic on an aware datetime resets `fold` (#1251), so no carried flag
+    feeds that conversion; the loop re-derives local fields fresh at every
+    iteration and the guard below compares real time. Pinned cases:
+    tests/test_cron.py TestNextFireWallClockSkips.
 
     A wall-clock time that does not exist is skipped, not moved: `30 2 * * *`
     on a spring-forward day returns the next day's 02:30, because 02:30 is not a
@@ -181,11 +185,23 @@ def next_fire(
             day_match = dom_match or dow_match
 
         if not day_match:
+            # Wall-clock target (next local midnight) converted to UTC.
+            # timedelta arithmetic on an aware datetime resets fold, so this
+            # conversion runs on post-reset semantics; correctness does not
+            # ride on the flag — the loop re-derives local fields fresh each
+            # iteration and the guard compares real time. (#1251)
             next_local = (t_local + timedelta(days=1)).replace(hour=0, minute=0)
             t_utc = next_local.astimezone(UTC)
             continue
 
         if t_local.hour not in hours:
+            # Wall-clock target (next local hour boundary) converted to UTC,
+            # on post-reset fold semantics (#1251). A target inside a
+            # spring-forward gap is not a real local time: the conversion
+            # lands on a real instant (PEP 495 fold-0 arithmetic) and the
+            # loop keeps stepping from there, so a job set to the gap hour
+            # waits until the time exists again — pinned by
+            # test_spring_forward_still_works and TestNextFireWallClockSkips.
             next_local = (t_local + timedelta(hours=1)).replace(minute=0)
             t_utc = next_local.astimezone(UTC)
             continue
