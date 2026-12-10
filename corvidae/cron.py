@@ -130,7 +130,9 @@ def next_fire(
     day skips compute wall-clock targets and convert them to UTC. `timedelta`
     arithmetic on an aware datetime resets `fold` to 0 (#1251), so those
     conversions always run on fold-0 semantics — the flag is never carried
-    from the previous candidate. For an ambiguous target, fold-0 selects the
+    from the previous candidate; a returned result's fold comes from the
+    loop's re-derivation (the fold=1 pin asserts it), not the skip. For an
+    ambiguous target, fold-0 selects the
     first pass through a repeated hour: an hour step across a fall-back jumps
     two real hours and never visits the second pass, while the UTC minute
     skip walks through both. The loop re-derives local fields fresh at every

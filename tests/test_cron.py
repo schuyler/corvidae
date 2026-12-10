@@ -366,8 +366,9 @@ class TestNextFireWallClockSkips:
         assert r.astimezone(UTC).isoformat() == "2026-11-01T17:00:00+00:00"
 
     def test_day_skip_advances_to_the_restricted_day(self):
-        # The case that enters the `if not day_match:` branch: dom
-        # restricted, neither day field matches at the anchor.
+        # The case that enters the `if not day_match:` branch on its first
+        # iteration: dom restricted and not matching at the anchor; dow is
+        # `*`, so day_match follows dom.
         tz = ZoneInfo("America/Los_Angeles")
         after = datetime(2026, 10, 2, 10, 0, tzinfo=tz)
         r = next_fire(parse_cron("0 9 1 * *"), after, tz)
