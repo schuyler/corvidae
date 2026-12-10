@@ -225,23 +225,19 @@ class HeldContext(CorvidaePlugin):
         started later is the one held (#1218): a late arrival whose gather
         started earlier than a held batch's is dropped with a WARNING naming
         the source and both trace ids, so the next turn sees the retrieval for
-        the newest message. Unknown start times fall back to replacing the
-        older held batch, with a WARNING.
+        the newest message. Unknown or equal start times fall back to
+        replacing the older held batch, with a WARNING.
         """
-        keys = self._checked_keys(channel, contribution)
-        batch = HeldBatch(
-            contribution.source,
-            await self._cut(channel, contribution.source, contribution.entries),
-            keys, self._now(), trace_id, True, None, gather_started,
-        )
         held = self._next_turn.setdefault(channel.id, [])
         # #1218: a stale late arrival must not replace a fresher held batch —
         # of two `once` batches from one source, the later gather start wins.
+        # Checked before the batch is built: _cut spills an over-ceiling entry,
+        # and a dropped arrival must not orphan spill text it never admits.
         beaters = [
             old for old in held
-            if old.once and old.source == batch.source
-            and old.started is not None and batch.started is not None
-            and old.started > batch.started
+            if old.once and old.source == contribution.source
+            and old.started is not None and gather_started is not None
+            and old.started > gather_started
         ]
         if beaters:
             freshest = max(beaters, key=lambda old: old.started)
@@ -249,14 +245,20 @@ class HeldContext(CorvidaePlugin):
                 "held: a stale %s contribution (trace %s) arrived after a fresher "
                 "held batch (trace %s) on channel %s; the late arrival was dropped "
                 "so the next turn sees the newest retrieval",
-                batch.source, batch.trace_id, freshest.trace_id, channel.id,
-                extra={"channel": channel.id, "source": batch.source},
+                contribution.source, trace_id, freshest.trace_id, channel.id,
+                extra={"channel": channel.id, "source": contribution.source},
             )
             await self.pm.ahook.on_held_admitted(
-                channel=channel, source=batch.source, trace_id=batch.trace_id,
+                channel=channel, source=contribution.source, trace_id=trace_id,
                 admitted_keys=[], duplicate_keys=[],
             )
             return
+        keys = self._checked_keys(channel, contribution)
+        batch = HeldBatch(
+            contribution.source,
+            await self._cut(channel, contribution.source, contribution.entries),
+            keys, self._now(), trace_id, True, None, gather_started,
+        )
         # Replace the older once batch of the same source, loudly.
         for old in [b for b in held if b.once and b.source == batch.source]:
             held.remove(old)

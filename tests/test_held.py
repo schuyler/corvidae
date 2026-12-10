@@ -818,14 +818,14 @@ class TestStaleLateArrival:
         assert any("a new fact" in r for r in rows), rows
         assert not any("an old fact" in r for r in rows), rows
 
-        # The dropped arrival's source closes its records: on_held_admitted
-        # fires for it with nothing admitted, the same grammar the replace
-        # path uses for the batch it removes.
-        drop_events = [
-            e for e in spy.events
-            if e["trace_id"] == "t-old" and e["admitted"] == [] and e["duplicate"] == []
-        ]
-        assert drop_events, spy.events
+        # The dropped arrival's source closes its records (empty keys, the
+        # same grammar the replace path uses for the batch it removes), and
+        # the fresher batch is the one admitted: exactly these two events,
+        # in order — an admitted stale batch would differ in both rows.
+        assert [
+            (e["trace_id"], tuple(e["admitted"]), tuple(e["duplicate"]))
+            for e in spy.events
+        ] == [("t-old", (), ()), ("t-new", ("a new fact",), ())], spy.events
 
         warnings = [
             r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
