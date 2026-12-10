@@ -801,6 +801,8 @@ class TestStaleLateArrival:
         first; batch A (trace t-old, older gather start — the slow retrieval
         from the previous turn) arrives later. B stays held and is admitted, A
         is dropped, and the WARNING names the source and each trace id."""
+        spy = AdmittedSpy()
+        store.pm.register(spy, name="spy")
         with caplog.at_level(logging.WARNING):
             await store.held.hold_contribution(
                 store.channel, H.Contribution("src", ["a new fact"]),
@@ -815,6 +817,15 @@ class TestStaleLateArrival:
         rows = store.context_rows()
         assert any("a new fact" in r for r in rows), rows
         assert not any("an old fact" in r for r in rows), rows
+
+        # The dropped arrival's source closes its records: on_held_admitted
+        # fires for it with nothing admitted, the same grammar the replace
+        # path uses for the batch it removes.
+        drop_events = [
+            e for e in spy.events
+            if e["trace_id"] == "t-old" and e["admitted"] == [] and e["duplicate"] == []
+        ]
+        assert drop_events, spy.events
 
         warnings = [
             r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
@@ -852,3 +863,20 @@ class TestStaleLateArrival:
         rows = store.context_rows()
         assert any("newer" in r for r in rows), rows
         assert not any("older" in r for r in rows), rows
+
+    async def test_equal_gather_starts_replace_as_before(self, store, H):
+        """The comparison is strict: when both gathers started at the same
+        instant neither is later, so the arrival replaces the held batch
+        exactly as an unknown start would."""
+        await store.held.hold_contribution(
+            store.channel, H.Contribution("src", ["held first"]),
+            trace_id="tr-equal-1", gather_started=100.0,
+        )
+        await store.held.hold_contribution(
+            store.channel, H.Contribution("src", ["arrived second"]),
+            trace_id="tr-equal-2", gather_started=100.0,
+        )
+        await store.admit()
+        rows = store.context_rows()
+        assert any("arrived second" in r for r in rows), rows
+        assert not any("held first" in r for r in rows), rows
