@@ -88,7 +88,13 @@ def _reason(module: str) -> str:
     known = _REASONS.get(module)
     if known:
         return known
-    return f"optional {module} extra not installed; the plugin cannot be imported"
+    # Not a listed extra: either a module the table has not learned yet or a
+    # misspelt name. Saying so is the difference between a skip a reader can act
+    # on and one that just looks like a known extra with no install line (#1297).
+    return (
+        f"optional {module} extra not installed, and {module} is not a listed "
+        "extra (tests/_optional_extras.py _EXTRAS), so no --extra line can name it"
+    )
 
 
 def extra_importable(module: str) -> bool:
