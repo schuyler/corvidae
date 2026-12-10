@@ -128,9 +128,14 @@ def next_fire(
 
     Stepping: the minute skip advances `t_utc` directly (#1184). The hour and
     day skips compute wall-clock targets and convert them to UTC. `timedelta`
-    arithmetic on an aware datetime resets `fold` (#1251), so no carried flag
-    feeds that conversion; the loop re-derives local fields fresh at every
-    iteration and the guard below compares real time. Pinned cases:
+    arithmetic on an aware datetime resets `fold` to 0 (#1251), so those
+    conversions always run on fold-0 semantics — the flag is never carried
+    from the previous candidate. For an ambiguous target, fold-0 selects the
+    first pass through a repeated hour: an hour step across a fall-back jumps
+    two real hours and never visits the second pass, while the UTC minute
+    skip walks through both. The loop re-derives local fields fresh at every
+    iteration, which is what makes the reset safe; the guard bounds the result
+    to real times strictly after `after`. Pinned cases:
     tests/test_cron.py TestNextFireWallClockSkips.
 
     A wall-clock time that does not exist is skipped, not moved: `30 2 * * *`
@@ -185,23 +190,24 @@ def next_fire(
             day_match = dom_match or dow_match
 
         if not day_match:
-            # Wall-clock target (next local midnight) converted to UTC.
-            # timedelta arithmetic on an aware datetime resets fold, so this
-            # conversion runs on post-reset semantics; correctness does not
-            # ride on the flag — the loop re-derives local fields fresh each
-            # iteration and the guard compares real time. (#1251)
+            # Wall-clock target (next local midnight) converted to UTC, on
+            # the reset-to-fold-0 semantics described in next_fire's docstring
+            # (#1251). In zones that transition at midnight (America/Santiago,
+            # historically Asia/Beirut) the target can be a gap or an
+            # ambiguous time; the same fold-0 resolution applies.
             next_local = (t_local + timedelta(days=1)).replace(hour=0, minute=0)
             t_utc = next_local.astimezone(UTC)
             continue
 
         if t_local.hour not in hours:
-            # Wall-clock target (next local hour boundary) converted to UTC,
-            # on post-reset fold semantics (#1251). A target inside a
-            # spring-forward gap is not a real local time: the conversion
-            # lands on a real instant (PEP 495 fold-0 arithmetic) and the
-            # loop keeps stepping from there, so a job set to the gap hour
-            # waits until the time exists again — pinned by
-            # test_spring_forward_still_works and TestNextFireWallClockSkips.
+            # Wall-clock target (next local hour boundary) converted to UTC.
+            # The timedelta arithmetic resets fold to 0 (#1251), and PEP 495
+            # in ZoneInfo zones resolves a fold-0 target that falls inside a
+            # spring-forward gap with the pre-transition offset: the
+            # conversion lands on a real instant and the loop keeps stepping
+            # from there, so a job set to the gap hour waits until the time
+            # exists again — pinned by test_spring_forward_still_works and
+            # TestNextFireWallClockSkips.
             next_local = (t_local + timedelta(hours=1)).replace(minute=0)
             t_utc = next_local.astimezone(UTC)
             continue

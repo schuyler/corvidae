@@ -356,9 +356,20 @@ class TestNextFireWallClockSkips:
         r = next_fire(parse_cron("0 * * * *"), after, tz)
         assert r.isoformat() == "2026-10-15T11:00:00-07:00"
 
-    def test_day_skip_over_the_fallback_hour(self):
+    def test_hour_skip_across_the_fallback_hour(self):
+        # dom/dow both unrestricted: day_match is always true, so this walks
+        # the hour skip across the repeated hour (the day skip never fires).
         tz = ZoneInfo("America/Los_Angeles")
         after = datetime(2026, 11, 1, 0, 30, tzinfo=tz)
         r = next_fire(parse_cron("0 9 * * *"), after, tz)
         assert r.isoformat() == "2026-11-01T09:00:00-08:00"
         assert r.astimezone(UTC).isoformat() == "2026-11-01T17:00:00+00:00"
+
+    def test_day_skip_advances_to_the_restricted_day(self):
+        # The case that enters the `if not day_match:` branch: dom
+        # restricted, neither day field matches at the anchor.
+        tz = ZoneInfo("America/Los_Angeles")
+        after = datetime(2026, 10, 2, 10, 0, tzinfo=tz)
+        r = next_fire(parse_cron("0 9 1 * *"), after, tz)
+        assert r.isoformat() == "2026-11-01T09:00:00-08:00"
+        assert r.fold == 0
