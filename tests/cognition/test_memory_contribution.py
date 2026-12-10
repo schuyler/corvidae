@@ -25,17 +25,18 @@ them from the kernel's.
 
 import copy
 import inspect
-import time
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
 import aiosqlite
 import pytest
-from corvidae_cognition.memory import WORST_MEMORY_LINE_PREFIX, MemoryPlugin
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory import WORST_MEMORY_LINE_PREFIX, MemoryPlugin
 from fake_clock import install_kernel_clock
 from helpers import attach_store, fresh_session_db_path, stub_llm_config, with_chat_llm
-from .vec_seed import load_vec_for_seed
 
 from corvidae.channel import Channel
 from corvidae.context import ContextWindow, MessageType, count_tokens
@@ -54,6 +55,7 @@ from .test_memory_consolidation import (
 )
 from .test_memory_retrieval import EMBED_CONFIG, StubEmbedClient, gate_open, seed_memory
 from .trace_helpers import TraceRecorder, add_trace
+from .vec_seed import load_vec_for_seed
 
 
 def held_mod() -> Any:

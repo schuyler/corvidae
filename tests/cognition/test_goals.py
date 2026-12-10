@@ -16,14 +16,17 @@ from unittest.mock import MagicMock
 
 import aiosqlite
 import pytest
+from _optional_extras import optional_extra
 
 from corvidae.channel import Channel, ChannelRegistry
 from corvidae.context import ContextWindow
 from corvidae.hooks import CorvidaePlugin, create_plugin_manager, hookimpl
 from corvidae.llm_plugin import LLMPlugin
 from corvidae.persistence import PersistencePlugin
-from corvidae_cognition.goals import GoalsPlugin, goals_command
-from corvidae_cognition.memory import MemoryPlugin
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.goals import GoalsPlugin, goals_command
+    from corvidae_cognition.memory import MemoryPlugin
 from fake_clock import install_kernel_clock
 
 DIMS = 32

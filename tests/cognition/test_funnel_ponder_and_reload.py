@@ -17,9 +17,12 @@ import logging
 import time
 from types import SimpleNamespace
 
-import corvidae_cognition.funnel as funnel_mod
-import pytest
-from corvidae_cognition.funnel import FunnelPlugin
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_cognition"):
+    import corvidae_cognition.funnel as funnel_mod
+    import pytest
+    from corvidae_cognition.funnel import FunnelPlugin
 
 from .test_funnel_policy import (
     batch,

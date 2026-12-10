@@ -29,12 +29,11 @@ final's assistant row before ``on_agent_response`` fires, tagged
 import logging
 
 import pytest
+from helpers import add_kernel_registry
 
 from corvidae.context import MessageType, unsent_marker_text
 from corvidae.held import STUB_ANNOTATION, HeldContext
 from corvidae.hooks import Refusal, hookimpl
-
-from helpers import add_kernel_registry
 from tests.cognition.test_appraisal_hooks import (
     IDLE_REPLY,
     SCORED_VECTOR,
@@ -54,7 +53,6 @@ from tests.cognition.test_critique_hooks import (
     DRAFT,
     OBJECTION_TEXT,
     VERDICT,
-    PresentAppraisal,
     _begin,
     _drain,
     _gate,

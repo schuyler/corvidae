@@ -5,9 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import aiosqlite
+from _optional_extras import optional_extra
 
 from corvidae.persistence import PersistencePlugin
-from corvidae_cognition.fork_log import ForkLog
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.fork_log import ForkLog
 from helpers import open_test_store
 
 

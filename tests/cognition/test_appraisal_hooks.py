@@ -27,7 +27,6 @@ import pytest
 
 from corvidae.fork import quote
 from corvidae.hooks import CorvidaePlugin, hookimpl
-
 from tests.cognition.test_appraisal_stage2 import (
     _originate,
     _run_next_task,

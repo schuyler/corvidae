@@ -11,21 +11,27 @@ scripts/eval_memory.py --live.
 import json
 
 import aiosqlite
-import pytest
-
+from _optional_extras import optional_extra
 from fake_clock import install_kernel_clock
-from helpers import attach_store, fresh_session_db_path, add_kernel_held, add_kernel_registry
-from helpers import memory_turn
+from helpers import (
+    add_kernel_held,
+    add_kernel_registry,
+    attach_store,
+    memory_turn,
+)
+
 from corvidae.channel import Channel
 from corvidae.context import ContextWindow, MessageType
 from corvidae.hooks import create_plugin_manager
 from corvidae.llm_plugin import LLMPlugin
-from corvidae_cognition.memory import MemoryPlugin
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory import MemoryPlugin
+from helpers import FakeForkAgent, stub_llm_config
+
 from corvidae.persistence import PersistencePlugin, init_db
 
-from helpers import FakeForkAgent, stub_llm_config
-from .test_memory_retrieval import DIMS, StubEmbedClient, bow_embed, gate_open
-
+from .test_memory_retrieval import DIMS, StubEmbedClient, gate_open
 
 CONSOLIDATION_JSON = json.dumps({
     "summary": "Schuyler told me the observatory dome motor jams when the "

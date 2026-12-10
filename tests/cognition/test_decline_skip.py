@@ -17,13 +17,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from corvidae.task import TaskPlugin
 from helpers import build_plugin_and_channel, drain
 from llm_response_fixtures import _make_text_response
 
 from corvidae.channel import Channel
 from corvidae.context import ContextWindow, MessageType
 from corvidae.hooks import CorvidaePlugin, create_plugin_manager, hookimpl
+from corvidae.task import TaskPlugin
 from corvidae.trace import mint_trace_id
 
 # (response_text, the final row's type, whether the turn is judged/appraised)

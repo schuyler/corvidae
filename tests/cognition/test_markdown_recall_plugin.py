@@ -13,13 +13,17 @@ from types import SimpleNamespace
 
 import aiosqlite
 import pytest
-from corvidae_cognition.markdown_recall import MarkdownRecallPlugin
-from corvidae_cognition.markdown_recall.index import Hit
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.markdown_recall import MarkdownRecallPlugin
+    from corvidae_cognition.markdown_recall.index import Hit
+
+from fake_clock import install_kernel_clock
 
 from corvidae.channel import Channel
 from corvidae.context import ContextWindow
 from corvidae.hooks import create_plugin_manager, install_plugin_hookspecs
-from fake_clock import install_kernel_clock
 from corvidae.persistence import PersistencePlugin, init_db
 
 

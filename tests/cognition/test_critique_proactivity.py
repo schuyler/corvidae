@@ -16,10 +16,13 @@ queued.
 import json
 
 import pytest
-from corvidae_cognition.critique import (
-    BUILTIN_LENSES,
-)
-from corvidae_cognition.outcome_log import _scrub_outcomes_detail
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.critique import (
+        BUILTIN_LENSES,
+    )
+    from corvidae_cognition.outcome_log import _scrub_outcomes_detail
 
 from tests.cognition.test_critique import _fire, _read_outcomes, _teardown
 from tests.cognition.test_critique_vector import (

@@ -5,8 +5,11 @@ names an operator)."""
 import ast
 from pathlib import Path
 
-from corvidae_cognition.critique import DEFAULT_FORK_PROMPTS
-from corvidae_cognition.memory import DEFAULT_CONSOLIDATION_FORK_PROMPT
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.critique import DEFAULT_FORK_PROMPTS
+    from corvidae_cognition.memory import DEFAULT_CONSOLIDATION_FORK_PROMPT
 
 REPO = Path(__file__).resolve().parents[2]
 

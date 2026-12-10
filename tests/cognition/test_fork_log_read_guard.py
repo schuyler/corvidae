@@ -25,7 +25,10 @@ would actually happen — a parent that lost its digest rows.
 from __future__ import annotations
 
 import pytest
-from corvidae_cognition.fork_log import ForkLog, digest_of
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.fork_log import ForkLog, digest_of
 
 from tests.cognition.fork_log_store import close_log, open_log
 

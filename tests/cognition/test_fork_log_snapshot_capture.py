@@ -18,8 +18,10 @@ import copy
 
 import aiosqlite
 import pytest
+from _optional_extras import optional_extra
 
-from corvidae_cognition.fork_log import digest_of
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.fork_log import digest_of
 from helpers import add_kernel_registry, window_of
 
 from .test_memory_consolidation import (

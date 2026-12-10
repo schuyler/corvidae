@@ -10,8 +10,10 @@ import logging
 import time
 
 import pytest
+from _optional_extras import optional_extra
 
-from corvidae_cognition.retention import run_retention_job
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.retention import run_retention_job
 
 from .test_memory_consolidation import build_consolidation_env
 from .test_memory_retention import fetch_memory, vec_row_exists

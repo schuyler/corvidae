@@ -21,7 +21,9 @@ from corvidae.channel import Channel
 from corvidae.context import ContextWindow, MessageType
 from corvidae.held import Contribution
 from corvidae.hooks import (
-    CorvidaePlugin, create_plugin_manager, hookimpl,
+    CorvidaePlugin,
+    create_plugin_manager,
+    hookimpl,
     install_plugin_hookspecs,
 )
 

@@ -14,14 +14,23 @@ import json
 import logging
 
 import pytest
+from _optional_extras import optional_extra
 
 from corvidae.fork import ForkRefused
-from corvidae_cognition.memory import DEFAULT_CONSOLIDATION_FORK_PROMPT
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory import DEFAULT_CONSOLIDATION_FORK_PROMPT
 
 from helpers import FakeForkAgent, add_kernel_registry, window_of
+
 from .test_memory_consolidation import (
-    THREE_ENTRIES, assert_shared_columns_equal, build_consolidation_env,
-    entries_reply, fetch_memories, fetch_stamped_memories, fetch_watermark,
+    THREE_ENTRIES,
+    assert_shared_columns_equal,
+    build_consolidation_env,
+    entries_reply,
+    fetch_memories,
+    fetch_stamped_memories,
+    fetch_watermark,
     seed_dialog,
 )
 

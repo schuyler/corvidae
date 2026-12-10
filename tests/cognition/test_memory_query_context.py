@@ -8,11 +8,14 @@ one?") retrieves records about the turn it refers to.
 
 import logging
 
+from _optional_extras import optional_extra
 from helpers import memory_turn
-from corvidae_cognition.memory import (
-    QUERY_CONTEXT_CHOICES,
-    retrieval_query,
-)
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory import (
+        QUERY_CONTEXT_CHOICES,
+        retrieval_query,
+    )
 
 from corvidae.context import MessageType
 

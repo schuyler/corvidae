@@ -5,7 +5,10 @@ unaffected."""
 
 import logging
 
-from corvidae_cognition.memory import TURN_FORK_FAILURE_LIMIT
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory import TURN_FORK_FAILURE_LIMIT
 from helpers import FakeForkAgent, window_of
 
 from .test_memory_consolidation import fetch_watermark, seed_dialog

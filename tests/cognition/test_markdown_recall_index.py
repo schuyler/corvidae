@@ -10,12 +10,16 @@ import hashlib
 import inspect
 
 import pytest
+from _optional_extras import optional_extra
+
 from corvidae.persistence import DEFAULT_BUSY_TIMEOUT_MS
-from corvidae_cognition.markdown_recall.index import (
-    Hit,
-    MarkdownIndex,
-    _EncoderIdentity,
-)
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.markdown_recall.index import (
+        Hit,
+        MarkdownIndex,
+        _EncoderIdentity,
+    )
 
 
 class FakeEmbed:

@@ -17,33 +17,42 @@ Covers:
   rerun completes without uniqueness error.
 """
 
-import asyncio
+import hashlib
 import json
 import logging
 import math
-import hashlib
 import re
 import time
-from unittest.mock import AsyncMock, MagicMock
 
 import aiosqlite
 import pytest
+from _optional_extras import optional_extra
 
 # PRIMARY IMPORT FAILURE — all tests below fail at collection time with
 # ModuleNotFoundError: No module named 'corvidae.tools.memory_tools'
 from fake_clock import install_kernel_clock
-from helpers import attach_store, fresh_session_db_path, add_kernel_held, add_kernel_registry
-from corvidae_cognition.memory_tools import MemoryToolsPlugin
+from helpers import add_kernel_held, add_kernel_registry, attach_store, fresh_session_db_path
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory_tools import MemoryToolsPlugin
 
 from corvidae.channel import Channel
-from corvidae.context import ContextWindow, MessageType
 from corvidae.hooks import create_plugin_manager
 from corvidae.llm_plugin import LLMPlugin
-from corvidae_cognition.memory import MemoryPlugin
-from corvidae.persistence import PersistencePlugin, init_db
-from helpers import CORRUPT_MESSAGES, insert_raw_message, skip_warnings, stub_llm_config, with_chat_llm
-from .vec_seed import load_vec_for_seed
 
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory import MemoryPlugin
+from helpers import (
+    CORRUPT_MESSAGES,
+    insert_raw_message,
+    skip_warnings,
+    stub_llm_config,
+    with_chat_llm,
+)
+
+from corvidae.persistence import PersistencePlugin, init_db
+
+from .vec_seed import load_vec_for_seed
 
 DIMS = 32
 

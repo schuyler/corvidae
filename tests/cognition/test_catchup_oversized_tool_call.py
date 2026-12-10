@@ -11,12 +11,15 @@ import logging
 
 import aiosqlite
 import pytest
-from corvidae_cognition.memory import (
-    DEFAULT_CONSOLIDATION_FORK_PROMPT,
-    _measured_size,
-    build_catchup_segments,
-    logger,
-)
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory import (
+        DEFAULT_CONSOLIDATION_FORK_PROMPT,
+        _measured_size,
+        build_catchup_segments,
+        logger,
+    )
 
 from corvidae.fork import ViewInputs
 from corvidae.thinking import strip_reasoning_content

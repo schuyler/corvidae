@@ -12,7 +12,10 @@ Only passive retrieval logs: a direct ``retrieve()`` call writes nothing.
 import logging
 
 import pytest
-from corvidae_cognition.memory import FTS_SIMILARITY_PROXY
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory import FTS_SIMILARITY_PROXY
 
 from tests.cognition.test_memory_retrieval import (
     EMBED_CONFIG,

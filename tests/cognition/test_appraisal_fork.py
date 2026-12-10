@@ -8,12 +8,15 @@ import json
 import logging
 
 import pytest
+from _optional_extras import optional_extra
 
-from corvidae_cognition.appraisal import DEFAULT_STAGE2_FORK_PROMPT, STAGE2_EXTRA_BODY
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.appraisal import DEFAULT_STAGE2_FORK_PROMPT, STAGE2_EXTRA_BODY
+from helpers import FakeForkAgent, window_of
+
 from corvidae.fork import ForkRefused
 
-from helpers import FakeForkAgent, window_of
-from .test_appraisal_stage2 import VALID_STAGE2_JSON, _read_appraisal, _teardown, build_env
+from .test_appraisal_stage2 import _read_appraisal, _teardown, build_env
 
 FORK_JSON = json.dumps({"past_claims": [{"claim": "the heater failed before", "queries": ["heater"]}]})
 

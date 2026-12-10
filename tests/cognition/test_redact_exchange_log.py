@@ -18,6 +18,7 @@ import json
 import logging
 import time
 
+from _optional_extras import optional_extra
 from click.testing import CliRunner
 
 from corvidae.commands.redact import (
@@ -25,7 +26,9 @@ from corvidae.commands.redact import (
     redact_memory_id,
     redact_messages,
 )
-from corvidae_cognition.outcome_log import redact_exchange_log
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.outcome_log import redact_exchange_log
 
 # exchange_log as daemons before #1179 created it. Nothing creates the table
 # any more; its rows stay in old databases as history, and this scrubber

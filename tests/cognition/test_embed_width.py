@@ -19,20 +19,23 @@ import time
 
 import aiosqlite
 import pytest
+from _optional_extras import optional_extra
+from fake_clock import install_kernel_clock
+from helpers import add_kernel_registry
 
 from corvidae.channel import Channel
 from corvidae.context import MessageType
 from corvidae.hooks import create_plugin_manager
-from fake_clock import install_kernel_clock
-from helpers import add_kernel_registry
 from corvidae.llm_plugin import LLMPlugin
-from corvidae_cognition.memory import MemoryPlugin
-from corvidae_cognition.retention import run_retention_job
-from corvidae.persistence import PersistencePlugin, init_db
 
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.memory import MemoryPlugin
+    from corvidae_cognition.retention import run_retention_job
 from unittest.mock import AsyncMock, MagicMock
 
 from helpers import FakeForkAgent, stub_llm_config, with_chat_llm
+
+from corvidae.persistence import PersistencePlugin, init_db
 
 DIMS = 4  # small for speed; the width is what matters, not the value
 

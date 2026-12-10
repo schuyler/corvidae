@@ -7,7 +7,10 @@ index or its schema is not built, in which case nothing is created.
 
 from pathlib import Path
 
-from corvidae_cognition.markdown_recall import MarkdownRecallPlugin
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_cognition"):
+    from corvidae_cognition.markdown_recall import MarkdownRecallPlugin
 
 from corvidae.hooks import create_plugin_manager, install_plugin_hookspecs
 
