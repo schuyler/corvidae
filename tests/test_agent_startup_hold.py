@@ -23,7 +23,7 @@ pytestmark = pytest.mark.timeout(15)
 @pytest.fixture
 async def env():
     """(plugin, channel, db) with an Agent that has not started."""
-    plugin, channel, db = await build_plugin_and_channel()
+    plugin, channel, db = await build_plugin_and_channel(started=False)
     yield plugin, channel, db
     task_plugin = plugin.pm.get_plugin("task")
     if task_plugin:

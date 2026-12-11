@@ -204,6 +204,11 @@ def _is_refusal(answer: object) -> bool:
     return answer is False or isinstance(answer, Refusal)
 
 
+#: How long a dequeued item waits for startup before it is dropped with a
+#: warning: a boot that stalls must not pin the consumer (#1371).
+STARTUP_WAIT_S = 60.0
+
+
 class QueueItemRole(Enum):
     USER = "user"
     NOTIFICATION = "notification"
@@ -1601,6 +1606,45 @@ class Agent(CorvidaePlugin):
                 extra={"channel": channel.id},
             )
 
+    async def _await_started_or_drop(self, item: QueueItem) -> bool:
+        """True when the agent can serve this item, False when it never will.
+
+        A dequeued item is held until startup completes rather than run against
+        a half-built agent: every per-channel config read goes through
+        ``self._registry``, which ``_start_plugin`` sets. The wait is logged once
+        per item, so a boot that never completes shows what it was holding and
+        why, instead of an AttributeError and a turn that runs anyway (#1371).
+        """
+        if self._started:
+            return True
+        logger.info(
+            "queue item for channel %s is waiting for the agent to finish "
+            "starting", item.channel.id,
+            extra={"channel": item.channel.id, "trace_id": item.trace_id},
+        )
+        try:
+            await asyncio.wait_for(self._started_event.wait(), STARTUP_WAIT_S)
+        except TimeoutError:
+            # A boot that stalls must not pin the consumer forever: the item is
+            # dropped with a line naming it, the same visible outcome as a
+            # startup that aborted (#1371).
+            logger.warning(
+                "queue item for channel %s (trace_id %s) was not processed: the "
+                "agent did not finish starting within %ss",
+                item.channel.id, item.trace_id, STARTUP_WAIT_S,
+                extra={"channel": item.channel.id, "trace_id": item.trace_id},
+            )
+            return False
+        if self._stopping or not self._started:
+            logger.warning(
+                "queue item for channel %s (trace_id %s) was not processed: the "
+                "agent was stopping or never started", item.channel.id,
+                item.trace_id,
+                extra={"channel": item.channel.id, "trace_id": item.trace_id},
+            )
+            return False
+        return True
+
     async def _process_queue_item(self, item: QueueItem) -> None:
         """Process one item from the channel queue.
 
@@ -1624,6 +1668,15 @@ class Agent(CorvidaePlugin):
         # The whole body is guarded so a failed or early-returning item still
         # reports the channel as settled.
         try:
+            # A queue can hold items before the agent finishes starting: the
+            # registry, tools and client are all set by _start_plugin, so an
+            # item drained in that window resolved per-channel config against a
+            # None registry and raised AttributeError, logged, and then carried
+            # on (#1371). Wait for startup instead, as on_message does. Inside
+            # the try, so a dropped item still reaches _note_settled: the idle
+            # tracker would otherwise hold the channel busy forever.
+            if not await self._await_started_or_drop(item):
+                return
             logger.debug(
                 "processing queue item",
                 extra={
