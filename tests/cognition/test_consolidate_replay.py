@@ -551,6 +551,32 @@ def test_binary_config_exits_naming_the_path(tmp_path, capsys):
     assert rc != 0
     assert str(config) in err
     assert "Traceback" not in err
+    assert "cannot read or parse config" in err
+
+
+def test_non_mapping_config_exits_naming_the_path(tmp_path, capsys):
+    """corvidae#1478 review pass-3 finding: YAML that parses but is not a
+    mapping (a top-level list) reached _build_client's config.get as a list
+    and raised a bare AttributeError — main catches only ValueError, so the
+    traceback leaked. _load_config now names the shape failure too."""
+    from harness.consolidate_replay import main
+
+    db_path = tmp_path / "t.db"
+    _seed_db_sync(db_path, [_row(1, "user", "hi")])
+
+    config = tmp_path / "list.yaml"
+    config.write_text("- a\n- b\n")
+
+    rc = main([
+        "--db", str(db_path), "--channel", "irc:#s-compact",
+        "--range", "1:2", "--config", str(config), "--out", str(tmp_path / "o"),
+        "--system-prompt-file", _prompt_file(tmp_path),
+    ])
+
+    err = capsys.readouterr().err
+    assert rc != 0
+    assert str(config) in err
+    assert "Traceback" not in err
 
 
 # ---------------------------------------------------------------------------
