@@ -540,3 +540,43 @@ harness/restart-daemon.sh        # bounce the daemon (used by the restart_recove
 
 All three assume they're run on the Buster host with `$BUSTER_ROOT/repo` as
 the checkout.
+
+## Window replay
+
+`harness/window_replay.py` (corvidae#322) reconstructs the daemon's window
+as of a message id from a snapshot DB, renders the fork request through
+`build_fork_prompt`, and runs it against a live server, so a prompt variant
+replays on identical input (plans/forks.md 2.1).
+
+```
+harness/window_replay.py --db SNAP.db --channel irc:#s-compact \
+    --message-id 163 --instruction-file FORK.md --system-prompt-file SYSTEM.md \
+    [--base-url http://127.0.0.1:8080/v1 --model swift-1.5] \
+    [--config agent.yaml] [--trials N] [--out DIR]
+```
+
+- Reconstruction reads the rows the daemon reads: the newest decodable
+  summary at or below the message id leads, then the non-summary rows after
+  its boundary, capped at the id (`load_window` mirrors
+  `PersistenceManager.resolve_conversation` through `decodable_summaries` +
+  `view_rows`).
+- The cut is strict: an unknown `--message-id` fails naming the id and the
+  held range (R8), where the daemon's lenient `_cut_after` (corvidae#622)
+  suits range endpoints that may fall between messages.
+- `pending_at_cut` feeds `build_fork_prompt` the tool calls straddling the
+  cut (corvidae#185) — including a call whose result never lands in the
+  window, which the fork helper's own computation misses.
+- Output per run, under `--out/<UTC stamp>/`: `input.txt` the request
+  exactly as sent, `meta.json` the replay point (channel, message_id, cut,
+  window_len, pending_ids, prompt sha256, model, base_url), `trials.jsonl`
+  per-trial latency and raw output.
+- The client is the main-turn profile (`stage=None` → the chat default, as
+  agent.py's `get_client()` resolves); `--base-url`/`--model` override it
+  with the live-server convention cache_swap.py takes.
+- Fidelity caveat (plans/forks.md 2.1, verbatim in the module docstring):
+  the reconstruction assumes the window at that time equals the DB rows
+  after the last summary; rows appended by `before_agent_turn` after a
+  restart break byte-for-byte replay claims.
+- Comparison rule (corvidae#73 K2): compare a replayed fork's prompt
+  against the generating turn's prompt or the next turn's prompt, never
+  against a window that ends with an assistant reply.
