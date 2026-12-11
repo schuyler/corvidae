@@ -557,7 +557,8 @@ harness/window_replay.py --db SNAP.db --channel irc:#s-compact \
 
 - Reconstruction reads the rows the daemon reads: the newest decodable
   summary at or below the message id leads, then the non-summary rows after
-  its boundary, capped at the id (`load_window` mirrors
+  its boundary, capped at the id; with no summary at or below the id, every
+  non-summary row up to it (`load_window` mirrors
   `PersistenceManager.resolve_conversation` through `decodable_summaries` +
   `view_rows`).
 - The cut is strict: an unknown `--message-id` fails naming the id and the
@@ -568,8 +569,8 @@ harness/window_replay.py --db SNAP.db --channel irc:#s-compact \
   window, which the fork helper's own computation misses.
 - Output per run, under `--out/<UTC stamp>/`: `input.txt` the request
   exactly as sent, `meta.json` the replay point (channel, message_id, cut,
-  window_len, pending_ids, prompt sha256, model, base_url), `trials.jsonl`
-  per-trial latency and raw output.
+  window_len, pending_ids, prompt_path, prompt sha256 of the instruction
+  file, model, base_url), `trials.jsonl` per-trial latency and raw output.
 - The client is the main-turn profile (`stage=None` → the chat default, as
   agent.py's `get_client()` resolves); `--base-url`/`--model` override it
   with the live-server convention cache_swap.py takes.

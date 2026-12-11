@@ -14,9 +14,9 @@ read rows one way.
 
 Fidelity caveat (plans/forks.md 2.1, verbatim): the reconstruction assumes
 the window at that time equals the DB rows after the last summary. That
-holds except for rows appended by before_agent_turn after a restart, which
-is close enough for prompt work and not good enough to claim byte-for-byte
-replay.
+holds except for rows appended by `before_agent_turn` after a restart,
+which is close enough for prompt work and not good enough to claim
+byte-for-byte replay.
 
 Comparison rule for evals (corvidae#73 K2): compare a replayed fork's
 prompt against the generating turn's prompt or the next turn's prompt,
@@ -35,6 +35,7 @@ import asyncio
 import hashlib
 import json
 import os
+import sqlite3
 import sys
 import time
 from datetime import datetime, timezone
@@ -277,6 +278,10 @@ async def _main_async(args: argparse.Namespace) -> int:
         print(f"db not found: {db_path}", file=sys.stderr)
         return 1
 
+    if args.trials < 1:
+        print(f"--trials must be >= 1, got {args.trials}", file=sys.stderr)
+        return 1
+
     # Operator files: named failures before anything else runs.
     try:
         instruction = Path(args.instruction_file).read_text()
@@ -293,31 +298,38 @@ async def _main_async(args: argparse.Namespace) -> int:
     # DB-side checks first: they don't need a working LLM config, and
     # ordering them first lets a bad --channel/--message-id surface without
     # also demanding a valid --config (consolidate_replay's ordering, R8).
-    db = await open_source_db(db_path)
+    # The outer wrap mirrors consolidate_replay's DB-side catch, widened
+    # with sqlite3.Error: a corrupt snapshot's OperationalError belongs to
+    # the same name-what-was-observed family.
     try:
-        channels = await _distinct_channels(db)
-        if args.channel not in channels:
-            print(
-                f"channel {args.channel!r} not found in {db_path}; "
-                f"channels present: {channels}",
-                file=sys.stderr,
-            )
-            return 1
-        window = await load_window(db, args.channel, args.message_id)
-        if not window:
-            print(
-                f"channel {args.channel!r} has no window rows at or below "
-                f"message {args.message_id}",
-                file=sys.stderr,
-            )
-            return 1
+        db = await open_source_db(db_path)
         try:
-            resolve_cut(window, args.message_id)
-        except ValueError as e:
-            print(str(e), file=sys.stderr)
-            return 1
-    finally:
-        await db.close()
+            channels = await _distinct_channels(db)
+            if args.channel not in channels:
+                print(
+                    f"channel {args.channel!r} not found in {db_path}; "
+                    f"channels present: {channels}",
+                    file=sys.stderr,
+                )
+                return 1
+            window = await load_window(db, args.channel, args.message_id)
+            if not window:
+                print(
+                    f"channel {args.channel!r} has no window rows at or below "
+                    f"message {args.message_id}",
+                    file=sys.stderr,
+                )
+                return 1
+            try:
+                resolve_cut(window, args.message_id)
+            except ValueError as e:
+                print(str(e), file=sys.stderr)
+                return 1
+        finally:
+            await db.close()
+    except (OSError, ValueError, sqlite3.Error) as e:
+        print(f"{type(e).__name__} reading {db_path}: {e}", file=sys.stderr)
+        return 1
 
     try:
         config = _load_config(Path(args.config))
@@ -345,6 +357,14 @@ async def _main_async(args: argparse.Namespace) -> int:
         )
     except ValueError as e:
         print(str(e), file=sys.stderr)
+        return 1
+    except Exception as e:
+        # Mirrors the sibling CLI's catch: a chat()/client failure names the
+        # server and the error instead of leaking a bare traceback.
+        print(
+            f"replay against {client.base_url} failed: {type(e).__name__}: {e}",
+            file=sys.stderr,
+        )
         return 1
     return 0
 
