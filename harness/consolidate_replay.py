@@ -114,7 +114,7 @@ def _load_config(config_path: Path) -> dict:
         with open(config_path) as f:
             return yaml.safe_load(f) or {}
     except (OSError, yaml.YAMLError) as e:
-        raise ValueError(f"cannot read config {config_path}: {e}") from e
+        raise ValueError(f"cannot read or parse config {config_path}: {e}") from e
 
 
 def _build_client(config: dict, config_path: Path) -> LLMClient:

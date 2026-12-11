@@ -524,6 +524,7 @@ def test_malformed_yaml_config_exits_naming_the_path(tmp_path, capsys):
     err = capsys.readouterr().err
     assert rc != 0
     assert str(config) in err
+    assert "Traceback" not in err
 
 
 # ---------------------------------------------------------------------------
