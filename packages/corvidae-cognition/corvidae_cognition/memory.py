@@ -166,8 +166,8 @@ _IDLE_RETRY = "a new message, the turn trigger or compaction retries"
 #: restart clears the record; a config-watcher reload does not (#342's letter;
 #: update this note if reload starts clearing it). To avoid re-recording,
 #: enable forks before restarting: a skip that occurs while forks are still
-#: off re-records it, and the pair then suppresses that range's retry until
-#: a new message or compaction moves it.
+#: off re-records it, and the recorded pair then suppresses that range's retry
+#: until a new message or compaction moves it.
 _FORKS_OFF_IDLE_RETRY = (
     "a new message or compaction retries; a restart clears the skip record, "
     "so the idle trigger can try again once forks are enabled"
