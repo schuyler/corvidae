@@ -583,7 +583,7 @@ def test_non_mapping_config_exits_naming_the_path(tmp_path, capsys):
 def test_load_config_names_falsy_non_mapping(tmp_path):
     """corvidae#1478 review pass-4 finding: `or {}` coerced falsy
     non-mappings (an empty list, false, 0, "") to an empty dict, so the
-    shape guard never saw them. Only an empty document (None) means "no
+    shape guard never saw them. An empty or null document means "no
     config"; every other non-mapping is named — the same convention
     parse_llm_config uses for nested sections."""
     from harness.consolidate_replay import _load_config
@@ -593,6 +593,17 @@ def test_load_config_names_falsy_non_mapping(tmp_path):
     with pytest.raises(ValueError) as ei:
         _load_config(bad)
     assert str(bad) in str(ei.value)
+
+    for i, text in enumerate(["false\n", "0\n", '""\n']):
+        p = tmp_path / f"falsy-{i}.yaml"
+        p.write_text(text)
+        with pytest.raises(ValueError) as ei:
+            _load_config(p)
+        assert str(p) in str(ei.value)
+
+    null_doc = tmp_path / "null.yaml"
+    null_doc.write_text("null\n")
+    assert _load_config(null_doc) == {}
 
     empty = tmp_path / "empty.yaml"
     empty.write_text("")
