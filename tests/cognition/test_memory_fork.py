@@ -204,6 +204,11 @@ async def test_idle_in_window_miss_skips(env, caplog, agent, reason):
     # rules out the turn trigger as well (#1002 review).
     if "forks are not enabled" in reason:
         assert "a new message or compaction retries" in text, text
+        # #1136: the skip record is in-memory, so a restart clears it and the
+        # idle trigger can try again once forks are enabled; a config-watcher
+        # reload leaves the stale pair suppressing the next firing, so the
+        # line names the restart route rather than promising the reload fixes it.
+        assert "a restart clears the skip record" in text, text
     else:
         assert "a new message, the turn trigger or compaction retries" in text, text
 

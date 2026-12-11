@@ -160,8 +160,14 @@ logger = logging.getLogger("corvidae.memory")
 #: same whichever cause produced the skip.
 _IDLE_RETRY = "a new message, the turn trigger or compaction retries"
 #: Forks off: the turn hook never fires, so an idle range waits for a message or
-#: compaction and a turn range for idle or compaction (#1002).
-_FORKS_OFF_IDLE_RETRY = "a new message or compaction retries"
+#: compaction and a turn range for idle or compaction (#1002). #1136: the skip
+#: record is in-memory, so the line also names the restart route — a restart
+#: clears it and the idle trigger can try once forks are enabled, while a
+#: config-watcher reload leaves the stale pair suppressing the next firing.
+_FORKS_OFF_IDLE_RETRY = (
+    "a new message or compaction retries; a restart clears the skip record, "
+    "so the idle trigger can try again once forks are enabled"
+)
 _FORKS_OFF_TURN_RETRY = "the next idle or compaction trigger retries"
 
 # Seconds a channel must be inactive before the idle trigger consolidates
