@@ -502,6 +502,30 @@ def test_unreachable_server_exits_naming_the_base_url(tmp_path, capsys):
     assert "127.0.0.1:1" in err
 
 
+def test_malformed_yaml_config_exits_naming_the_path(tmp_path, capsys):
+    """corvidae#1478: yaml.YAMLError is neither an OSError nor a ValueError,
+    so a malformed config leaked a traceback instead of a named failure —
+    and _load_config's docstring already promises ValueError names the file
+    it cannot read."""
+    from harness.consolidate_replay import main
+
+    db_path = tmp_path / "t.db"
+    _seed_db_sync(db_path, [_row(1, "user", "hi")])
+
+    config = tmp_path / "bad.yaml"
+    config.write_text("llm: [\n")
+
+    rc = main([
+        "--db", str(db_path), "--channel", "irc:#s-compact",
+        "--range", "1:2", "--config", str(config), "--out", str(tmp_path / "o"),
+        "--system-prompt-file", _prompt_file(tmp_path),
+    ])
+
+    err = capsys.readouterr().err
+    assert rc != 0
+    assert str(config) in err
+
+
 # ---------------------------------------------------------------------------
 # R7 — the source database is never written
 # ---------------------------------------------------------------------------

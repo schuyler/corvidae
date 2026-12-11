@@ -109,11 +109,11 @@ async def _distinct_channels(db: aiosqlite.Connection) -> list[str]:
 
 def _load_config(config_path: Path) -> dict:
     """Read the agent.yaml at ``config_path``; ValueError names it when it
-    cannot be read."""
+    cannot be read or parsed."""
     try:
         with open(config_path) as f:
             return yaml.safe_load(f) or {}
-    except OSError as e:
+    except (OSError, yaml.YAMLError) as e:
         raise ValueError(f"cannot read config {config_path}: {e}") from e
 
 
