@@ -502,6 +502,114 @@ def test_unreachable_server_exits_naming_the_base_url(tmp_path, capsys):
     assert "127.0.0.1:1" in err
 
 
+def test_malformed_yaml_config_exits_naming_the_path(tmp_path, capsys):
+    """corvidae#1478: yaml.YAMLError is neither an OSError nor a ValueError,
+    so a malformed config leaked a traceback instead of a named failure —
+    and _load_config's docstring already promises ValueError names the file
+    it cannot read."""
+    from harness.consolidate_replay import main
+
+    db_path = tmp_path / "t.db"
+    _seed_db_sync(db_path, [_row(1, "user", "hi")])
+
+    config = tmp_path / "bad.yaml"
+    config.write_text("llm: [\n")
+
+    rc = main([
+        "--db", str(db_path), "--channel", "irc:#s-compact",
+        "--range", "1:2", "--config", str(config), "--out", str(tmp_path / "o"),
+        "--system-prompt-file", _prompt_file(tmp_path),
+    ])
+
+    err = capsys.readouterr().err
+    assert rc != 0
+    assert str(config) in err
+    assert "Traceback" not in err
+    assert "cannot read or parse config" in err
+
+
+def test_binary_config_exits_naming_the_path(tmp_path, capsys):
+    """corvidae#1478 review pass-2 gap: a non-UTF-8 config raises
+    UnicodeDecodeError — a ValueError, not an OSError or YAMLError — which
+    slipped past the _load_config wrapper, so the CLI named no path. The
+    wrapper now catches it; this pins the named-failure property."""
+    from harness.consolidate_replay import main
+
+    db_path = tmp_path / "t.db"
+    _seed_db_sync(db_path, [_row(1, "user", "hi")])
+
+    config = tmp_path / "bad.bin"
+    config.write_bytes(b"\xff\xfe\x00garbage")
+
+    rc = main([
+        "--db", str(db_path), "--channel", "irc:#s-compact",
+        "--range", "1:2", "--config", str(config), "--out", str(tmp_path / "o"),
+        "--system-prompt-file", _prompt_file(tmp_path),
+    ])
+
+    err = capsys.readouterr().err
+    assert rc != 0
+    assert str(config) in err
+    assert "Traceback" not in err
+    assert "cannot read or parse config" in err
+
+
+def test_non_mapping_config_exits_naming_the_path(tmp_path, capsys):
+    """corvidae#1478 review pass-3 finding: YAML that parses but is not a
+    mapping (a top-level list) reached _build_client's config.get as a list
+    and raised a bare AttributeError — main catches only ValueError, so the
+    traceback leaked. _load_config now names the shape failure too."""
+    from harness.consolidate_replay import main
+
+    db_path = tmp_path / "t.db"
+    _seed_db_sync(db_path, [_row(1, "user", "hi")])
+
+    config = tmp_path / "list.yaml"
+    config.write_text("- a\n- b\n")
+
+    rc = main([
+        "--db", str(db_path), "--channel", "irc:#s-compact",
+        "--range", "1:2", "--config", str(config), "--out", str(tmp_path / "o"),
+        "--system-prompt-file", _prompt_file(tmp_path),
+    ])
+
+    err = capsys.readouterr().err
+    assert rc != 0
+    assert str(config) in err
+    assert "Traceback" not in err
+    assert "top-level YAML must be a mapping" in err
+
+
+def test_load_config_names_falsy_non_mapping(tmp_path):
+    """corvidae#1478 review pass-4 finding: `or {}` coerced falsy
+    non-mappings (an empty list, false, 0, "") to an empty dict, so the
+    shape guard never saw them. An empty or null document means "no
+    config"; every other non-mapping is named — the same convention
+    parse_llm_config uses for nested sections."""
+    from harness.consolidate_replay import _load_config
+
+    bad = tmp_path / "empty-list.yaml"
+    bad.write_text("[]\n")
+    with pytest.raises(ValueError) as ei:
+        _load_config(bad)
+    assert str(bad) in str(ei.value)
+
+    for i, text in enumerate(["false\n", "0\n", '""\n']):
+        p = tmp_path / f"falsy-{i}.yaml"
+        p.write_text(text)
+        with pytest.raises(ValueError) as ei:
+            _load_config(p)
+        assert str(p) in str(ei.value)
+
+    null_doc = tmp_path / "null.yaml"
+    null_doc.write_text("null\n")
+    assert _load_config(null_doc) == {}
+
+    empty = tmp_path / "empty.yaml"
+    empty.write_text("")
+    assert _load_config(empty) == {}
+
+
 # ---------------------------------------------------------------------------
 # R7 — the source database is never written
 # ---------------------------------------------------------------------------
