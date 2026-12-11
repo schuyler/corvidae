@@ -112,9 +112,11 @@ def _load_config(config_path: Path) -> dict:
     cannot be read, parsed, or is not a top-level mapping."""
     try:
         with open(config_path) as f:
-            data = yaml.safe_load(f) or {}
+            data = yaml.safe_load(f)
     except (OSError, yaml.YAMLError, UnicodeDecodeError) as e:
         raise ValueError(f"cannot read or parse config {config_path}: {e}") from e
+    if data is None:  # an empty document means "no config", not a shape failure
+        data = {}
     if not isinstance(data, dict):
         raise ValueError(
             f"invalid config {config_path}: top-level YAML must be a mapping, "

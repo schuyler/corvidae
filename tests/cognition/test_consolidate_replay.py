@@ -577,6 +577,26 @@ def test_non_mapping_config_exits_naming_the_path(tmp_path, capsys):
     assert rc != 0
     assert str(config) in err
     assert "Traceback" not in err
+    assert "top-level YAML must be a mapping" in err
+
+
+def test_load_config_names_falsy_non_mapping(tmp_path):
+    """corvidae#1478 review pass-4 finding: `or {}` coerced falsy
+    non-mappings (an empty list, false, 0, "") to an empty dict, so the
+    shape guard never saw them. Only an empty document (None) means "no
+    config"; every other non-mapping is named — the same convention
+    parse_llm_config uses for nested sections."""
+    from harness.consolidate_replay import _load_config
+
+    bad = tmp_path / "empty-list.yaml"
+    bad.write_text("[]\n")
+    with pytest.raises(ValueError) as ei:
+        _load_config(bad)
+    assert str(bad) in str(ei.value)
+
+    empty = tmp_path / "empty.yaml"
+    empty.write_text("")
+    assert _load_config(empty) == {}
 
 
 # ---------------------------------------------------------------------------
