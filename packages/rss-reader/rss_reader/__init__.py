@@ -161,6 +161,11 @@ DEFAULT_POLL_INTERVAL = "30m"
 DEFAULT_MAX_ITEMS = 10
 DEFAULT_STATE_FILE = "state/rss/seen.json"
 DEFAULT_MAX_CHARS = 2000
+#: How many seen guids a feed keeps. A floor, not a cap: a guid still in the
+#: feed's listing is never evicted whatever the count, because membership is the
+#: only freshness test and evicting one re-delivers it on the next poll
+#: (corvidae#1125).
+SEEN_TRIM_FLOOR = 500
 
 
 def _bad(key: str, value: object, want: str) -> ValueError:
@@ -354,6 +359,11 @@ class RSSPlugin(CorvidaePlugin):
             """
             return cutoff is not None and (item_dt is None or item_dt < cutoff)
 
+        # Guids each fetch actually listed, per feed, for the seen-list trim
+        # below. A feed missing here did not fetch, and is not trimmed: without
+        # its listing a live guid is indistinguishable from a dead one.
+        listed_guids: dict[str, set[str]] = {}
+
         async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
             for url in self._feeds:
                 try:
@@ -363,6 +373,7 @@ class RSSPlugin(CorvidaePlugin):
                     logger.warning("rss: fetch failed for %s", url)
                     continue
                 items = _parse_feed(resp.content)
+                listed_guids[url] = {i.get("guid", "") for i in items if i.get("guid")}
                 state = seen.setdefault(url, {"seen": [], "watermark": None})
                 wm_dt = _parse_item_date(state["watermark"] or "")
                 for item in items:
@@ -453,12 +464,26 @@ class RSSPlugin(CorvidaePlugin):
                 if cur is None or new_wm > cur:
                     state["watermark"] = new_wm.isoformat()
 
-        # Trim seen lists to prevent unbounded growth (keep last 500 per feed).
-        # The watermark makes this eviction safe for dated items: anything older
-        # than the newest delivered item is never a delivery candidate again.
+        # Trim seen lists to prevent unbounded growth. The watermark makes
+        # eviction safe for dated items: anything older than the newest delivered
+        # item is not a delivery candidate again. It is *not* safe for a guid the
+        # feed still lists — membership is the only freshness test, so evicting
+        # one re-delivers it next poll and the trim chases the re-delivery
+        # forever (corvidae#1125). So: keep every seen guid the listing still
+        # carries, and spend what is left of the floor on the ones it dropped.
         for url in seen:
-            if len(seen[url]["seen"]) > 500:
-                seen[url]["seen"] = seen[url]["seen"][-500:]
+            guids = seen[url]["seen"]
+            listed = listed_guids.get(url)
+            if listed is None or len(guids) <= SEEN_TRIM_FLOOR:
+                continue
+            still_listed = [g for g in guids if g in listed]
+            gone = [g for g in guids if g not in listed]
+            room = max(0, SEEN_TRIM_FLOOR - len(still_listed))
+            keep = set(still_listed) | set(gone[len(gone) - room:] if room else [])
+            # Rebuilt in the original order rather than listed-first: the list
+            # is insertion-ordered and reads as history, and nothing depends on
+            # the position, only on membership.
+            seen[url]["seen"] = [g for g in guids if g in keep]
         self._save_seen(seen)
         logger.info("rss: delivered %d new items", len(delivered))
 

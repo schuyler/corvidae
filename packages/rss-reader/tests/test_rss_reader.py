@@ -1028,6 +1028,96 @@ async def test_seen_trim_preserves_watermark(tmp_path):
     assert st["watermark"] == "2026-11-25T12:00:00+00:00"
 
 
+@pytest.mark.asyncio
+async def test_trim_keeps_every_guid_the_feed_still_lists(tmp_path):
+    """A feed larger than the trim floor keeps all its live guids (#1125).
+
+    Membership is the only freshness test, so evicting a guid the listing still
+    carries re-delivers it on the next poll. The trim runs only after a delivery,
+    which is why each case below delivers one genuinely new item first: a
+    populated 600-entry archive plus that one item is the real shape (the fsck
+    feed listed 547 entries, full archive, no paging).
+    """
+    guids = [f"https://example.com/{i}" for i in range(600)]
+    plugin = _watermark_plugin(tmp_path, state={
+        "https://example.com/feed": {"seen": guids, "watermark": "2026-11-01T00:00:00+00:00"},
+    })
+    content = _dated_feed([(i, "Mon, 16 Nov 2026 00:00:00 GMT") for i in range(601)])
+    with patch("rss_reader.resolve_persisted_channel", AsyncMock(return_value=MagicMock())), \
+         patch("httpx.AsyncClient", return_value=_mock_http(content)):
+        await plugin._poll_once()
+    st = json.loads((tmp_path / "seen.json").read_text())["https://example.com/feed"]
+    assert len(st["seen"]) == 601, "a live guid was evicted; it will be re-delivered next poll"
+    assert set(st["seen"]) == set(guids) | {"https://example.com/600"}
+
+
+@pytest.mark.asyncio
+async def test_a_live_guid_is_never_re_delivered_after_the_trim(tmp_path):
+    """The loop itself: trim after one delivery, then poll the same listing.
+
+    Every guid is already seen except one, so the first poll delivers exactly
+    that item and the trim runs; the second poll sees the same listing and must
+    deliver nothing. With the listing-blind trim the first poll evicts the
+    oldest 100 live guids and the second poll re-delivers them.
+    """
+    guids = [f"https://example.com/{i}" for i in range(601)]
+    plugin = _watermark_plugin(tmp_path, state={
+        "https://example.com/feed": {
+            "seen": [g for g in guids if g != "https://example.com/300"],
+            "watermark": "2026-11-01T00:00:00+00:00",
+        },
+    })
+    content = _dated_feed([(i, "Mon, 16 Nov 2026 00:00:00 GMT") for i in range(601)])
+    plugin._spill.notify = AsyncMock()
+    with patch("rss_reader.resolve_persisted_channel", AsyncMock(return_value=MagicMock())), \
+         patch("httpx.AsyncClient", return_value=_mock_http(content)):
+        await plugin._poll_once()
+        first = plugin._spill.notify.await_count
+        await plugin._poll_once()
+    assert first == 1, f"expected exactly the one unseen item, got {first} deliveries"
+    assert plugin._spill.notify.await_count == first, (
+        "the second poll re-delivered items the first trim evicted"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_feed_that_failed_to_fetch_is_not_trimmed(tmp_path):
+    """Without the listing there is no telling live from dead, so no trim.
+
+    The second feed's successful delivery is what makes the trim run at all;
+    the failing feed's list must come out unchanged even though it is over the
+    floor.
+    """
+    guids = [f"https://example.com/{i}" for i in range(600)]
+    plugin = _watermark_plugin(tmp_path, state={
+        "https://example.com/feed": {"seen": guids, "watermark": None},
+        "https://example.com/other": {"seen": [], "watermark": None},
+    })
+    plugin._feeds = ["https://example.com/feed", "https://example.com/other"]
+
+    class _Http:
+        async def get(self, url):
+            if url.endswith("/feed"):
+                raise RuntimeError("boom")
+            resp = MagicMock()
+            resp.content = _dated_feed([(1, "Mon, 16 Nov 2026 00:00:00 GMT")])
+            resp.raise_for_status = MagicMock()
+            return resp
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    with patch("rss_reader.resolve_persisted_channel", AsyncMock(return_value=MagicMock())), \
+         patch("httpx.AsyncClient", return_value=_Http()):
+        await plugin._poll_once()
+    saved = json.loads((tmp_path / "seen.json").read_text())
+    assert len(saved["https://example.com/feed"]["seen"]) == 600
+    assert saved["https://example.com/other"]["seen"] == ["https://example.com/1"]
+
+
 # --- rss.max_age: the freshness bound (corvidae#1280) ---
 
 def _feed_aged_by(days_ago: list[int]) -> bytes:
