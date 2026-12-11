@@ -113,7 +113,7 @@ def _load_config(config_path: Path) -> dict:
     try:
         with open(config_path) as f:
             return yaml.safe_load(f) or {}
-    except (OSError, yaml.YAMLError) as e:
+    except (OSError, yaml.YAMLError, UnicodeDecodeError) as e:
         raise ValueError(f"cannot read or parse config {config_path}: {e}") from e
 
 

@@ -525,6 +525,32 @@ def test_malformed_yaml_config_exits_naming_the_path(tmp_path, capsys):
     assert rc != 0
     assert str(config) in err
     assert "Traceback" not in err
+    assert "cannot read or parse config" in err
+
+
+def test_binary_config_exits_naming_the_path(tmp_path, capsys):
+    """corvidae#1478 review pass-2 gap: a non-UTF-8 config raises
+    UnicodeDecodeError — a ValueError, not an OSError or YAMLError — which
+    slipped past the _load_config wrapper, so the CLI named no path. The
+    wrapper now catches it; this pins the named-failure property."""
+    from harness.consolidate_replay import main
+
+    db_path = tmp_path / "t.db"
+    _seed_db_sync(db_path, [_row(1, "user", "hi")])
+
+    config = tmp_path / "bad.bin"
+    config.write_bytes(b"\xff\xfe\x00garbage")
+
+    rc = main([
+        "--db", str(db_path), "--channel", "irc:#s-compact",
+        "--range", "1:2", "--config", str(config), "--out", str(tmp_path / "o"),
+        "--system-prompt-file", _prompt_file(tmp_path),
+    ])
+
+    err = capsys.readouterr().err
+    assert rc != 0
+    assert str(config) in err
+    assert "Traceback" not in err
 
 
 # ---------------------------------------------------------------------------
