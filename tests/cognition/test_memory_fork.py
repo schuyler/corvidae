@@ -204,6 +204,10 @@ async def test_idle_in_window_miss_skips(env, caplog, agent, reason):
     # rules out the turn trigger as well (#1002 review).
     if "forks are not enabled" in reason:
         assert "a new message or compaction retries" in text, text
+        # #1136: a wording lock on the restart clause — it pins what the line
+        # says, not what the record does; the record's lifecycle is #1002 and
+        # #342 territory, not this assert's.
+        assert "a restart clears the skip record" in text, text
     else:
         assert "a new message, the turn trigger or compaction retries" in text, text
 

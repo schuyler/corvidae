@@ -161,7 +161,17 @@ logger = logging.getLogger("corvidae.memory")
 _IDLE_RETRY = "a new message, the turn trigger or compaction retries"
 #: Forks off: the turn hook never fires, so an idle range waits for a message or
 #: compaction and a turn range for idle or compaction (#1002).
-_FORKS_OFF_IDLE_RETRY = "a new message or compaction retries"
+#: #1136 (idle line only — the turn skip writes no record): the record is the
+#: in-memory _idle_skips map, so the line names the restart route. A process
+#: restart clears the record; a config-watcher reload does not (#342's letter;
+#: update this note if reload starts clearing it). To avoid re-recording,
+#: enable forks before restarting: a skip that occurs while forks are still
+#: off re-records it, and the recorded (watermark, max_id) pair suppresses
+#: that range's retry until a new message or compaction breaks it.
+_FORKS_OFF_IDLE_RETRY = (
+    "a new message or compaction retries; a restart clears the skip record, "
+    "so the idle trigger can try again once forks are enabled"
+)
 _FORKS_OFF_TURN_RETRY = "the next idle or compaction trigger retries"
 
 # Seconds a channel must be inactive before the idle trigger consolidates
