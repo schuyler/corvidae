@@ -182,6 +182,50 @@ def test_every_reason_names_the_extra_that_provides_its_module():
         )
 
 
+def _literal_guard_names(roots, excluded) -> dict[str, str]:
+    """``module name -> first file`` for every literal guard call under ``roots``."""
+    guarded: dict[str, str] = {}
+    for root in roots:
+        for path in sorted(pathlib.Path(root).rglob("*.py")):
+            if path.resolve() in excluded:
+                continue
+            tree = ast.parse(path.read_text(), filename=str(path))
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Call)
+                    and getattr(node.func, "id", "") in {"optional_extra", "requires_extra"}
+                    and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and isinstance(node.args[0].value, str)
+                ):
+                    try:
+                        shown = str(path.relative_to(_REPO_ROOT))
+                    except ValueError:  # a temp tree outside the repo
+                        shown = str(path)
+                    guarded.setdefault(node.args[0].value, shown)
+    return guarded
+
+
+def test_the_guard_sweep_reads_the_package_trees_and_sees_a_typo(tmp_path):
+    """The sweep must cover `packages/*/tests`, and must fire on a typo there.
+
+    #1297: the sweep read only `tests/` while `packages/rss-reader/tests`
+    already carried a guard, so a misspelt module name in a package's tests
+    would have skipped silently with the generic fallback reason.
+    """
+    assert (_REPO_ROOT / "packages" / "rss-reader" / "tests") in _GUARD_ROOTS, _GUARD_ROOTS
+    package = tmp_path / "packages" / "fake" / "tests"
+    package.mkdir(parents=True)
+    (package / "test_typo.py").write_text(
+        'from _optional_extras import optional_extra\n'
+        'with optional_extra("corvidae_cogntion"):\n'
+        '    import corvidae_cogntion\n'
+    )
+    found = _literal_guard_names([package], set())
+    assert found == {"corvidae_cogntion": str(package / "test_typo.py")}, found
+    assert found.keys() - _REASONS.keys(), "the typo must not be a listed extra"
+
+
 def test_every_guarded_module_in_the_tree_has_a_reason_entry():
     """A guard added in a test file must join the table in the same commit.
 
@@ -195,32 +239,35 @@ def test_every_guarded_module_in_the_tree_has_a_reason_entry():
 
     What this actually checks, stated because a sweep that overclaims is a worse
     tripwire than no sweep: a *literal* `optional_extra("name")` or
-    `requires_extra("name")` call in a `.py` file under `tests/`. An aliased import,
-    an attribute call, or a name built from a variable slips past it — none exist in
-    the tree as of 08:00Z (`grep` for both names outside the helper shows only
-    `from _optional_extras import ...` plus literal calls), so the shape is a tripwire
-    for the way this has actually been written, not a proof of completeness. The
-    guard's own tests probe names deliberately absent from the table, so they stay
-    out of the sweep, and editing that exclusion is a visible diff line.
+    `requires_extra("name")` call in a `.py` file under the roots in
+    `_GUARD_ROOTS` — `tests/` and every `packages/*/tests/` (#1297 added the
+    package trees, which the sweep missed while `packages/rss-reader/tests`
+    already carried a guard). An aliased import, an attribute call, or a name
+    built from a variable slips past it — none exist in the tree, where `grep`
+    for both names outside the helper shows only `from _optional_extras import
+    ...` plus literal calls — so the shape is a tripwire for the way this has
+    actually been written, not a proof of completeness. The guard's own tests
+    probe names deliberately absent from the table, so they stay out of the
+    sweep, and editing that exclusion is a visible diff line.
     """
     excluded = {pathlib.Path(__file__).resolve(), (_TESTS_DIR / "_optional_extras.py").resolve()}
-    guarded: dict[str, str] = {}
-    for path in sorted(_TESTS_DIR.rglob("*.py")):
-        if path.resolve() in excluded:
-            continue
-        tree = ast.parse(path.read_text(), filename=str(path))
-        for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Call)
-                and getattr(node.func, "id", "") in {"optional_extra", "requires_extra"}
-                and node.args
-                and isinstance(node.args[0], ast.Constant)
-                and isinstance(node.args[0].value, str)
-            ):
-                guarded.setdefault(node.args[0].value, str(path.relative_to(_REPO_ROOT)))
+    guarded = _literal_guard_names(_GUARD_ROOTS, excluded)
     assert guarded, "found no optional_extra()/requires_extra() guards; this sweep reads no tree"
     missing = {name: where for name, where in guarded.items() if name not in _REASONS}
     assert not missing, f"guarded imports with no reason entry: {missing}"
+
+
+def test_the_fallback_reason_says_the_module_is_not_a_listed_extra():
+    """An unlisted module must not read as a known extra with no install line.
+
+    #1297: the fallback said only "extra not installed; the plugin cannot be
+    imported", which is what a *listed* extra without its install line used to
+    sound like. Now it names the gap.
+    """
+    assert ABSENT not in _REASONS
+    text = _reason(ABSENT)
+    assert ABSENT in text, text
+    assert "not a listed" in text, text
 
 
 def test_the_collection_time_guard_names_the_extra_in_its_skip():
@@ -239,6 +286,13 @@ def test_the_collection_time_guard_names_the_extra_in_its_skip():
 
 _TESTS_DIR = pathlib.Path(__file__).resolve().parent
 _REPO_ROOT = _TESTS_DIR.parent
+
+#: Every tree whose literal guards must name a listed extra (#1297). `tests/`
+#: holds the guards for the kernel and the plugins' own tests live under
+#: `packages/*/tests`, where a typo'd module name would skip just as silently.
+_GUARD_ROOTS: tuple[pathlib.Path, ...] = (_TESTS_DIR,) + tuple(
+    sorted(p / "tests" for p in (_REPO_ROOT / "packages").iterdir() if (p / "tests").is_dir())
+)
 
 
 def _guarded_names(node: ast.With) -> set[str]:
