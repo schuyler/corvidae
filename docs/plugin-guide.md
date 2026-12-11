@@ -503,6 +503,30 @@ daemon and returns exit code 0 or 1, so anything `on_init` raises blocks the
 restart. That makes `on_init` the place for validation that must pass before
 a restart is allowed.
 
+**Refusing a deviation is a classification problem.** Any pre-flight validation
+that compares current state to expected state should ask "is this deviation
+deliberate and safe?" before it refuses; the two axes come apart. A clean tree
+(empty `git status --porcelain` output, so untracked non-ignored files count as
+dirty) on an unexpected branch may not be deliberate at all (stale checkout,
+automation, an error), but Git work is not at risk and the tracked code is
+identical to a known commit: warn rather than refuse. A dirty tree may be
+deliberate (often someone's work in progress), but it is not safe to restart
+over: a restart boots the on-disk state as-is, which may be mid-edit (tracked
+state matching no known commit) or carry untracked files that shadow tracked
+code on import. Refuse means block the restart: for an `on_init` hook, raise;
+for an external pre-flight tool, exit nonzero with the reason on stderr. Warn
+means record the reason on stderr and let the restart proceed. The pattern comes
+from the `lex_restart` plugin, whose checkout check (`check_corvidae_checkout`)
+refused clean feature branches; corvidae#290 documents it and requests this
+guidance:
+
+| Condition | Action |
+|-----------|--------|
+| Dirty tree | Refuse |
+| Clean tree, expected branch | Pass |
+| Clean tree, unexpected branch | Warn on stderr, pass |
+| Missing checkout or not a repo | Refuse |
+
 ### Messaging
 
 | Hook | Type | When |
