@@ -16,6 +16,9 @@ What the store decides, and what it leaves to policy:
 * Dedupe, budgets and order are ``transform_held_admission``'s: the kernel's
   trylast seed admits every entry as offered, and a policy plugin's
   plain hookimpl runs before it. No hook can remove the frame.
+* Of two ``once`` batches from one source, the one whose gather started later
+  is the one held: a stale late arrival is dropped with a WARNING naming the
+  source and each trace id (#1218).
 * The store never expires text: each batch carries its creation time on the
   kernel clock, and a policy that wants a TTL reads it.
 
@@ -84,6 +87,9 @@ class HeldBatch:
     once: bool
     #: Set for a stub batch (``hold_and_wake``): admitted only at that origin's turn.
     origin: str | None
+    #: Kernel-clock time (``Clock.monotonic``) the gather that produced this
+    #: batch started, when the caller knows it; None when unknown (#1218).
+    started: float | None = None
 
 
 @dataclass(frozen=True)
@@ -209,21 +215,50 @@ class HeldContext(CorvidaePlugin):
     # -- kernel-internal API, called by Agent --------------------------------
 
     async def hold_contribution(
-        self, channel: Channel, contribution: Contribution, *, trace_id: str | None
+        self, channel: Channel, contribution: Contribution, *, trace_id: str | None,
+        gather_started: float | None = None,
     ) -> None:
         """Hold a before-compose answer that cannot be admitted this turn.
 
         A ``once`` batch (empty ones included, so the source can close its
-        records). A held ``once`` batch from the same source is stale and is
-        replaced, with a WARNING.
+        records). Of two ``once`` batches from one source, the one whose gather
+        started later is the one held (#1218): a late arrival whose gather
+        started earlier than a held batch's is dropped with a WARNING naming
+        the source and both trace ids, so the next turn sees the retrieval for
+        the newest message. Unknown or equal start times fall back to
+        replacing the older held batch, with a WARNING.
         """
+        held = self._next_turn.setdefault(channel.id, [])
+        # #1218: a stale late arrival must not replace a fresher held batch —
+        # of two `once` batches from one source, the later gather start wins.
+        # Checked before the batch is built: _cut spills an over-ceiling entry,
+        # and a dropped arrival must not orphan spill text it never admits.
+        beaters = [
+            old for old in held
+            if old.once and old.source == contribution.source
+            and old.started is not None and gather_started is not None
+            and old.started > gather_started
+        ]
+        if beaters:
+            freshest = max(beaters, key=lambda old: old.started)
+            logger.warning(
+                "held: a stale %s contribution (trace %s) arrived after a fresher "
+                "held batch (trace %s) on channel %s; the late arrival was dropped "
+                "so the next turn sees the newest retrieval",
+                contribution.source, trace_id, freshest.trace_id, channel.id,
+                extra={"channel": channel.id, "source": contribution.source},
+            )
+            await self.pm.ahook.on_held_admitted(
+                channel=channel, source=contribution.source, trace_id=trace_id,
+                admitted_keys=[], duplicate_keys=[],
+            )
+            return
         keys = self._checked_keys(channel, contribution)
         batch = HeldBatch(
             contribution.source,
             await self._cut(channel, contribution.source, contribution.entries),
-            keys, self._now(), trace_id, True, None,
+            keys, self._now(), trace_id, True, None, gather_started,
         )
-        held = self._next_turn.setdefault(channel.id, [])
         # Replace the older once batch of the same source, loudly.
         for old in [b for b in held if b.once and b.source == batch.source]:
             held.remove(old)

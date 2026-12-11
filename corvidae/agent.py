@@ -1317,7 +1317,10 @@ class Agent(CorvidaePlugin):
         async def on_late(plugin_name: str, answer: object) -> None:
             # A late contribution is held for the next turn; it wakes nothing.
             if isinstance(answer, Contribution):
-                await held.hold_contribution(channel, answer, trace_id=item.trace_id)
+                await held.hold_contribution(
+                    channel, answer, trace_id=item.trace_id,
+                    gather_started=gather_started,
+                )
             elif answer is not None:
                 logger.warning(
                     "before_compose implementation %s returned %s on channel %s; "
@@ -1326,6 +1329,9 @@ class Agent(CorvidaePlugin):
                     extra={"channel": channel.id},
                 )
 
+        # #1218: stamp the gather start so a late arrival from an earlier
+        # gather can be told apart from a fresher held batch's.
+        gather_started = self._check_clock().monotonic()
         gathered = await gather(
             self.pm, "before_compose",
             channel=channel,
@@ -1357,7 +1363,10 @@ class Agent(CorvidaePlugin):
             return
         # A call is outstanding: nothing may land between it and its result.
         for contribution in contributions:
-            await held.hold_contribution(channel, contribution, trace_id=item.trace_id)
+            await held.hold_contribution(
+                channel, contribution, trace_id=item.trace_id,
+                gather_started=gather_started,
+            )
         # A held-text stub, recognised by the kernel's key and never by its
         # origin, has spent its wake: have the store re-fire it later.
         if (

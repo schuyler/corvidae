@@ -783,3 +783,100 @@ class TestStubTextWins:
         await store.held.turn_ended(store.channel)
 
         assert recorder.texts == ["revise please"]
+
+
+# ---------------------------------------------------------------------------
+# Stale late arrivals (#1218): of two `once` batches from one source, the one
+# whose gather started later is the one held. A slow retrieval from turn N
+# landing after turn N+1's gather has already held its batch must not replace
+# the fresher one.
+# ---------------------------------------------------------------------------
+
+
+class TestStaleLateArrival:
+    async def test_a_stale_late_arrival_is_dropped_and_names_both_traces(
+        self, store, H, caplog
+    ):
+        """#1218 acceptance: batch B (trace t-new, later gather start) is held
+        first; batch A (trace t-old, older gather start — the slow retrieval
+        from the previous turn) arrives later. B stays held and is admitted, A
+        is dropped, and the WARNING names the source and each trace id."""
+        spy = AdmittedSpy()
+        store.pm.register(spy, name="spy")
+        with caplog.at_level(logging.WARNING):
+            await store.held.hold_contribution(
+                store.channel, H.Contribution("src", ["a new fact"]),
+                trace_id="t-new", gather_started=100.0,
+            )
+            await store.held.hold_contribution(
+                store.channel, H.Contribution("src", ["an old fact"]),
+                trace_id="t-old", gather_started=90.0,
+            )
+
+        await store.admit()
+        rows = store.context_rows()
+        assert any("a new fact" in r for r in rows), rows
+        assert not any("an old fact" in r for r in rows), rows
+
+        # The dropped arrival's source closes its records (empty keys, the
+        # same grammar the replace path uses for the batch it removes), and
+        # the fresher batch is the one admitted: exactly these two events,
+        # in order — an admitted stale batch would differ in both rows.
+        assert [
+            (e["trace_id"], tuple(e["admitted"]), tuple(e["duplicate"]))
+            for e in spy.events
+        ] == [("t-old", (), ()), ("t-new", ("a new fact",), ())], spy.events
+
+        warnings = [
+            r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
+        ]
+        assert any("src" in w and "t-new" in w and "t-old" in w for w in warnings), warnings
+
+    async def test_a_late_arrival_with_a_fresher_gather_still_replaces(
+        self, store, H
+    ):
+        """The other direction: when the later arrival's gather started later
+        too, the existing replacement still applies."""
+        await store.held.hold_contribution(
+            store.channel, H.Contribution("src", ["first"]),
+            trace_id="tr-first", gather_started=90.0,
+        )
+        await store.held.hold_contribution(
+            store.channel, H.Contribution("src", ["second"]),
+            trace_id="tr-second", gather_started=100.0,
+        )
+        await store.admit()
+        rows = store.context_rows()
+        assert any("second" in r for r in rows), rows
+        assert not any("first" in r for r in rows), rows
+
+    async def test_unknown_gather_starts_fall_back_to_replacing(self, store, H):
+        """H14's semantics at the store level: with no gather-start stamps,
+        the newer hold replaces the older exactly as before."""
+        await store.held.hold_contribution(
+            store.channel, H.Contribution("src", ["older"]), trace_id="tr-1",
+        )
+        await store.held.hold_contribution(
+            store.channel, H.Contribution("src", ["newer"]), trace_id="tr-2",
+        )
+        await store.admit()
+        rows = store.context_rows()
+        assert any("newer" in r for r in rows), rows
+        assert not any("older" in r for r in rows), rows
+
+    async def test_equal_gather_starts_replace_as_before(self, store, H):
+        """The comparison is strict: when both gathers started at the same
+        instant neither is later, so the arrival replaces the held batch
+        exactly as an unknown start would."""
+        await store.held.hold_contribution(
+            store.channel, H.Contribution("src", ["held first"]),
+            trace_id="tr-equal-1", gather_started=100.0,
+        )
+        await store.held.hold_contribution(
+            store.channel, H.Contribution("src", ["arrived second"]),
+            trace_id="tr-equal-2", gather_started=100.0,
+        )
+        await store.admit()
+        rows = store.context_rows()
+        assert any("arrived second" in r for r in rows), rows
+        assert not any("held first" in r for r in rows), rows
