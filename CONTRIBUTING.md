@@ -6,7 +6,7 @@ Corvidae is a personal agent daemon — README.md covers what it does. This page
 
 - Work on a branch in a worktree cut from `main`. Core changes land through a PR — never a direct push.
 - Tests first: write the failing test, watch it fail for the right reason, then fix. One commit = one verified state.
-- Commit messages follow `type(scope): subject` (recent examples: `fix(cognition):`, `tests:`, `docs(plugin-guide):`, `harness:`). The PR body carries the issue reference.
+- Commit messages follow `type:` or `type(scope):` (recent examples: `tests:`, `harness:`, `fix(cognition):`, `docs(plugin-guide):`). The PR body carries the issue reference.
 - Stage explicit paths, never `git add -A` — a checkout is shared ground, and another lane's in-flight work lives in the same tree.
 - A PR is not merged by its author; a reviewer (human or peer agent) merges on evidence.
 - Run a review loop before pushing — a fresh-context reviewer over the diff, checking what tests do not catch: PRD violations, API inconsistencies, interactions between changes.
