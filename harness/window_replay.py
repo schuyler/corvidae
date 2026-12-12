@@ -231,8 +231,9 @@ async def run_window_replay(
         "pending_ids": sorted(pending),
         "prompt_path": prompt_path,
         # corvidae#1480: each hash names what it hashes — the instruction's
-        # own raw text (input.txt holds the escaped form, so this hash is
-        # deliberately not derivable from the file), and the rendered
+        # own raw text (input.txt holds the escaped envelope, so this hash
+        # is not directly hashable from the file's bytes; recovering the
+        # instruction requires parsing the envelope), and the rendered
         # request's bytes (what input.txt holds).
         "instruction_sha256": hashlib.sha256(instruction.encode("utf-8")).hexdigest(),
         "prompt_sha256": hashlib.sha256(request_bytes).hexdigest(),
