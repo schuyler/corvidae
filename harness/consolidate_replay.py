@@ -211,7 +211,12 @@ async def run_replay(
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     # The request exactly as sent (there is no transcript any more).
-    (out_dir / "input.txt").write_text(json.dumps(messages, indent=2))
+    # corvidae#1482: one serialization, written as bytes and hashed as the
+    # same bytes, so prompt_sha256 names what input.txt holds on every
+    # platform — a text-mode write could translate newlines between the
+    # hashed string and the written file.
+    request_bytes = json.dumps(messages, indent=2).encode("utf-8")
+    (out_dir / "input.txt").write_bytes(request_bytes)
 
     meta = {
         "channel": channel_id,
@@ -221,7 +226,14 @@ async def run_replay(
         "raw_row_count": len(rows),
         "dialog_count": len(dialog),
         "prompt_path": prompt_path,
-        "prompt_sha256": hashlib.sha256(prompt_text.encode()).hexdigest(),
+        # corvidae#1482: each hash names what it hashes — the instruction's
+        # own raw text (input.txt holds the escaped envelope, whose closing
+        # user message carries the instruction plus a range sentence, so
+        # this hash is not directly hashable from the file's bytes;
+        # recovering it requires parsing the envelope), and the rendered
+        # request's bytes (what input.txt holds).
+        "instruction_sha256": hashlib.sha256(prompt_text.encode("utf-8")).hexdigest(),
+        "prompt_sha256": hashlib.sha256(request_bytes).hexdigest(),
         "model": client.model,
         "base_url": client.base_url,
     }

@@ -588,3 +588,111 @@ async def test_input_messages_are_written_beside_the_output(tmp_path):
     assert written == client.calls[0]
     assert written[0] == {"role": "system", "content": "IDENTITY\n\nREGISTER"}
     assert "hi" in json.dumps(written) and "yo" in json.dumps(written)
+
+
+async def test_meta_hashes_name_the_instruction_and_the_request(tmp_path):
+    """corvidae#1482: meta.json's two hash fields name what they hash —
+    instruction_sha256 is sha256 of the instruction text, prompt_sha256 is
+    sha256 of the bytes written to input.txt, and the two differ (the
+    rendered request is an envelope carrying the instruction, not the raw
+    instruction)."""
+    import hashlib
+
+    from harness.consolidate_replay import run_replay
+
+    db_path = tmp_path / "t.db"
+    db = await _seed_db(db_path, [_row(1, "user", "hi"), _row(2, "assistant", "yo")])
+    await db.close()
+
+    out = tmp_path / "out"
+    client = _FakeClient()
+    await run_replay(
+        db_path=db_path,
+        channel_id="irc:#s-compact",
+        after_id=0,
+        through_id=2,
+        prompt_text="PROMPT",
+        trials=1,
+        out_dir=out,
+        client=client,
+        inputs=_view_inputs(),
+    )
+
+    meta = json.loads((out / "meta.json").read_text())
+    assert meta["instruction_sha256"] == hashlib.sha256("PROMPT".encode("utf-8")).hexdigest()
+    # Per-run pin: the field names the bytes this run wrote.
+    assert meta["prompt_sha256"] == hashlib.sha256((out / "input.txt").read_bytes()).hexdigest()
+    assert meta["instruction_sha256"] != meta["prompt_sha256"]
+
+
+async def test_replay_hashes_diverge_across_ranges(tmp_path):
+    """The issue's symptom under the new names: the same instruction over
+    different ranges renders different requests — instruction_sha256
+    matches while prompt_sha256 differs."""
+    from harness.consolidate_replay import run_replay
+
+    db_path = tmp_path / "t.db"
+    db = await _seed_db(
+        db_path,
+        [_row(1, "user", "hi"), _row(2, "assistant", "yo"), _row(3, "user", "more")],
+    )
+    await db.close()
+
+    per_run = []
+    for name, through in (("out2", 2), ("out3", 3)):
+        client = _FakeClient()
+        out = tmp_path / name
+        await run_replay(
+            db_path=db_path,
+            channel_id="irc:#s-compact",
+            after_id=0,
+            through_id=through,
+            prompt_text="PROMPT",
+            trials=1,
+            out_dir=out,
+            client=client,
+            inputs=_view_inputs(),
+        )
+        meta = json.loads((out / "meta.json").read_text())
+        per_run.append((meta["instruction_sha256"], meta["prompt_sha256"]))
+
+    assert per_run[0][0] == per_run[1][0]
+    assert per_run[0][1] != per_run[1][1]
+
+
+async def test_replay_render_is_deterministic_across_runs(tmp_path):
+    """The control the divergence test leans on: the same range across runs
+    renders the same request, so instruction_sha256 and prompt_sha256 match
+    and input.txt's bytes match. If the envelope ever embeds per-run state,
+    this fails — and the divergence test's attribution goes with it."""
+    from harness.consolidate_replay import run_replay
+
+    db_path = tmp_path / "t.db"
+    db = await _seed_db(db_path, [_row(1, "user", "hi"), _row(2, "assistant", "yo")])
+    await db.close()
+
+    per_run = []
+    for name in ("outA", "outB"):
+        client = _FakeClient()
+        out = tmp_path / name
+        await run_replay(
+            db_path=db_path,
+            channel_id="irc:#s-compact",
+            after_id=0,
+            through_id=2,
+            prompt_text="PROMPT",
+            trials=1,
+            out_dir=out,
+            client=client,
+            inputs=_view_inputs(),
+        )
+        meta = json.loads((out / "meta.json").read_text())
+        per_run.append(
+            (
+                meta["instruction_sha256"],
+                meta["prompt_sha256"],
+                (out / "input.txt").read_bytes(),
+            )
+        )
+
+    assert per_run[0] == per_run[1]
