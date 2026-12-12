@@ -23,6 +23,7 @@ decodable_summaries + view_rows), so the fixture schema matches the
 message_log columns those queries read: id, channel_id, message,
 message_type, timestamp.
 """
+import hashlib
 import json
 import sqlite3
 
@@ -291,6 +292,13 @@ async def test_run_window_replay_writes_request_meta_and_trials(tmp_path):
     assert meta["window_len"] == 3
     assert meta["pending_ids"] == []
     assert meta["model"] == "fake-model"
+    # corvidae#1480: the two hashes name what they hash — instruction_sha256
+    # over the instruction text, prompt_sha256 over the rendered request's
+    # bytes (what input.txt holds). They differ because the rendering is a
+    # JSON envelope around the instruction, not the bare text.
+    assert meta["instruction_sha256"] == hashlib.sha256(b"summarize the second question").hexdigest()
+    assert meta["prompt_sha256"] == hashlib.sha256((out / "input.txt").read_bytes()).hexdigest()
+    assert meta["prompt_sha256"] != meta["instruction_sha256"]
 
     # trials.jsonl carries the raw output.
     trial = json.loads((out / "trials.jsonl").read_text().splitlines()[0])
@@ -338,6 +346,85 @@ async def test_run_window_replay_keeps_unlanded_calls_pending(tmp_path):
     assert meta["message_id"] == 11
     assert meta["cut"] == 2
     assert meta["pending_ids"] == ["call_A", "call_B"]
+
+
+async def test_run_window_replay_hashes_diverge_across_windows(tmp_path):
+    """The issue's symptom (corvidae#1480): two replays at different
+    message ids over different windows carried one value in the field
+    named for the prompt. Same instruction, two windows: the
+    instruction hashes match while the prompt hashes differ."""
+    from harness.window_replay import run_window_replay
+
+    db = await _make_db(tmp_path, BASIC_ROWS)
+    await db.close()
+
+    instruction = "summarize the second question"
+    per_run = []
+    for message_id, name in ((13, "out13"), (14, "out14")):
+        client = FakeClient()
+        out = tmp_path / name
+        await run_window_replay(
+            db_path=tmp_path / "snapshot.db",
+            channel_id=CHANNEL,
+            message_id=message_id,
+            instruction=instruction,
+            system_prompt="IDENTITY\n\nREGISTER",
+            mid_role="system",
+            client=client,
+            out_dir=out,
+            trials=1,
+            prompt_path=None,
+        )
+        meta = json.loads((out / "meta.json").read_text())
+        # Per-run pin: the field names the bytes this run wrote, so the
+        # divergence assert compares two on-disk byte strings, not two
+        # possibly-stale meta values.
+        assert meta["prompt_sha256"] == hashlib.sha256((out / "input.txt").read_bytes()).hexdigest()
+        per_run.append((meta["instruction_sha256"], meta["prompt_sha256"]))
+
+    # Same instruction, so the instruction hashes match (a control: both
+    # sides hash the same string); the windows differ ([12, 13] vs
+    # [12, 13, 14]), so the rendered requests — and their hashes — differ.
+    # Against the literal pre-fix source the first per_run.append raises
+    # KeyError (no instruction_sha256 key); the divergence assert catches
+    # the mutant — the new key present with the old prompt_sha256
+    # semantics — though the per-run pin above fails first.
+    assert per_run[0][0] == per_run[1][0]
+    assert per_run[0][1] != per_run[1][1]
+
+
+async def test_run_window_replay_is_deterministic_across_runs(tmp_path):
+    """The control the divergence test leans on: the same message id across
+    runs renders the same request, so prompt_sha256 matches and input.txt's
+    bytes match. If the envelope ever embeds per-run state (a timestamp, an
+    output path), this fails — and the divergence test's attribution goes
+    with it."""
+    from harness.window_replay import run_window_replay
+
+    db = await _make_db(tmp_path, BASIC_ROWS)
+    await db.close()
+
+    per_run = []
+    for name in ("outA", "outB"):
+        client = FakeClient()
+        out = tmp_path / name
+        await run_window_replay(
+            db_path=tmp_path / "snapshot.db",
+            channel_id=CHANNEL,
+            message_id=14,
+            instruction="summarize the second question",
+            system_prompt="IDENTITY\n\nREGISTER",
+            mid_role="system",
+            client=client,
+            out_dir=out,
+            trials=1,
+            prompt_path=None,
+        )
+        meta = json.loads((out / "meta.json").read_text())
+        per_run.append((meta["prompt_sha256"], (out / "input.txt").read_bytes()))
+
+    assert per_run[0][0] == per_run[1][0]
+    assert per_run[0][1] == per_run[1][1]
 
 
 def test_main_fails_loud_on_missing_db(tmp_path, capsys):
