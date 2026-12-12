@@ -216,8 +216,10 @@ async def run_window_replay(
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    # The request exactly as sent — one serialization feeds input.txt and
+    # The rendered request — one serialization feeds input.txt and
     # prompt_sha256, so the hash matches the file's bytes by construction.
+    # (chat() takes the prompt object; the wire body is the client's own
+    # serialization, not necessarily these bytes.)
     request_bytes = json.dumps(prompt, indent=2).encode("utf-8")
     (out_dir / "input.txt").write_bytes(request_bytes)
 
@@ -229,8 +231,10 @@ async def run_window_replay(
         "pending_ids": sorted(pending),
         "prompt_path": prompt_path,
         # corvidae#1480: each hash names what it hashes — the instruction's
-        # own text, and the rendered request's bytes (what input.txt holds).
-        "instruction_sha256": hashlib.sha256(instruction.encode()).hexdigest(),
+        # own raw text (input.txt holds the escaped form, so this hash is
+        # deliberately not derivable from the file), and the rendered
+        # request's bytes (what input.txt holds).
+        "instruction_sha256": hashlib.sha256(instruction.encode("utf-8")).hexdigest(),
         "prompt_sha256": hashlib.sha256(request_bytes).hexdigest(),
         "model": client.model,
         "base_url": client.base_url,

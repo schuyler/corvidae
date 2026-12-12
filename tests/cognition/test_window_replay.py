@@ -294,7 +294,8 @@ async def test_run_window_replay_writes_request_meta_and_trials(tmp_path):
     assert meta["model"] == "fake-model"
     # corvidae#1480: the two hashes name what they hash — instruction_sha256
     # over the instruction text, prompt_sha256 over the rendered request's
-    # bytes (what input.txt holds); the two differ.
+    # bytes (what input.txt holds). They differ because the rendering is a
+    # JSON envelope around the instruction, not the bare text.
     assert meta["instruction_sha256"] == hashlib.sha256(b"summarize the second question").hexdigest()
     assert meta["prompt_sha256"] == hashlib.sha256((out / "input.txt").read_bytes()).hexdigest()
     assert meta["prompt_sha256"] != meta["instruction_sha256"]
@@ -375,12 +376,18 @@ async def test_run_window_replay_hashes_diverge_across_windows(tmp_path):
             prompt_path=None,
         )
         meta = json.loads((out / "meta.json").read_text())
+        # Per-run pin: the field names the bytes this run wrote, so the
+        # divergence assert below cannot pass on nondeterminism alone.
+        assert meta["prompt_sha256"] == hashlib.sha256((out / "input.txt").read_bytes()).hexdigest()
         per_run.append((meta["instruction_sha256"], meta["prompt_sha256"]))
 
-    # Same instruction, so the instruction hashes match; the windows differ
-    # ([12, 13] vs [12, 13, 14]), so the rendered requests — and their
-    # hashes — differ. Under the pre-fix code both runs carried the
-    # instruction's hash in prompt_sha256, failing the second assert.
+    # Same instruction, so the instruction hashes match (a control: both
+    # sides hash the same string); the windows differ ([12, 13] vs
+    # [12, 13, 14]), so the rendered requests — and their hashes — differ.
+    # Against the literal pre-fix source the first per_run.append raises
+    # KeyError (no instruction_sha256 key); the divergence assert catches
+    # the mutant — the new key present with the old prompt_sha256
+    # semantics — though the per-run pin above fails first.
     assert per_run[0][0] == per_run[1][0]
     assert per_run[0][1] != per_run[1][1]
 
