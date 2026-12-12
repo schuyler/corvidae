@@ -377,7 +377,8 @@ async def test_run_window_replay_hashes_diverge_across_windows(tmp_path):
         )
         meta = json.loads((out / "meta.json").read_text())
         # Per-run pin: the field names the bytes this run wrote, so the
-        # divergence assert below cannot pass on nondeterminism alone.
+        # divergence assert compares two on-disk byte strings, not two
+        # possibly-stale meta values.
         assert meta["prompt_sha256"] == hashlib.sha256((out / "input.txt").read_bytes()).hexdigest()
         per_run.append((meta["instruction_sha256"], meta["prompt_sha256"]))
 
@@ -390,6 +391,40 @@ async def test_run_window_replay_hashes_diverge_across_windows(tmp_path):
     # semantics — though the per-run pin above fails first.
     assert per_run[0][0] == per_run[1][0]
     assert per_run[0][1] != per_run[1][1]
+
+
+async def test_run_window_replay_is_deterministic_across_runs(tmp_path):
+    """The control the divergence test leans on: the same message id across
+    runs renders the same request, so prompt_sha256 matches and input.txt's
+    bytes match. If the envelope ever embeds per-run state (a timestamp, an
+    output path), this fails — and the divergence test's attribution goes
+    with it."""
+    from harness.window_replay import run_window_replay
+
+    db = await _make_db(tmp_path, BASIC_ROWS)
+    await db.close()
+
+    per_run = []
+    for name in ("outA", "outB"):
+        client = FakeClient()
+        out = tmp_path / name
+        await run_window_replay(
+            db_path=tmp_path / "snapshot.db",
+            channel_id=CHANNEL,
+            message_id=14,
+            instruction="summarize the second question",
+            system_prompt="IDENTITY\n\nREGISTER",
+            mid_role="system",
+            client=client,
+            out_dir=out,
+            trials=1,
+            prompt_path=None,
+        )
+        meta = json.loads((out / "meta.json").read_text())
+        per_run.append((meta["prompt_sha256"], (out / "input.txt").read_bytes()))
+
+    assert per_run[0][0] == per_run[1][0]
+    assert per_run[0][1] == per_run[1][1]
 
 
 def test_main_fails_loud_on_missing_db(tmp_path, capsys):
