@@ -331,10 +331,11 @@ async def _main_async(args: argparse.Namespace) -> int:
     # The system prompt and the instruction are operator-supplied files.
     prompt_path = args.prompt_file
     try:
-        # corvidae#1482: explicit utf-8 on the operator-supplied files —
-        # they feed instruction_sha256 and the rendered request, so a
-        # locale-default decode would let the hash name re-encoded text
-        # rather than the file's bytes.
+        # corvidae#1482: explicit utf-8 on the operator-supplied files — the
+        # system prompt feeds the rendered request, and the instruction file
+        # feeds instruction_sha256 plus the request's closing user message.
+        # Without it the decode is locale-default: the hash is a function of
+        # the file and the reader's LANG, not of the file alone.
         system_prompt = Path(args.system_prompt_file).read_text(encoding="utf-8")
         # No file given: the config's instruction (or the default), as the daemon uses.
         # The size sentence is appended to either source, as the daemon
