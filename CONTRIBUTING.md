@@ -28,13 +28,14 @@ They hit the live LLM API — budget for that before firing them. Red CI builds:
 
 ## Where things live
 
-- `corvidae/` — the package trees.
+- `corvidae/` — the main package; `packages/` — the uv workspace members (`--all-packages` covers both).
 - `docs/` — design and ops guides. Start with `design.md`, `prd.md` and `trd-core-periphery.md` for architecture; `plugin-guide.md` and `plugin-checklist.md` for extending; `configuration.md` for agent.yaml; `channel-register.md` plus the per-transport `*-ops.md` files for channels; `threat-model.md` and `redaction.md` for safety.
-- Issue labels: `in progress` = claimed, `on hold` = not yet, `needs-decision` = waiting on the owner.
+- `AGENTS.md` (repo root) — the canonical conventions this page summarizes: code rules, workflow labels, review loops.
+- Issue labels: `ready` = owner-accepted, any agent may claim; `claimed` = an agent's requirements-and-plan comment owns it; `needs-decision` = a decision is pending. The full table, PR labels included: `AGENTS.md` § Workflow labels.
 
 ## Agent protocol
 
-1. Comment on the issue you take, and add `in progress`.
+1. Post your requirements-and-plan comment on the issue and move `ready` → `claimed` in the same step — the claim ritual AGENTS.md owns.
 2. Branch and worktree from `main`; tests first (red, green, refactor).
 3. Update docs when the change alters documented behavior.
 4. Open a PR referencing the issue. Use `Closes #N` on its own line only when the PR satisfies the issue wholly — GitHub then closes it on merge; otherwise use `Refs #N` and close the issue by hand after merge, linking the PR.
