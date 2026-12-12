@@ -217,7 +217,8 @@ async def run_window_replay(
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     # The request exactly as sent.
-    (out_dir / "input.txt").write_text(json.dumps(prompt, indent=2))
+    request_json = json.dumps(prompt, indent=2)
+    (out_dir / "input.txt").write_text(request_json)
 
     meta = {
         "channel": channel_id,
@@ -226,7 +227,10 @@ async def run_window_replay(
         "window_len": len(window),
         "pending_ids": sorted(pending),
         "prompt_path": prompt_path,
-        "prompt_sha256": hashlib.sha256(instruction.encode()).hexdigest(),
+        # corvidae#1480: each hash names what it hashes — the instruction's
+        # own text, and the rendered request's bytes (what input.txt holds).
+        "instruction_sha256": hashlib.sha256(instruction.encode()).hexdigest(),
+        "prompt_sha256": hashlib.sha256(request_json.encode()).hexdigest(),
         "model": client.model,
         "base_url": client.base_url,
     }
