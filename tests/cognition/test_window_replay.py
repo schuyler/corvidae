@@ -347,6 +347,44 @@ async def test_run_window_replay_keeps_unlanded_calls_pending(tmp_path):
     assert meta["pending_ids"] == ["call_A", "call_B"]
 
 
+async def test_run_window_replay_hashes_diverge_across_windows(tmp_path):
+    """The issue's symptom (corvidae#1480): two replays at different
+    message ids over different windows carried one value in the field
+    named for the prompt. Same instruction, two windows: the
+    instruction hashes match while the prompt hashes differ."""
+    from harness.window_replay import run_window_replay
+
+    db = await _make_db(tmp_path, BASIC_ROWS)
+    await db.close()
+
+    instruction = "summarize the second question"
+    per_run = []
+    for message_id, name in ((13, "out13"), (14, "out14")):
+        client = FakeClient()
+        out = tmp_path / name
+        await run_window_replay(
+            db_path=tmp_path / "snapshot.db",
+            channel_id=CHANNEL,
+            message_id=message_id,
+            instruction=instruction,
+            system_prompt="IDENTITY\n\nREGISTER",
+            mid_role="system",
+            client=client,
+            out_dir=out,
+            trials=1,
+            prompt_path=None,
+        )
+        meta = json.loads((out / "meta.json").read_text())
+        per_run.append((meta["instruction_sha256"], meta["prompt_sha256"]))
+
+    # Same instruction, so the instruction hashes match; the windows differ
+    # ([12, 13] vs [12, 13, 14]), so the rendered requests — and their
+    # hashes — differ. Under the pre-fix code both runs carried the
+    # instruction's hash in prompt_sha256, failing the second assert.
+    assert per_run[0][0] == per_run[1][0]
+    assert per_run[0][1] != per_run[1][1]
+
+
 def test_main_fails_loud_on_missing_db(tmp_path, capsys):
     from harness.window_replay import main
 
