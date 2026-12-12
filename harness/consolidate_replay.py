@@ -331,12 +331,16 @@ async def _main_async(args: argparse.Namespace) -> int:
     # The system prompt and the instruction are operator-supplied files.
     prompt_path = args.prompt_file
     try:
-        system_prompt = Path(args.system_prompt_file).read_text()
+        # corvidae#1482: explicit utf-8 on the operator-supplied files —
+        # they feed instruction_sha256 and the rendered request, so a
+        # locale-default decode would let the hash name re-encoded text
+        # rather than the file's bytes.
+        system_prompt = Path(args.system_prompt_file).read_text(encoding="utf-8")
         # No file given: the config's instruction (or the default), as the daemon uses.
         # The size sentence is appended to either source, as the daemon
         # does, so a replay sends what the daemon would (#686).
         prompt_text = consolidation_instruction(
-            Path(prompt_path).read_text() if prompt_path
+            Path(prompt_path).read_text(encoding="utf-8") if prompt_path
             else resolve_consolidation_fork_prompt(config),
             resolve_entry_target_tokens(config),
         )
