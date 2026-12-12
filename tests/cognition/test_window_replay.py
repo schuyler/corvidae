@@ -23,6 +23,7 @@ decodable_summaries + view_rows), so the fixture schema matches the
 message_log columns those queries read: id, channel_id, message,
 message_type, timestamp.
 """
+import hashlib
 import json
 import sqlite3
 
@@ -291,6 +292,12 @@ async def test_run_window_replay_writes_request_meta_and_trials(tmp_path):
     assert meta["window_len"] == 3
     assert meta["pending_ids"] == []
     assert meta["model"] == "fake-model"
+    # corvidae#1480: the two hashes name what they hash — instruction_sha256
+    # over the instruction text, prompt_sha256 over the rendered request's
+    # bytes (what input.txt holds); the two differ.
+    assert meta["instruction_sha256"] == hashlib.sha256(b"summarize the second question").hexdigest()
+    assert meta["prompt_sha256"] == hashlib.sha256((out / "input.txt").read_bytes()).hexdigest()
+    assert meta["prompt_sha256"] != meta["instruction_sha256"]
 
     # trials.jsonl carries the raw output.
     trial = json.loads((out / "trials.jsonl").read_text().splitlines()[0])
