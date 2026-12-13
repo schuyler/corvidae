@@ -443,3 +443,66 @@ class TestARaisingSiblingDoesNotStopCompaction:
         summary = [m for m in conv.messages if "still compacted" in (m.get("content") or "")]
         assert summary, conv.messages
         assert "raising" in caplog.text
+
+
+class TestSummaryFingerprint:
+    """corvidae#1485 direction 3: the summary text is otherwise unrecoverable,
+    so a post-compaction belief about what it said can only be inferred. The
+    fingerprint log (chars, sha256, head) turns the next occurrence into a read."""
+
+    async def test_fingerprint_logged_after_summary_generation(self, caplog):
+        import hashlib
+        import logging
+
+        from corvidae.compaction import CompactionPlugin
+
+        plugin = CompactionPlugin(pm=None)
+        channel = _make_channel()
+        conv = ContextWindow("chan1")
+        conv.system_prompt = ""
+        conv.messages = [{"role": "user", "content": "a" * 35} for _ in range(10)]
+
+        summary_text = "summary " * 60
+        with caplog.at_level(logging.INFO, logger="corvidae"):
+            with patch.object(
+                plugin, "_view_summary", AsyncMock(return_value=summary_text)
+            ):
+                compacted = await plugin.resolve_compaction(
+                    channel=channel, conversation=conv, max_tokens=50
+                )
+
+        assert compacted is True
+        records = [
+            r for r in caplog.records
+            if r.getMessage() == "compaction summary fingerprint"
+        ]
+        assert len(records) == 1
+        rec = records[0]
+        assert rec.levelno == logging.INFO
+        assert rec.summary_chars == len(summary_text)
+        assert rec.summary_sha256 == hashlib.sha256(summary_text.encode()).hexdigest()
+        assert rec.summary_head == summary_text[:200]
+        assert rec.channel_id == conv.channel_id
+
+    async def test_no_fingerprint_when_summary_empty(self, caplog):
+        import logging
+
+        from corvidae.compaction import CompactionPlugin
+
+        plugin = CompactionPlugin(pm=None)
+        conv = ContextWindow("chan1")
+        conv.system_prompt = ""
+        conv.messages = [{"role": "user", "content": "a" * 35} for _ in range(10)]
+
+        with caplog.at_level(logging.INFO, logger="corvidae"):
+            with patch.object(
+                plugin, "_view_summary", AsyncMock(return_value="   ")
+            ):
+                compacted = await plugin.resolve_compaction(
+                    channel=_make_channel(), conversation=conv, max_tokens=50
+                )
+
+        assert compacted is None
+        assert not any(
+            r.getMessage() == "compaction summary fingerprint" for r in caplog.records
+        )

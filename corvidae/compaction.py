@@ -28,6 +28,7 @@ Algorithm:
     10. Return True.
 """
 
+import hashlib
 import logging
 import time
 from typing import TYPE_CHECKING
@@ -377,6 +378,19 @@ class CompactionPlugin(CorvidaePlugin):
             )
             self._last_failed_compaction[channel_id] = time.monotonic()
             return None
+
+        # Direction 3 (#1485): the summary text is otherwise unrecoverable, so
+        # a post-compaction belief about what it said can only be inferred.
+        # The fingerprint makes the next occurrence a read.
+        logger.info(
+            "compaction summary fingerprint",
+            extra={
+                "channel_id": channel_id,
+                "summary_chars": len(summary_text),
+                "summary_sha256": hashlib.sha256(summary_text.encode()).hexdigest(),
+                "summary_head": summary_text[:200],
+            },
+        )
 
         # The summary is normally an assistant message. If the retained tail
         # holds no user message (a long tool loop), render it as user
