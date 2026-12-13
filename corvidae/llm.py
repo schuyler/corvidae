@@ -484,6 +484,7 @@ class LLMClient:
             )
 
         usage = response.get("usage", {})
+        choices = response.get("choices")
         logger.info(
             "chat completion returned",
             extra={
@@ -495,9 +496,28 @@ class LLMClient:
             },
         )
 
+        # A completion the server cut at its token limit arrives as an ordinary
+        # reply: the text simply stops, and nothing here read the field that
+        # says so, so half a sentence could be delivered with no line in the
+        # log (#1429). Record it and warn once per call, for every caller.
+        finish_reason = None
+        if choices and isinstance(choices[0], dict):
+            finish_reason = choices[0].get("finish_reason")
+            if finish_reason is not None:
+                response["finish_reason"] = finish_reason
+            if finish_reason not in (None, "stop"):
+                channel_id = get_attribution().get("channel_id") or "(none)"
+                logger.warning(
+                    "reply on channel %s from model %s finished with "
+                    "finish_reason=%r, so its text may be incomplete "
+                    "(completion_tokens=%s)",
+                    channel_id, sent_model, finish_reason,
+                    usage.get("completion_tokens"),
+                    extra={"channel": channel_id},
+                )
+
         # Raw mode: split the reply's reasoning out and flag a cut-off at the
         # response's top level, so the flag is never persisted or sent back.
-        choices = response.get("choices")
         if raw and choices and isinstance(choices[0].get("message"), dict):
             message = choices[0]["message"]
             # Keep the completion as received, for the warnings below.
