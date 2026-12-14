@@ -2516,7 +2516,7 @@ result.
 
 `CompactionPlugin.resolve_compaction` logs a "compaction summary fingerprint"
 line at INFO after every non-empty generated summary. Its `summary_head`
-extra is the first 200 characters of the model-written summary — the 2026-12-13
+extra is the first 200 code points of the model-written summary — the 2026-12-13
 review characterized it as the first INFO log line to carry conversation-derived
 text into `state/corvidae.log`; not re-verified repo-wide for this entry (the
 review's grep swept `logger.info` extras; text carried in message format
@@ -2529,16 +2529,18 @@ channel id, the summary's character count, its sha256, and up to 200
 characters of summary text. The summary is model-written prose over the
 compacted window, so the head can contain anything the window held —
 including text a stranger sent to a channel. The full summary already has a
-durable home beside this line when persistence is enabled (the hook fires only
-with a `pm`): `PersistencePlugin.on_compaction` writes every successful summary
-to `message_log` as a `summary` row. The fingerprint is a
+durable home beside this line when the persistence plugin is active and its
+write succeeds: `PersistencePlugin.on_compaction` writes every successful
+summary to `message_log` as a `summary` row. The fingerprint is a
 second, shorter copy at log verbosity — an instrument that makes a
 post-compaction belief about the summary a read rather than an inference, not
 the only copy of anything.
 
-**How it is bounded today.** Up to 200 code points per line — ≈800 bytes in
-UTF-8, more once the formatter escapes non-printables (6 bytes per escaped
-surrogate or format code point), plus the 64-hex digest — and the line rate
+**How it is bounded today.** Up to 200 code points in `summary_head` —
+≈800 bytes in UTF-8, more once the formatter escapes non-printables (4–10
+bytes per escaped code point depending on the escape form: `\xXX` below
+U+0100, `\uXXXX` for BMP, `\UXXXXXXXX` above; the escaped head is bounded at
+2000 bytes), plus the 64-hex digest — and the line rate
 follows the compaction rate (the cooldown paces compactions), not the message
 rate. The head is written in the structured formatter's repr() rendering,
 which escapes non-printables (a lone surrogate becomes the 6-character text
@@ -2554,8 +2556,10 @@ model endpoint as part of the prompt (finding 12), and the summary itself
 already persists to `message_log`. The added cost is the head copy and the
 whole-text hash in the log — and the whole-text hash is unsalted: with log
 access, anyone who can enumerate candidate summary text holds a
-confirmation oracle (a correct complete guess reproduces the digest). Recorded
-rather than mitigated.
+confirmation oracle (a correct complete guess reproduces the digest — over
+surrogatepass-encoded bytes, the convention recorded in the code comment at
+the log site; the natural plain `.encode()` raises on text holding
+surrogates). Recorded rather than mitigated.
 
 **What an operator can do.** Set the `corvidae.compaction` logger level above
 INFO to drop the line entirely (fingerprint and head together — the hash and
