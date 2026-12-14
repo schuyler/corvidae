@@ -292,10 +292,13 @@ async def _main_async(args: argparse.Namespace) -> int:
         print(f"--trials must be >= 1, got {args.trials}", file=sys.stderr)
         return 1
 
-    # Operator files: named failures before anything else runs.
+    # Operator files: named failures before anything else runs. The decode
+    # is explicit utf-8, not the locale default: the same file could hash
+    # differently under another reader's locale, and instruction_sha256 and
+    # the system prompt feed the replay's attribution (sibling fix, #1484).
     try:
-        instruction = Path(args.instruction_file).read_text()
-        system_prompt = Path(args.system_prompt_file).read_text()
+        instruction = Path(args.instruction_file).read_text(encoding="utf-8")
+        system_prompt = Path(args.system_prompt_file).read_text(encoding="utf-8")
     except OSError as e:
         print(
             f"cannot read the operator files ({type(e).__name__}: {e}); check "
