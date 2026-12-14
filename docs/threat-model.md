@@ -2534,9 +2534,9 @@ write succeeds: `PersistencePlugin.on_compaction` writes every summary it
 receives to `message_log` as a `summary` row (one atomic INSERT). The
 fingerprint is a second, shorter trace at log verbosity when the
 persistence write lands, and the only one in the runtime log when it does
-not; either way the summary's head and identity are a read rather than an
-inference — beyond the head, the digest confirms an exact guess and
-nothing less.
+not; either way the summary's head and count are a read rather than an
+inference — the digest beyond them confirms an exact guess and nothing
+less.
 
 **How it is bounded today.** Up to 200 code points in `summary_head` —
 ≈800 bytes in UTF-8, more once the formatter escapes non-printables
