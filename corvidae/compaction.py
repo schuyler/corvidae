@@ -385,11 +385,11 @@ class CompactionPlugin(CorvidaePlugin):
         # persistence write succeeds — PersistencePlugin writes every
         # summary it receives to message_log as a `summary` row
         # (persistence.py, on_compaction, one atomic INSERT); when that
-        # write does not happen (no `pm` at the call site, the persistence
-        # hook not registered, or the write failing — the ahook wrapper is
-        # fail-soft, #1094/#1097), the rest of the summary is not
-        # recoverable from anything corvidae writes, and this line is the
-        # only trace. The head is conversation-derived text at INFO: see
+        # write does not happen (no plugin manager at the call site,
+        # `pm is None`; the persistence hook not registered; or the write
+        # failing — the ahook wrapper is fail-soft, #1094/#1097), this
+        # line is all the runtime log carries of that summary: head,
+        # count and digest, and no more. The head is conversation-derived text at INFO: see
         # docs/threat-model.md finding 35. The digest is over
         # surrogatepass-encoded bytes: a plain .encode() raises on any
         # surrogate code point, and any change to the text before encoding

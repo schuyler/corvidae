@@ -2532,18 +2532,21 @@ including text a stranger sent to a channel. The full summary already has a
 home beside this line when the persistence hook is registered and its
 write succeeds: `PersistencePlugin.on_compaction` writes every summary it
 receives to `message_log` as a `summary` row (one atomic INSERT). The
-fingerprint is a second, shorter trace at log verbosity — an instrument that
-makes a post-compaction belief about the summary a read rather than an
-inference when the persistence write lands.
+fingerprint is a second, shorter trace at log verbosity when the
+persistence write lands, and the only one when it does not; either way it
+makes a post-compaction belief about what was generated a read rather than
+an inference.
 
 **How it is bounded today.** Up to 200 code points in `summary_head` —
-≈800 bytes in UTF-8, more once the formatter escapes non-printables (4–10
-bytes per escaped code point depending on the escape form: `\xXX` below
-U+0100, `\uXXXX` for BMP, `\UXXXXXXXX` above; on the current formatter
-path — repr() once, the text handler writing the string as-is — the escaped
-head is bounded at 2000 bytes), plus the 64-hex digest — and the line rate
-follows the compaction rate (the cooldown paces compactions), not the message
-rate. The head is written in the structured formatter's repr() rendering,
+≈800 bytes in UTF-8, more once the formatter escapes non-printables
+(2–10 bytes per escaped code point depending on the escape form:
+`\n`-style two-character, `\xXX` below U+0100, `\uXXXX` for BMP,
+`\UXXXXXXXX` above; on the current formatter path — repr() once, the
+text handler writing the string as-is — the escaped head is bounded at
+2002 bytes, repr's two quote characters included), plus the 64-hex
+digest — and the line rate follows the compaction rate (the cooldown paces
+compactions), not the message rate. The head is written in the structured
+formatter's repr() rendering,
 which escapes non-printables (a lone surrogate becomes the 6-character text
 `\ud83d`); a formatter change that stops escaping would drop the line for
 summaries holding surrogates — logging's handleError swallows the write error,
@@ -2554,8 +2557,11 @@ configuration, not something this line changes.
 **What it does not add.** No new tool, no new hook, no new egress: the head
 is model-written prose derived from window content that already reached the
 model endpoint as part of the prompt (finding 12), and the summary itself
-persists to `message_log` when that write lands (above). The added cost is the head copy and the
-whole-text hash in the log — and the whole-text hash is unsalted: with log
+persists to `message_log` when that write lands (above). In the failure
+branch — the write not landed — the head is the only copy of that text in
+the runtime log, bounded the same way (≤200 code points, log verbosity,
+same handler). The added cost is the head copy and the whole-text hash in
+the log — and the whole-text hash is unsalted: with log
 access, anyone who can enumerate candidate summary text holds a
 confirmation oracle (a correct complete guess reproduces the digest — over
 surrogatepass-encoded bytes, the convention recorded in the code comment at
