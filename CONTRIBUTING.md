@@ -1,15 +1,15 @@
 # Contributing
 
-Corvidae is a personal agent daemon — README.md covers what it does. This page covers how to change it safely. It is a personal project: interfaces and config keys change without warning, so when this file and the code disagree, the code is the record and this file is a bug. For anything `AGENTS.md` governs, `AGENTS.md` is the record and this page only summarizes it; where `AGENTS.md` is silent (commit-message prefixes, eval-test naming), the record is the repo's own history.
+Corvidae is a personal agent daemon — README.md covers what it does. This page covers how to change it safely. It is a personal project: interfaces and config keys change without warning, so when this file and the code disagree, the code is the record and this file is a bug. For anything `AGENTS.md` governs, `AGENTS.md` is the record and this page only summarizes it; where `AGENTS.md` is silent (commit-message prefixes, eval-test naming), the record is the repo's own history — and whichever record contradicts this page, the bug is this page's.
 
 ## Ground rules
 
 - Work on a branch in a worktree cut from `main`. Changes land through a PR — never a direct push.
 - Tests first: write the failing test, watch it fail for the right reason, then fix — the red observation stays local; one commit = one verified state, test and fix landing together.
 - Commit messages name what they touch. History sanctions an area prefix — a domain name (`tests:`, `memory:`, `cognition:`, `harness:`, `rss:`) — or a Conventional Commit type keyword with optional scope (`feat`, `fix`, `docs`, `test`, as in `fix(cognition):`). A test-only change appears under either shape; history sanctions both. The PR body carries the issue reference.
-- Stage explicit paths, never `git add -A` (`AGENTS.md`'s staging rule); a sweep stages whatever it can see — another context's uncommitted work in your tree, or a nested checkout committed as a gitlink. Read `git status --porcelain` first.
-- Merging is governed by `AGENTS.md` § Merging, not this page: no agent self-certifies and merges, a review verdict is admissibility and not permission, and docs-only changes — a term `AGENTS.md` § Merging defines — carry an author-merge path once the verdicts covering the head being merged have passed; the path is disclosed in the PR body, not self-certification.
-- A blind review runs before merge where `AGENTS.md` requires one — a fresh-context reviewer over the diff, checking what tests do not catch: PRD violations, API inconsistencies, interactions between changes. The PR body records whether one is required (`AGENTS.md` § Review loops owns the rule). A verdict names the head it covers: one posted over an earlier head does not cover a later one unless the difference is only non-blocking fixes.
+- Stage explicit paths, never `git add -A` (`AGENTS.md` § Code owns the staging rule); a sweep stages whatever it can see — another context's uncommitted work in your tree, or a nested checkout committed as a gitlink. Read `git status --porcelain` first.
+- Merging is governed by `AGENTS.md` § Merging, not this page: no agent self-certifies and merges, a review verdict is admissibility and not permission, and docs-only changes — a term `AGENTS.md` § Merging defines — carry an author-merge path once any review it needs has passed with a verdict covering the head being merged; the path is disclosed in the PR body, not self-certification.
+- A blind review runs before merge where `AGENTS.md` requires one — a fresh-context reviewer over the diff, checking what tests do not catch: PRD violations, API inconsistencies, interactions between changes. The PR body records whether one is required (`AGENTS.md` § Review loops owns the rule). A verdict names the head it covers: one posted over an earlier head does not cover a later one unless the difference is only non-blocking fixes (`AGENTS.md` § Merging owns that rule).
 
 ## Setup and tests
 
@@ -20,7 +20,7 @@ uv sync --all-packages --extra dev --extra acp --extra cognition
 uv run pytest tests/ packages/*/tests
 ```
 
-CI gates with ruff; run the same checks before pushing:
+CI runs the suite and gates with ruff; run the same checks before pushing:
 
 ```
 uv run ruff check .
@@ -48,4 +48,4 @@ They hit the live LLM endpoint agent.yaml names — it may point at a local serv
 2. Branch and worktree from `main`; tests first (red, green, refactor).
 3. Update docs when the change alters documented behavior.
 4. Open a PR referencing the issue. Use `Closes #N` on its own line only when the PR satisfies the issue wholly — GitHub then closes it on merge; otherwise use `Refs #N` and close the issue by hand after merge, linking the PR.
-5. Answer review feedback on the PR, and let the blind review round run before merge where `AGENTS.md` requires one — `AGENTS.md` § Review loops owns whether one runs, and § Merging confirms the verdict covers the head before merging.
+5. Answer review feedback on the PR, and let the blind review round run before merge where `AGENTS.md` requires one — `AGENTS.md` § Review loops owns whether one runs, and § Merging puts the pre-merge head confirmation on whoever merges.
