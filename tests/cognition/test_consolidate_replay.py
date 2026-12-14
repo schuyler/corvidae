@@ -529,7 +529,7 @@ def test_malformed_yaml_config_exits_naming_the_path(tmp_path, capsys):
 
 
 def test_binary_config_exits_naming_the_path(tmp_path, capsys):
-    """corvidae#1478 review pass-2 gap: a non-UTF-8 config raises
+    """corvidae#1478: a non-UTF-8 config raises
     UnicodeDecodeError — a ValueError, not an OSError or YAMLError — which
     slipped past the _load_config wrapper, so the CLI named no path. The
     wrapper now catches it; this pins the named-failure property."""
@@ -555,7 +555,7 @@ def test_binary_config_exits_naming_the_path(tmp_path, capsys):
 
 
 def test_non_mapping_config_exits_naming_the_path(tmp_path, capsys):
-    """corvidae#1478 review pass-3 finding: YAML that parses but is not a
+    """corvidae#1478: YAML that parses but is not a
     mapping (a top-level list) reached _build_client's config.get as a list
     and raised a bare AttributeError — main catches only ValueError, so the
     traceback leaked. _load_config now names the shape failure too."""
@@ -581,7 +581,7 @@ def test_non_mapping_config_exits_naming_the_path(tmp_path, capsys):
 
 
 def test_load_config_names_falsy_non_mapping(tmp_path):
-    """corvidae#1478 review pass-4 finding: `or {}` coerced falsy
+    """corvidae#1478: `or {}` coerced falsy
     non-mappings (an empty list, false, 0, "") to an empty dict, so the
     shape guard never saw them. An empty or null document means "no
     config"; every other non-mapping is named — the same convention
