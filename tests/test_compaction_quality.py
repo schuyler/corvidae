@@ -305,7 +305,7 @@ class TestFirstCompactionAgainstFixture:
 class TestLiveCompactionEval:
     """Live evaluation against the LLM API. Requires API access.
 
-    Run with: uv run pytest --run-eval tests/test_compaction_quality.py
+    Run with: uv run pytest tests/test_compaction_quality.py --run-eval
     These tests are skipped in normal test runs.
     """
 
