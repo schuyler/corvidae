@@ -2518,9 +2518,9 @@ result.
 line at INFO after every non-empty generated summary. Its `summary_head`
 extra is the first 200 characters of the model-written summary — the 2026-12-13
 review characterized it as the first INFO log line to carry conversation-derived
-text into `state/corvidae.log`; spot-checked 00:05 PST, a grep of
-`logger.info` extras across `corvidae/` found no other INFO line carrying
-conversation-derived text (ids, counts, names and config values only).
+text into `state/corvidae.log`; not re-verified repo-wide for this entry (the
+review's grep swept `logger.info` extras; text carried in message format
+strings was not covered).
 
 **What is stored, and where.** One line per non-empty generated summary in
 the runtime log — the line fires before the role decision and before the
@@ -2536,19 +2536,26 @@ second, shorter copy at log verbosity — an instrument that makes a
 post-compaction belief about the summary a read rather than an inference, not
 the only copy of anything.
 
-**How it is bounded today.** 200 characters per line (up to 800 bytes at
-4 B/code point, plus the 64-hex digest), and the line rate follows the
-compaction rate (the cooldown paces compactions), not the message rate. Plaintext at rest like the rest of the runtime logs; retention is the
-operator's log configuration, not something this line changes.
+**How it is bounded today.** Up to 200 code points per line — ≈800 bytes in
+UTF-8, more once the formatter escapes non-printables (6 bytes per escaped
+surrogate or format code point), plus the 64-hex digest — and the line rate
+follows the compaction rate (the cooldown paces compactions), not the message
+rate. The head is written in the structured formatter's repr() rendering,
+which escapes non-printables (a lone surrogate becomes the 6-character text
+`\ud83d`); a formatter change that stops escaping would drop the line for
+summaries holding surrogates — logging's handleError swallows the write error,
+so compaction is unaffected and only the fingerprint is lost. Plaintext at
+rest like the rest of the runtime logs; retention is the operator's log
+configuration, not something this line changes.
 
 **What it does not add.** No new tool, no new hook, no new egress: the head
 is model-written prose derived from window content that already reached the
 model endpoint as part of the prompt (finding 12), and the summary itself
 already persists to `message_log`. The added cost is the head copy and the
 whole-text hash in the log — and the whole-text hash is unsalted: with log
-access, anyone who can guess or partially enumerate summary text holds a
-confirmation oracle (a correct guess reproduces the digest). Recorded rather
-than mitigated.
+access, anyone who can enumerate candidate summary text holds a
+confirmation oracle (a correct complete guess reproduces the digest). Recorded
+rather than mitigated.
 
 **What an operator can do.** Set the `corvidae.compaction` logger level above
 INFO to drop the line entirely (fingerprint and head together — the hash and

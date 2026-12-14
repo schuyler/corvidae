@@ -575,6 +575,7 @@ class TestSummaryFingerprint:
         handler = logging.FileHandler(log_path, encoding="utf-8")
         handler.setFormatter(StructuredFormatter("%(message)s"))
         lg.addHandler(handler)
+        old_level = lg.level
         lg.setLevel(logging.INFO)
         try:
             summary_text = "emoji probe \ud83d lone surrogate tail"
@@ -588,7 +589,11 @@ class TestSummaryFingerprint:
         finally:
             lg.removeHandler(handler)
             handler.close()
-        content = log_path.read_text(encoding="utf-8")
+            lg.setLevel(old_level)
+        # surrogatepass on the read: a strict read would raise before the
+        # assertion could catch a regression that writes a raw surrogate —
+        # this way the assertion is the detector.
+        content = log_path.read_text(encoding="utf-8", errors="surrogatepass")
         assert "compaction summary fingerprint" in content
         assert "\\ud83d" in content    # the escaped form
         assert "\ud83d" not in content  # no raw surrogate reached the file
