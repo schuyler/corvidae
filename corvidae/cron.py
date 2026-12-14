@@ -133,12 +133,11 @@ def next_fire(
     from the previous candidate; a returned result's fold comes from the
     loop's re-derivation (the fold=1 pin exercises that path), not
     inherited through the skip's arithmetic. For an ambiguous target, fold-0
-    selects the
-    first pass through a repeated hour: an hour step across a fall-back jumps
-    two real hours and never visits the second pass, while the UTC minute
-    skip walks through both. The loop re-derives local fields fresh at every
-    iteration, which is what makes the reset safe; the guard bounds the result
-    to real times strictly after `after`. Pinned cases:
+    selects the first pass through a repeated hour: an hour step across a
+    fall-back jumps two real hours and never visits the second pass, while
+    the UTC minute skip walks through both. The loop re-derives local fields
+    fresh at every iteration, which is what makes the reset safe; the guard
+    bounds the result to real times strictly after `after`. Pinned cases:
     tests/test_cron.py TestNextFireWallClockSkips.
 
     A wall-clock time that does not exist is skipped, not moved: `30 2 * * *`

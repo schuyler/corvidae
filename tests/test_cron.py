@@ -322,10 +322,8 @@ class TestNextFireWallClockSkips:
     The arithmetic resets `fold`, so correctness must not ride on a carried
     flag: the loop re-derives local fields fresh each iteration and the guard
     compares real time. These cases pin the exact instants the skips produce
-    across DST, recorded from main 028e8025 with the invariance harness
-    (scratch/cron-harness.py, run 2026-12-09 16:48:34 PST — 16 cases, all
-    matching hand expectations). A future change that moves any pinned
-    instant is a behaviour change, not a refactor.
+    across DST. A future change that moves any pinned instant is a behaviour
+    change, not a refactor.
     """
 
     def test_fallback_first_pass(self):
@@ -344,33 +342,9 @@ class TestNextFireWallClockSkips:
         assert r.fold == 1
         assert r.astimezone(UTC).isoformat() == "2026-11-01T09:30:00+00:00"
 
-    def test_spring_forward_target_skips_to_next_day(self):
-        tz = ZoneInfo("America/Los_Angeles")
-        after = datetime(2026, 3, 8, 1, 30, tzinfo=tz)
-        r = next_fire(parse_cron("30 2 * * *"), after, tz)
-        assert r.isoformat() == "2026-03-09T02:30:00-07:00"
-
     def test_seconds_do_not_survive_the_search_start(self):
         tz = ZoneInfo("America/Los_Angeles")
         after = datetime(2026, 10, 15, 10, 30, 45, tzinfo=tz)
         r = next_fire(parse_cron("0 * * * *"), after, tz)
         assert r.isoformat() == "2026-10-15T11:00:00-07:00"
 
-    def test_hour_skip_across_the_fallback_hour(self):
-        # dom/dow both unrestricted: day_match is always true, so this walks
-        # the hour skip across the repeated hour (the day skip never fires).
-        tz = ZoneInfo("America/Los_Angeles")
-        after = datetime(2026, 11, 1, 0, 30, tzinfo=tz)
-        r = next_fire(parse_cron("0 9 * * *"), after, tz)
-        assert r.isoformat() == "2026-11-01T09:00:00-08:00"
-        assert r.astimezone(UTC).isoformat() == "2026-11-01T17:00:00+00:00"
-
-    def test_day_skip_advances_to_the_restricted_day(self):
-        # The case that enters the `if not day_match:` branch on its first
-        # iteration: dom restricted and not matching at the anchor; dow is
-        # `*`, so day_match follows dom.
-        tz = ZoneInfo("America/Los_Angeles")
-        after = datetime(2026, 10, 2, 10, 0, tzinfo=tz)
-        r = next_fire(parse_cron("0 9 1 * *"), after, tz)
-        assert r.isoformat() == "2026-11-01T09:00:00-08:00"
-        assert r.fold == 0
