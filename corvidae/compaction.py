@@ -379,15 +379,25 @@ class CompactionPlugin(CorvidaePlugin):
             self._last_failed_compaction[channel_id] = time.monotonic()
             return None
 
-        # Direction 3 (#1485): the summary text is otherwise unrecoverable, so
-        # a post-compaction belief about what it said can only be inferred.
-        # The fingerprint makes the next occurrence a read.
+        # #1485: fingerprint every successful summary into the runtime log so
+        # a post-compaction belief about what it said is a read, not an
+        # inference. The summary itself stays recoverable — PersistencePlugin
+        # writes every successful summary to message_log as a `summary` row
+        # (persistence.py, on_compaction); this line is an instrument, not the
+        # only copy. The head is conversation-derived text at INFO: see
+        # docs/threat-model.md finding 35.
         logger.info(
             "compaction summary fingerprint",
             extra={
                 "channel_id": channel_id,
                 "summary_chars": len(summary_text),
-                "summary_sha256": hashlib.sha256(summary_text.encode()).hexdigest(),
+                # surrogatepass: a lone surrogate from the LLM wire (JSON
+                # "\ud83d") would raise UnicodeEncodeError here — after the
+                # summary call, outside the try block — and the cooldown
+                # would never be set (provenance.py encodes the same way).
+                "summary_sha256": hashlib.sha256(
+                    summary_text.encode(errors="surrogatepass")
+                ).hexdigest(),
                 "summary_head": summary_text[:200],
             },
         )

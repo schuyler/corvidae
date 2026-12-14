@@ -2512,6 +2512,41 @@ media) reaches the model as an image, so text drawn in it is an injection
 carrier that the model's description brings back into the window as a tool
 result.
 
+### 35. The compaction summary fingerprint logs conversation text at INFO (#1485)
+
+`CompactionPlugin.resolve_compaction` logs a "compaction summary fingerprint"
+line at INFO after every successful compaction. Its `summary_head` extra is
+the first 200 characters of the model-written summary — the first INFO log
+line to carry conversation-derived text into `state/corvidae.log`; the INFO
+lines before it carry ids, counts and hashes.
+
+**What is stored, and where.** One line per successful compaction in the
+runtime log: the channel id, the summary's character count, its sha256, and up
+to 200 characters of summary text. The summary is model-written prose over the
+compacted window, so the head can contain anything the window held —
+including text a stranger sent to a channel. The full summary already has a
+durable home beside this line: `PersistencePlugin.on_compaction` writes every
+successful summary to `message_log` as a `summary` row. The fingerprint is a
+second, shorter copy at log verbosity — an instrument that makes a
+post-compaction belief about the summary a read rather than an inference, not
+the only copy of anything.
+
+**How it is bounded today.** 200 characters per line, and the line rate
+follows the compaction rate (the cooldown paces compactions), not the message
+rate. Plaintext at rest like the rest of the runtime logs; retention is the
+operator's log configuration, not something this line changes.
+
+**What it does not add.** No new tool, no new hook, no new egress: the same
+text already reaches the model endpoint as part of the prompt (finding 12),
+and the summary itself already persists to `message_log`. The added cost is
+the head copy and the whole-text hash in the log — recorded rather than
+mitigated.
+
+**What an operator can do.** Set the `corvidae.compaction` logger level above
+INFO to drop the line entirely (fingerprint and head together — the hash and
+the text head are one record), or delete and rotate `state/corvidae.log` with
+the usual log tooling.
+
 ## Privilege separation
 
 There isn't any. Transports, the LLM loop, tool execution, the SQLite

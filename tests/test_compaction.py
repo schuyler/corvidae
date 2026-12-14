@@ -446,9 +446,11 @@ class TestARaisingSiblingDoesNotStopCompaction:
 
 
 class TestSummaryFingerprint:
-    """corvidae#1485 direction 3: the summary text is otherwise unrecoverable,
-    so a post-compaction belief about what it said can only be inferred. The
-    fingerprint log (chars, sha256, head) turns the next occurrence into a read."""
+    """corvidae#1485: every successful summary leaves a fingerprint (chars,
+    sha256, head) in the runtime log, so a post-compaction belief about what
+    it said is a read rather than an inference. The summary text itself stays
+    recoverable — persistence writes every successful summary to message_log
+    as a `summary` row — the fingerprint is an instrument, not the only copy."""
 
     async def test_fingerprint_logged_after_summary_generation(self, caplog):
         import hashlib
@@ -480,7 +482,9 @@ class TestSummaryFingerprint:
         rec = records[0]
         assert rec.levelno == logging.INFO
         assert rec.summary_chars == len(summary_text)
-        assert rec.summary_sha256 == hashlib.sha256(summary_text.encode()).hexdigest()
+        assert rec.summary_sha256 == hashlib.sha256(
+            summary_text.encode(errors="surrogatepass")
+        ).hexdigest()
         assert rec.summary_head == summary_text[:200]
         assert rec.channel_id == conv.channel_id
 
@@ -506,3 +510,41 @@ class TestSummaryFingerprint:
         assert not any(
             r.getMessage() == "compaction summary fingerprint" for r in caplog.records
         )
+
+    async def test_fingerprint_survives_a_lone_surrogate(self, caplog):
+        # A lone surrogate (JSON "\ud83d") can arrive from the LLM wire. A
+        # plain .encode() raises UnicodeEncodeError at the hash line — after
+        # the summary call and outside the try block — so the cooldown is
+        # never set and fit_to_budget then drops the oldest rows with no
+        # summary. The hash must encode with surrogatepass.
+        import hashlib
+        import logging
+
+        from corvidae.compaction import CompactionPlugin
+
+        plugin = CompactionPlugin(pm=None)
+        channel = _make_channel()
+        conv = ContextWindow("chan1")
+        conv.system_prompt = ""
+        conv.messages = [{"role": "user", "content": "a" * 35} for _ in range(10)]
+
+        summary_text = "emoji probe \ud83d lone surrogate tail"
+        with caplog.at_level(logging.INFO, logger="corvidae"):
+            with patch.object(
+                plugin, "_view_summary", AsyncMock(return_value=summary_text)
+            ):
+                compacted = await plugin.resolve_compaction(
+                    channel=channel, conversation=conv, max_tokens=50
+                )
+
+        assert compacted is True
+        records = [
+            r for r in caplog.records
+            if r.getMessage() == "compaction summary fingerprint"
+        ]
+        assert len(records) == 1
+        rec = records[0]
+        assert rec.summary_sha256 == hashlib.sha256(
+            summary_text.encode(errors="surrogatepass")
+        ).hexdigest()
+        assert rec.summary_chars == len(summary_text)
