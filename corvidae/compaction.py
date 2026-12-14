@@ -383,16 +383,19 @@ class CompactionPlugin(CorvidaePlugin):
         # runtime log so a post-compaction belief about what it said is a
         # read, not an inference. The summary has a second home when the
         # persistence write succeeds — PersistencePlugin writes every
-        # successful summary to message_log as a `summary` row
-        # (persistence.py, on_compaction); when that write does not happen
-        # (plugin absent or disabled, or the write failing — the ahook is
-        # fail-soft, #1094), this line is the only record corvidae writes.
-        # The head is conversation-derived text at INFO: see
+        # summary it receives to message_log as a `summary` row
+        # (persistence.py, on_compaction, one atomic INSERT); when that
+        # write does not happen (no `pm` at the call site, the persistence
+        # hook not registered, or the write failing — the ahook wrapper is
+        # fail-soft, #1094/#1097), the rest of the summary is not
+        # recoverable from anything corvidae writes, and this line is the
+        # only trace. The head is conversation-derived text at INFO: see
         # docs/threat-model.md finding 35. The digest is over
         # surrogatepass-encoded bytes: a plain .encode() raises on any
-        # surrogate code point, and any transformation of the text before
-        # encoding changes the digest — the convention is part of the
-        # fingerprint.
+        # surrogate code point, and any change to the text before encoding
+        # changes the digest — the convention matters only when the text
+        # holds surrogates (strict and surrogatepass produce identical
+        # bytes otherwise).
         logger.info(
             "compaction summary fingerprint",
             extra={

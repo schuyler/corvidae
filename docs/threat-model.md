@@ -2525,22 +2525,23 @@ strings was not covered).
 **What is stored, and where.** One line per non-empty generated summary in
 the runtime log — the line fires before the role decision and before the
 persistence hook, so it records generation, not a completed compaction: the
-channel id, the summary's character count, its sha256, and up to 200
-characters of summary text. The summary is model-written prose over the
+channel id, the summary's code-point count, its sha256, and up to 200
+code points of summary text. The summary is model-written prose over the
 compacted window, so the head can contain anything the window held —
 including text a stranger sent to a channel. The full summary already has a
-durable home beside this line when the persistence plugin is active and its
-write succeeds: `PersistencePlugin.on_compaction` writes every successful
-summary to `message_log` as a `summary` row. The fingerprint is a
-second, shorter copy at log verbosity — an instrument that makes a
-post-compaction belief about the summary a read rather than an inference, not
-the only copy of anything.
+home beside this line when the persistence hook is registered and its
+write succeeds: `PersistencePlugin.on_compaction` writes every summary it
+receives to `message_log` as a `summary` row (one atomic INSERT). The
+fingerprint is a second, shorter trace at log verbosity — an instrument that
+makes a post-compaction belief about the summary a read rather than an
+inference when the persistence write lands.
 
 **How it is bounded today.** Up to 200 code points in `summary_head` —
 ≈800 bytes in UTF-8, more once the formatter escapes non-printables (4–10
 bytes per escaped code point depending on the escape form: `\xXX` below
-U+0100, `\uXXXX` for BMP, `\UXXXXXXXX` above; the escaped head is bounded at
-2000 bytes), plus the 64-hex digest — and the line rate
+U+0100, `\uXXXX` for BMP, `\UXXXXXXXX` above; on the current formatter
+path — repr() once, the text handler writing the string as-is — the escaped
+head is bounded at 2000 bytes), plus the 64-hex digest — and the line rate
 follows the compaction rate (the cooldown paces compactions), not the message
 rate. The head is written in the structured formatter's repr() rendering,
 which escapes non-printables (a lone surrogate becomes the 6-character text
@@ -2553,7 +2554,7 @@ configuration, not something this line changes.
 **What it does not add.** No new tool, no new hook, no new egress: the head
 is model-written prose derived from window content that already reached the
 model endpoint as part of the prompt (finding 12), and the summary itself
-already persists to `message_log`. The added cost is the head copy and the
+persists to `message_log` when that write lands (above). The added cost is the head copy and the
 whole-text hash in the log — and the whole-text hash is unsalted: with log
 access, anyone who can enumerate candidate summary text holds a
 confirmation oracle (a correct complete guess reproduces the digest — over
