@@ -1,6 +1,6 @@
 # Contributing
 
-Corvidae is a personal agent daemon — README.md covers what it does. This page covers how to change it safely. It is a personal project: interfaces and config keys change without warning, so when this file and the code disagree, the code is the record and this file is a bug; when this page and AGENTS.md disagree, AGENTS.md is the record.
+Corvidae is a personal agent daemon — README.md covers what it does. This page covers how to change it safely. It is a personal project: interfaces and config keys change without warning, so when this file and the code disagree, the code is the record and this file is a bug; when this page and `AGENTS.md` disagree, `AGENTS.md` is the record.
 
 ## Ground rules
 
@@ -8,14 +8,23 @@ Corvidae is a personal agent daemon — README.md covers what it does. This page
 - Tests first: write the failing test, watch it fail for the right reason, then fix — the red observation stays local; one commit = one verified state, test and fix landing together.
 - Commit messages name what they touch. History sanctions an area prefix — a domain name (`tests:`, `memory:`, `cognition:`, `harness:`, `rss:`) — or a Conventional Commit type keyword with optional scope (`feat`, `fix`, `docs`, `test`, as in `fix(cognition):`). A test-only change appears under either shape; history sanctions both. The PR body carries the issue reference.
 - Stage explicit paths, never `git add -A` — a sweep stages whatever it can see: another context's uncommitted work in your tree, or a nested checkout committed as a gitlink. Read `git status --porcelain` first.
-- Merging is governed by AGENTS.md's Merging section, not this page: no agent self-certifies and merges, a review verdict is admissibility and not permission, and docs-only changes carry an author-merge path once the reviews they need have passed — that path is post-review and disclosed in the PR body, not self-certification.
-- A blind review runs before merge where AGENTS.md requires one — a fresh-context reviewer over the diff, checking what tests do not catch: PRD violations, API inconsistencies, interactions between changes. The PR body records whether one is required. A verdict names the head it covers: one posted over an earlier head does not cover a later one unless the difference is only non-blocking fixes.
+- Merging is governed by `AGENTS.md` § Merging, not this page: no agent self-certifies and merges, a review verdict is admissibility and not permission, and docs-only changes — a term `AGENTS.md` § Merging defines — carry an author-merge path once the verdicts covering the head being merged have passed; the path is disclosed in the PR body, not self-certification.
+- A blind review runs before merge where `AGENTS.md` requires one — a fresh-context reviewer over the diff, checking what tests do not catch: PRD violations, API inconsistencies, interactions between changes. The PR body records whether one is required (`AGENTS.md` § Review loops owns the rule). A verdict names the head it covers: one posted over an earlier head does not cover a later one unless the difference is only non-blocking fixes.
 
 ## Setup and tests
+
+From the repo root — the paths below are relative:
 
 ```
 uv sync --all-packages --extra dev --extra acp --extra cognition
 uv run pytest tests/ packages/*/tests
+```
+
+CI gates with ruff; run the same checks before pushing:
+
+```
+uv run ruff check .
+uv run ruff format --check .
 ```
 
 Eval-marked tests are skipped in a normal run (tests/conftest.py registers `--run-eval` and skips them with the reason "Needs --run-eval option"). To run them:
@@ -35,8 +44,8 @@ They hit the live LLM endpoint agent.yaml names — it may point at a local serv
 
 ## Agent protocol
 
-1. Post your requirements-and-plan comment on the issue and move `ready` → `claimed` in the same step — the claim ritual AGENTS.md owns.
+1. Post your requirements-and-plan comment on the issue and move `ready` → `claimed` in the same step — the claim ritual `AGENTS.md` owns.
 2. Branch and worktree from `main`; tests first (red, green, refactor).
 3. Update docs when the change alters documented behavior.
 4. Open a PR referencing the issue. Use `Closes #N` on its own line only when the PR satisfies the issue wholly — GitHub then closes it on merge; otherwise use `Refs #N` and close the issue by hand after merge, linking the PR.
-5. Answer review feedback on the PR; the blind review round runs before merge — AGENTS.md owns the loop's rules, and § Merging states the pre-merge confirmation.
+5. Answer review feedback on the PR; the blind review, where `AGENTS.md` requires one, runs before merge — `AGENTS.md` § Merging states the pre-merge confirmation.
