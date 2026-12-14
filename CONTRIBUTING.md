@@ -6,25 +6,25 @@ Corvidae is a personal agent daemon — README.md covers what it does. This page
 
 - Work on a branch in a worktree cut from `main`. Core changes land through a PR — never a direct push.
 - Tests first: write the failing test, watch it fail for the right reason, then fix. One commit = one verified state.
-- Commit messages follow `type:` or `type(scope):` (recent examples: `tests:`, `harness:`, `fix(cognition):`, `docs(plugin-guide):`). The PR body carries the issue reference.
+- Commit messages name what they touch — history uses both an area prefix (`harness:`, `CONTRIBUTING:`, `rss:`) and a type (`tests:`, `fix(cognition):`, `docs(plugin-guide):`). The PR body carries the issue reference.
 - Stage explicit paths, never `git add -A` — a checkout is shared ground, and another lane's in-flight work lives in the same tree.
-- A PR is not merged by its author; a reviewer (human or peer agent) merges on evidence.
-- Run a review loop before pushing — a fresh-context reviewer over the diff, checking what tests do not catch: PRD violations, API inconsistencies, interactions between changes.
+- A PR is not merged by its author, and a review verdict is admissibility, not permission: merging needs the owner's permission for that change or a standing instruction the owner wrote. AGENTS.md's Merging section owns the rule; the merge message says which.
+- A blind review runs before merge — a fresh-context reviewer over the diff, checking what tests do not catch: PRD violations, API inconsistencies, interactions between changes. AGENTS.md owns which changes need it and the PR body says which; a verdict posted over an earlier head does not cover a later one.
 
 ## Setup and tests
 
 ```
 uv sync --all-packages --extra dev --extra acp --extra cognition
-pytest tests/
+uv run pytest tests/ packages/*/tests
 ```
 
 Eval-marked tests are skipped in a normal run (tests/conftest.py adds "Needs --run-eval option"). To run them:
 
 ```
-pytest tests/test_compaction_quality.py --run-eval
+uv run pytest tests/test_compaction_quality.py --run-eval
 ```
 
-They hit the live LLM API — budget for that before firing them. Red CI builds: docs/ci-triage.md.
+They hit the live LLM endpoint agent.yaml names — it may point at a local server or a paid API; check which before firing them. Red CI builds: docs/ci-triage.md.
 
 ## Where things live
 
@@ -39,4 +39,4 @@ They hit the live LLM API — budget for that before firing them. Red CI builds:
 2. Branch and worktree from `main`; tests first (red, green, refactor).
 3. Update docs when the change alters documented behavior.
 4. Open a PR referencing the issue. Use `Closes #N` on its own line only when the PR satisfies the issue wholly — GitHub then closes it on merge; otherwise use `Refs #N` and close the issue by hand after merge, linking the PR.
-5. Answer review feedback on the PR; the review loop runs before every push.
+5. Answer review feedback on the PR; the blind review round runs before merge (AGENTS.md), and a fresh round covers each new head.
