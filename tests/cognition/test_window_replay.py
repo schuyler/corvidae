@@ -400,6 +400,26 @@ def test_main_fails_loud_on_missing_db(tmp_path, capsys):
     assert "db not found" in capsys.readouterr().err
 
 
+def test_undecodable_operator_file_fails_named(tmp_path, capsys):
+    """Explicit utf-8 makes a file that a permissive locale would have
+    decoded raise UnicodeDecodeError; the named-failure promise covers the
+    decode path too (the catch joins it to OSError — the sibling #1484's
+    (OSError, ValueError) covers it by subclass)."""
+    from harness.window_replay import main
+
+    _make_db_sync(tmp_path / "snapshot.db", BASIC_ROWS)
+    (tmp_path / "i.txt").write_bytes(b"\xff\xfe not utf-8")
+    (tmp_path / "s.txt").write_text("IDENTITY\n\nREGISTER")
+    rc = main(["--db", str(tmp_path / "snapshot.db"), "--channel", CHANNEL,
+               "--message-id", "14",
+               "--instruction-file", str(tmp_path / "i.txt"),
+               "--system-prompt-file", str(tmp_path / "s.txt")])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "cannot read the operator files" in err
+    assert "UnicodeDecodeError" in err
+
+
 def _cli_common(tmp_path):
     """A db, valid operator files, and a config that does NOT exist — the
     DB-side checks must fire before the config is read, so a config-first
