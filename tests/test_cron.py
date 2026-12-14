@@ -321,8 +321,11 @@ class TestNextFireWallClockSkips:
 
     The arithmetic resets `fold`, so correctness must not ride on a carried
     flag: the loop re-derives local fields fresh each iteration and the guard
-    compares real time. These cases pin the exact instants the skips produce
-    across DST. A future change that moves any pinned instant is a behaviour
+    compares real time. These cases pin the exact instants the hour skip
+    produces across the fall-back (both passes) and that seconds do not
+    survive the search start; the spring-forward side is pinned in TestDST.
+    The pinned instants are checked against hand-computed zoneinfo
+    conversions. A future change that moves any pinned instant is a behaviour
     change, not a refactor.
     """
 
