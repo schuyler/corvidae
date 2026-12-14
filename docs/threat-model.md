@@ -2515,32 +2515,40 @@ result.
 ### 35. The compaction summary fingerprint logs conversation text at INFO (#1485)
 
 `CompactionPlugin.resolve_compaction` logs a "compaction summary fingerprint"
-line at INFO after every successful compaction. Its `summary_head` extra is
-the first 200 characters of the model-written summary — the first INFO log
-line to carry conversation-derived text into `state/corvidae.log`; the INFO
-lines before it carry ids, counts and hashes.
+line at INFO after every non-empty generated summary. Its `summary_head`
+extra is the first 200 characters of the model-written summary — the 2026-12-13
+review characterized it as the first INFO log line to carry conversation-derived
+text into `state/corvidae.log`; spot-checked 00:05 PST, a grep of
+`logger.info` extras across `corvidae/` found no other INFO line carrying
+conversation-derived text (ids, counts, names and config values only).
 
-**What is stored, and where.** One line per successful compaction in the
-runtime log: the channel id, the summary's character count, its sha256, and up
-to 200 characters of summary text. The summary is model-written prose over the
+**What is stored, and where.** One line per non-empty generated summary in
+the runtime log — the line fires before the role decision and before the
+persistence hook, so it records generation, not a completed compaction: the
+channel id, the summary's character count, its sha256, and up to 200
+characters of summary text. The summary is model-written prose over the
 compacted window, so the head can contain anything the window held —
 including text a stranger sent to a channel. The full summary already has a
-durable home beside this line: `PersistencePlugin.on_compaction` writes every
-successful summary to `message_log` as a `summary` row. The fingerprint is a
+durable home beside this line when persistence is enabled (the hook fires only
+with a `pm`): `PersistencePlugin.on_compaction` writes every successful summary
+to `message_log` as a `summary` row. The fingerprint is a
 second, shorter copy at log verbosity — an instrument that makes a
 post-compaction belief about the summary a read rather than an inference, not
 the only copy of anything.
 
-**How it is bounded today.** 200 characters per line, and the line rate
-follows the compaction rate (the cooldown paces compactions), not the message
-rate. Plaintext at rest like the rest of the runtime logs; retention is the
+**How it is bounded today.** 200 characters per line (up to 800 bytes at
+4 B/code point, plus the 64-hex digest), and the line rate follows the
+compaction rate (the cooldown paces compactions), not the message rate. Plaintext at rest like the rest of the runtime logs; retention is the
 operator's log configuration, not something this line changes.
 
-**What it does not add.** No new tool, no new hook, no new egress: the same
-text already reaches the model endpoint as part of the prompt (finding 12),
-and the summary itself already persists to `message_log`. The added cost is
-the head copy and the whole-text hash in the log — recorded rather than
-mitigated.
+**What it does not add.** No new tool, no new hook, no new egress: the head
+is model-written prose derived from window content that already reached the
+model endpoint as part of the prompt (finding 12), and the summary itself
+already persists to `message_log`. The added cost is the head copy and the
+whole-text hash in the log — and the whole-text hash is unsalted: with log
+access, anyone who can guess or partially enumerate summary text holds a
+confirmation oracle (a correct guess reproduces the digest). Recorded rather
+than mitigated.
 
 **What an operator can do.** Set the `corvidae.compaction` logger level above
 INFO to drop the line entirely (fingerprint and head together — the hash and

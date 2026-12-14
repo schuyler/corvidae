@@ -446,11 +446,12 @@ class TestARaisingSiblingDoesNotStopCompaction:
 
 
 class TestSummaryFingerprint:
-    """corvidae#1485: every successful summary leaves a fingerprint (chars,
-    sha256, head) in the runtime log, so a post-compaction belief about what
-    it said is a read rather than an inference. The summary text itself stays
-    recoverable — persistence writes every successful summary to message_log
-    as a `summary` row — the fingerprint is an instrument, not the only copy."""
+    """corvidae#1485: every non-empty generated summary leaves a fingerprint
+    (chars, sha256, head) in the runtime log, so a post-compaction belief
+    about what it said is a read rather than an inference. The summary text
+    itself stays recoverable — persistence writes every successful summary to
+    message_log as a `summary` row — the fingerprint is an instrument, not
+    the only copy."""
 
     async def test_fingerprint_logged_after_summary_generation(self, caplog):
         import hashlib
@@ -548,3 +549,46 @@ class TestSummaryFingerprint:
             summary_text.encode(errors="surrogatepass")
         ).hexdigest()
         assert rec.summary_chars == len(summary_text)
+        # The stated harm was "the cooldown is never set" — pin it. Success
+        # records the message count and clears any failure cooldown
+        # (compaction.py, the block after replace_with_summary).
+        assert conv.channel_id in plugin._last_compaction_msg_count
+        assert conv.channel_id not in plugin._last_failed_compaction
+
+    async def test_fingerprint_line_lands_with_the_surrogate_escaped(self, tmp_path):
+        # The write side, deployment-accurate: StructuredFormatter renders
+        # extras with repr(), which escapes a lone surrogate to the literal
+        # "\ud83d" text — so the strict UTF-8 file handler writes the line
+        # instead of dropping it (probe 00:05 PST), and the fingerprint
+        # survives precisely for the anomalous summary.
+        import logging
+
+        from corvidae.compaction import CompactionPlugin
+        from corvidae.logging import StructuredFormatter
+
+        plugin = CompactionPlugin(pm=None)
+        conv = ContextWindow("chan1")
+        conv.system_prompt = ""
+        conv.messages = [{"role": "user", "content": "a" * 35} for _ in range(10)]
+        log_path = tmp_path / "runtime.log"
+        lg = logging.getLogger("corvidae.compaction")
+        handler = logging.FileHandler(log_path, encoding="utf-8")
+        handler.setFormatter(StructuredFormatter("%(message)s"))
+        lg.addHandler(handler)
+        lg.setLevel(logging.INFO)
+        try:
+            summary_text = "emoji probe \ud83d lone surrogate tail"
+            with patch.object(
+                plugin, "_view_summary", AsyncMock(return_value=summary_text)
+            ):
+                compacted = await plugin.resolve_compaction(
+                    channel=_make_channel(), conversation=conv, max_tokens=50
+                )
+            assert compacted is True
+        finally:
+            lg.removeHandler(handler)
+            handler.close()
+        content = log_path.read_text(encoding="utf-8")
+        assert "compaction summary fingerprint" in content
+        assert "\\ud83d" in content    # the escaped form
+        assert "\ud83d" not in content  # no raw surrogate reached the file

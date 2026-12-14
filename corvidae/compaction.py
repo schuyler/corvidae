@@ -379,13 +379,16 @@ class CompactionPlugin(CorvidaePlugin):
             self._last_failed_compaction[channel_id] = time.monotonic()
             return None
 
-        # #1485: fingerprint every successful summary into the runtime log so
-        # a post-compaction belief about what it said is a read, not an
-        # inference. The summary itself stays recoverable — PersistencePlugin
-        # writes every successful summary to message_log as a `summary` row
-        # (persistence.py, on_compaction); this line is an instrument, not the
-        # only copy. The head is conversation-derived text at INFO: see
-        # docs/threat-model.md finding 35.
+        # #1485: fingerprint every non-empty generated summary into the
+        # runtime log so a post-compaction belief about what it said is a
+        # read, not an inference. The summary itself stays recoverable —
+        # PersistencePlugin writes every successful summary to message_log as
+        # a `summary` row (persistence.py, on_compaction); this line is an
+        # instrument, not the only copy. The head is conversation-derived
+        # text at INFO: see docs/threat-model.md finding 35. The digest is
+        # over surrogatepass bytes: a verifier recomputing from a UTF-8
+        # sanitized copy (surrogates combined or replaced by U+FFFD) gets a
+        # different digest.
         logger.info(
             "compaction summary fingerprint",
             extra={
