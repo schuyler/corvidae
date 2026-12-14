@@ -389,8 +389,9 @@ class CompactionPlugin(CorvidaePlugin):
         # `pm is None`; the persistence hook not registered; or the write
         # failing — the ahook wrapper is fail-soft, #1094/#1097), this
         # line is all the runtime log carries of that summary: head,
-        # count and digest, and no more. The head is conversation-derived text at INFO: see
-        # docs/threat-model.md finding 35. The digest is over
+        # count and digest, and no more. The head is conversation-derived
+        # text at INFO: see docs/threat-model.md finding 35. The digest is
+        # over
         # surrogatepass-encoded bytes: a plain .encode() raises on any
         # surrogate code point, and any change to the text before encoding
         # changes the digest — the convention matters only when the text

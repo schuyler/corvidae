@@ -2533,9 +2533,10 @@ home beside this line when the persistence hook is registered and its
 write succeeds: `PersistencePlugin.on_compaction` writes every summary it
 receives to `message_log` as a `summary` row (one atomic INSERT). The
 fingerprint is a second, shorter trace at log verbosity when the
-persistence write lands, and the only one when it does not; either way it
-makes a post-compaction belief about what was generated a read rather than
-an inference.
+persistence write lands, and the only one in the runtime log when it does
+not; either way the summary's head and identity are a read rather than an
+inference — beyond the head, the digest confirms an exact guess and
+nothing less.
 
 **How it is bounded today.** Up to 200 code points in `summary_head` —
 ≈800 bytes in UTF-8, more once the formatter escapes non-printables
@@ -2544,7 +2545,7 @@ an inference.
 `\UXXXXXXXX` above; on the current formatter path — repr() once, the
 text handler writing the string as-is — the escaped head is bounded at
 2002 bytes, repr's two quote characters included), plus the 64-hex
-digest — and the line rate follows the compaction rate (the cooldown paces
+digest and the code-point count — and the line rate follows the compaction rate (the cooldown paces
 compactions), not the message rate. The head is written in the structured
 formatter's repr() rendering,
 which escapes non-printables (a lone surrogate becomes the 6-character text
@@ -2558,9 +2559,9 @@ configuration, not something this line changes.
 is model-written prose derived from window content that already reached the
 model endpoint as part of the prompt (finding 12), and the summary itself
 persists to `message_log` when that write lands (above). In the failure
-branch — the write not landed — the head is the only copy of that text in
-the runtime log, bounded the same way (≤200 code points, log verbosity,
-same handler). The added cost is the head copy and the whole-text hash in
+branch — the write not landed — the head is the only part of that text
+surviving in the runtime log, bounded the same way (≤200 code points, log
+verbosity, same handler). The added cost is the head copy and the whole-text hash in
 the log — and the whole-text hash is unsalted: with log
 access, anyone who can enumerate candidate summary text holds a
 confirmation oracle (a correct complete guess reproduces the digest — over
