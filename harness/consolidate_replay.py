@@ -109,12 +109,21 @@ async def _distinct_channels(db: aiosqlite.Connection) -> list[str]:
 
 def _load_config(config_path: Path) -> dict:
     """Read the agent.yaml at ``config_path``; ValueError names it when it
-    cannot be read."""
+    cannot be read, parsed, or is not a top-level mapping. An empty or null
+    document means "no config" and yields {} rather than failing."""
     try:
         with open(config_path) as f:
-            return yaml.safe_load(f) or {}
-    except OSError as e:
-        raise ValueError(f"cannot read config {config_path}: {e}") from e
+            data = yaml.safe_load(f)
+    except (OSError, yaml.YAMLError, UnicodeDecodeError) as e:
+        raise ValueError(f"cannot read or parse config {config_path}: {e}") from e
+    if data is None:  # an empty (or null) document means "no config"
+        data = {}
+    if not isinstance(data, dict):
+        raise ValueError(
+            f"invalid config {config_path}: top-level YAML must be a mapping, "
+            f"got {type(data).__name__}"
+        )
+    return data
 
 
 def _build_client(config: dict, config_path: Path) -> LLMClient:
