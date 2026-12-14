@@ -28,6 +28,7 @@ Algorithm:
     10. Return True.
 """
 
+import hashlib
 import logging
 import time
 from typing import TYPE_CHECKING
@@ -377,6 +378,40 @@ class CompactionPlugin(CorvidaePlugin):
             )
             self._last_failed_compaction[channel_id] = time.monotonic()
             return None
+
+        # #1485: fingerprint every non-empty generated summary into the
+        # runtime log so a post-compaction belief about what it said is a
+        # read, not an inference. The summary has a second home when the
+        # persistence write succeeds — PersistencePlugin writes every
+        # summary it receives to message_log as a `summary` row
+        # (persistence.py, on_compaction, one atomic INSERT); when that
+        # write does not happen (no plugin manager at the call site,
+        # `pm is None`; the persistence hook not registered; or the write
+        # failing — the ahook wrapper is fail-soft, #1094/#1097), this
+        # line is all the runtime log carries of that summary: head,
+        # count and digest, and no more. The head is conversation-derived
+        # text at INFO: see docs/threat-model.md finding 35. The digest is
+        # over
+        # surrogatepass-encoded bytes: a plain .encode() raises on any
+        # surrogate code point, and any change to the text before encoding
+        # changes the digest — the convention matters only when the text
+        # holds surrogates (strict and surrogatepass produce identical
+        # bytes otherwise).
+        logger.info(
+            "compaction summary fingerprint",
+            extra={
+                "channel_id": channel_id,
+                "summary_chars": len(summary_text),
+                # surrogatepass: a lone surrogate from the LLM wire (JSON
+                # "\ud83d") would raise UnicodeEncodeError here — after the
+                # summary call, outside the try block — and the cooldown
+                # would never be set (provenance.py encodes the same way).
+                "summary_sha256": hashlib.sha256(
+                    summary_text.encode(errors="surrogatepass")
+                ).hexdigest(),
+                "summary_head": summary_text[:200],
+            },
+        )
 
         # The summary is normally an assistant message. If the retained tail
         # holds no user message (a long tool loop), render it as user

@@ -2512,6 +2512,68 @@ media) reaches the model as an image, so text drawn in it is an injection
 carrier that the model's description brings back into the window as a tool
 result.
 
+### 35. The compaction summary fingerprint logs conversation text at INFO (#1485)
+
+`CompactionPlugin.resolve_compaction` logs a "compaction summary fingerprint"
+line at INFO after every non-empty generated summary. Its `summary_head`
+extra is the first 200 code points of the model-written summary — the 2026-12-13
+review characterized it as the first INFO log line to carry conversation-derived
+text into `state/corvidae.log`; not re-verified repo-wide for this entry (the
+review's grep swept `logger.info` extras; text carried in message format
+strings was not covered).
+
+**What is stored, and where.** One line per non-empty generated summary in
+the runtime log — the line fires before the role decision and before the
+persistence hook, so it records generation, not a completed compaction: the
+channel id, the summary's code-point count, its sha256, and up to 200
+code points of summary text. The summary is model-written prose over the
+compacted window, so the head can contain anything the window held —
+including text a stranger sent to a channel. The full summary already has a
+home beside this line when the persistence hook is registered and its
+write succeeds: `PersistencePlugin.on_compaction` writes every summary it
+receives to `message_log` as a `summary` row (one atomic INSERT). The
+fingerprint is a second, shorter trace at log verbosity when the
+persistence write lands, and the only one in the runtime log when it does
+not; either way the summary's head and count are a read rather than an
+inference — the digest beyond them confirms an exact guess and nothing
+less.
+
+**How it is bounded today.** Up to 200 code points in `summary_head` —
+≈800 bytes in UTF-8, more once the formatter escapes non-printables
+(2–10 bytes per escaped code point depending on the escape form:
+`\n`-style two-character, `\xXX` below U+0100, `\uXXXX` for BMP,
+`\UXXXXXXXX` above; on the current formatter path — repr() once, the
+text handler writing the string as-is — the escaped head is bounded at
+2002 bytes, repr's two quote characters included), plus the 64-hex
+digest and the code-point count — and the line rate follows the compaction rate (the cooldown paces
+compactions), not the message rate. The head is written in the structured
+formatter's repr() rendering,
+which escapes non-printables (a lone surrogate becomes the 6-character text
+`\ud83d`); a formatter change that stops escaping would drop the line for
+summaries holding surrogates — logging's handleError swallows the write error,
+so compaction is unaffected and only the fingerprint is lost. Plaintext at
+rest like the rest of the runtime logs; retention is the operator's log
+configuration, not something this line changes.
+
+**What it does not add.** No new tool, no new hook, no new egress: the head
+is model-written prose derived from window content that already reached the
+model endpoint as part of the prompt (finding 12), and the summary itself
+persists to `message_log` when that write lands (above). In the failure
+branch — the write not landed — the head is the only part of that text
+surviving in the runtime log, bounded the same way (≤200 code points, log
+verbosity, same handler). The added cost is the head copy and the whole-text hash in
+the log — and the whole-text hash is unsalted: with log
+access, anyone who can enumerate candidate summary text holds a
+confirmation oracle (a correct complete guess reproduces the digest — over
+surrogatepass-encoded bytes, the convention recorded in the code comment at
+the log site; the natural plain `.encode()` raises on text holding
+surrogates). Recorded rather than mitigated.
+
+**What an operator can do.** Set the `corvidae.compaction` logger level above
+INFO to drop the line entirely (fingerprint and head together — the hash and
+the text head are one record), or delete and rotate `state/corvidae.log` with
+the usual log tooling.
+
 ## Privilege separation
 
 There isn't any. Transports, the LLM loop, tool execution, the SQLite
