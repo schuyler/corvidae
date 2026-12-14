@@ -1,15 +1,15 @@
 # Contributing
 
-Corvidae is a personal agent daemon — README.md covers what it does. This page covers how to change it safely. It is a personal project: interfaces and config keys change without warning, so when this file and the code disagree, the code is the record and this file is a bug.
+Corvidae is a personal agent daemon — README.md covers what it does. This page covers how to change it safely. It is a personal project: interfaces and config keys change without warning, so when this file and the code disagree, the code is the record and this file is a bug; when this page and AGENTS.md disagree, AGENTS.md is the record.
 
 ## Ground rules
 
-- Work on a branch in a worktree cut from `main`. Core changes land through a PR — never a direct push.
-- Tests first: write the failing test, watch it fail for the right reason, then fix. One commit = one verified state.
-- Commit messages name what they touch. Three shapes appear in history and all are sanctioned: an area prefix (`harness:`, `rss:`), a conventional type with optional scope (`tests:`, `fix(cognition):`, `docs(plugin-guide):`), or the changed file itself (`CONTRIBUTING:`). The PR body carries the issue reference.
-- Stage explicit paths, never `git add -A` — a checkout is shared ground, and another lane's in-flight work lives in the same tree.
+- Work on a branch in a worktree cut from `main`. Changes land through a PR — never a direct push.
+- Tests first: write the failing test, watch it fail for the right reason, then fix — the red observation stays local; one commit = one verified state, test and fix landing together.
+- Commit messages name what they touch. History uses two sanctioned shapes: an area prefix (`tests:`, `memory:`, `cognition:`, `harness:`, `rss:`) or a Conventional Commit type with optional scope (`docs:`, `fix(cognition):`, `test:`, `feat:`). The PR body carries the issue reference.
+- Stage explicit paths, never `git add -A` — worktrees sit beside the main tree and a sweep commits them as gitlinks; read `git status --porcelain` first.
 - Merging is AGENTS.md's Merging section's rule, not this page's: no agent self-certifies and merges, a review verdict is admissibility and not permission, and docs-only changes carry an author-merge path once the reviews they need have passed.
-- A blind review runs before merge — a fresh-context reviewer over the diff, checking what tests do not catch: PRD violations, API inconsistencies, interactions between changes. AGENTS.md owns which changes need one; the PR body records the determination. A verdict names the head it covers: one posted over an earlier head does not cover a later one unless the difference is only non-blocking fixes.
+- A blind review runs before merge where AGENTS.md requires one — a fresh-context reviewer over the diff, checking what tests do not catch: PRD violations, API inconsistencies, interactions between changes. The PR body records the determination. A verdict names the head it covers: one posted over an earlier head does not cover a later one unless the difference is only non-blocking fixes.
 
 ## Setup and tests
 
@@ -39,4 +39,4 @@ They hit the live LLM endpoint agent.yaml names — it may point at a local serv
 2. Branch and worktree from `main`; tests first (red, green, refactor).
 3. Update docs when the change alters documented behavior.
 4. Open a PR referencing the issue. Use `Closes #N` on its own line only when the PR satisfies the issue wholly — GitHub then closes it on merge; otherwise use `Refs #N` and close the issue by hand after merge, linking the PR.
-5. Answer review feedback on the PR; the blind review round runs before merge (AGENTS.md), and before merging the last verdict must name the PR's current head — or an earlier head that differs only by non-blocking fixes.
+5. Answer review feedback on the PR; the blind review round runs before merge per AGENTS.md, which owns which changes need one, what the PR body records, and the verdict's head coverage — § Merging states the pre-merge confirmation.
