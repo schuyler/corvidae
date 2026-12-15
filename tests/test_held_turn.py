@@ -704,7 +704,9 @@ class TestStaleLateArrivalAtAgentLevel:
 
         # The stale answer lands: dropped against the fresher held batch.
         with caplog.at_level(logging.WARNING):
-            await clock.advance(55)
+            # The stale answer's 60 s sleep started at t0; the allowance
+            # advance above consumed DEFAULT_MINIMUM of it.
+            await clock.advance(60 - DEFAULT_MINIMUM)
             await drain(plugin, channel)
         warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
         assert any(
