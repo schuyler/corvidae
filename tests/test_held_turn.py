@@ -623,3 +623,110 @@ class TestMidCall:
         assert [m for m in context_rows(channel) if "an old fact" in m["content"]] == []
         warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
         assert any(channel.id in w and "src" in w for w in warnings), warnings
+
+
+# ---------------------------------------------------------------------------
+# #1218 at the agent level: a stale late arrival is dropped, not held
+# ---------------------------------------------------------------------------
+
+
+class AdmittedSpy:
+    """Records every on_held_admitted event as a dict."""
+
+    def __init__(self) -> None:
+        self.events: list[dict] = []
+
+    @hookimpl
+    async def on_held_admitted(self, channel, source, trace_id, admitted_keys, duplicate_keys):
+        self.events.append({
+            "channel": channel, "source": source, "trace_id": trace_id,
+            "admitted": list(admitted_keys), "duplicate": list(duplicate_keys),
+        })
+
+
+class TestStaleLateArrivalAtAgentLevel:
+    async def test_b_then_a_the_stale_late_arrival_is_dropped_at_the_agent_level(
+        self, env, H, caplog
+    ):
+        """#1218/#1468, B-then-A through a real Agent: turn "one"'s slow
+        retrieval (gather started at t0) is still in flight when turn "two"
+        holds a fresher batch from the same source (its gather started later,
+        mid-call); the stale answer lands after both and must be dropped —
+        the fresher batch is the one admitted at the result turn, the dropped
+        arrival closes its records with empty keys, and the WARNING names the
+        source and both trace ids.
+
+        This is the direction that pins the agent's gather_started wiring at
+        both hold_contribution call sites: with stamps unknown or equal the
+        store falls back to replacing, which the fresher-arrival direction
+        cannot tell apart from a severed wire — only a dropped stale arrival
+        distinguishes them.
+        """
+        plugin, channel, db, clock = env
+        late_delay = 60.0  # turn 2's retrieval sleeps this long before landing
+        assert late_delay > DEFAULT_MINIMUM, "the stale arrival must outlast the allowance"
+        source = Source(clock, [
+            (0, None),                                                # turn 1: the tool turn
+            (late_delay, H.Contribution("src", ["a stale fact"])),   # turn 2 "one": late
+            (0, H.Contribution("src", ["a fresh fact"])),            # turn 3 "two": held
+        ])
+        plugin.pm.register(source, name="src_plugin")
+        spy = AdmittedSpy()
+        plugin.pm.register(spy, name="held_spy")
+        release = slow_tool_setup(plugin)
+        script(
+            plugin, slow_call(), _make_text_response("first interleave"),
+            _make_text_response("second interleave"),
+            _make_text_response("after the tool"),
+        )
+
+        # Turn 1: the tool call goes outstanding and stays outstanding.
+        await asyncio.wait_for(await send(plugin, channel, "use the tool"), 1)
+
+        # Turn 2 ("one"): its gather stamps at t0 and its answer sleeps 60;
+        # the offers poll guarantees the stamp lands before any advance.
+        await plugin.on_message(
+            channel=channel, sender="user", text="one", trace_id="trace-one"
+        )
+        drained = asyncio.create_task(drain(plugin, channel))
+        for _ in range(1000):
+            if source.offers >= 2:
+                break
+            await asyncio.sleep(0.001)
+        assert source.offers >= 2, source.offers
+        await clock.advance(DEFAULT_MINIMUM)
+        await asyncio.wait_for(drained, 1)
+
+        # Turn 3 ("two"): mid-call, answers at once, held with a later stamp.
+        await plugin.on_message(
+            channel=channel, sender="user", text="two", trace_id="trace-two"
+        )
+        await asyncio.wait_for(drain(plugin, channel), 1)
+        assert source.offers >= 3, source.offers
+
+        # The stale answer lands: dropped against the fresher held batch.
+        with caplog.at_level(logging.WARNING):
+            # The stale answer's late_delay sleep started at t0; the
+            # allowance advance above consumed DEFAULT_MINIMUM of it.
+            await clock.advance(late_delay - DEFAULT_MINIMUM)
+            await asyncio.wait_for(drain(plugin, channel), 1)
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert any(
+            "src" in w and "trace-one" in w and "trace-two" in w for w in warnings
+        ), warnings
+
+        # The result turn admits the fresher batch; the dropped one never lands.
+        release.set()
+        await settle_all(plugin, channel)
+        assert "a fresh fact" in prompt_text(plugin, 3)
+        assert "a stale fact" not in prompt_text(plugin, 3)
+        assert [m for m in context_rows(channel) if "a stale fact" in m["content"]] == []
+        (row,) = [m for m in context_rows(channel) if "a fresh fact" in m["content"]]
+        assert isinstance(row.get("_db_id"), int)
+        assert [
+            (e["trace_id"], tuple(e["admitted"]), tuple(e["duplicate"]))
+            for e in spy.events
+        ] == [
+            ("trace-one", (), ()),                 # dropped: empty keys
+            ("trace-two", ("a fresh fact",), ()),  # the fresher batch: admitted
+        ], spy.events
