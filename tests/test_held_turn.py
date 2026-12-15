@@ -663,10 +663,11 @@ class TestStaleLateArrivalAtAgentLevel:
         distinguishes them.
         """
         plugin, channel, db, clock = env
+        late_delay = 60.0  # turn 2's retrieval sleeps this long before landing
         source = Source(clock, [
-            (0, None),                                       # turn 1: the tool turn
-            (60, H.Contribution("src", ["a stale fact"])),  # turn 2 "one": late
-            (0, H.Contribution("src", ["a fresh fact"])),   # turn 3 "two": held
+            (0, None),                                                # turn 1: the tool turn
+            (late_delay, H.Contribution("src", ["a stale fact"])),   # turn 2 "one": late
+            (0, H.Contribution("src", ["a fresh fact"])),            # turn 3 "two": held
         ])
         plugin.pm.register(source, name="src_plugin")
         spy = AdmittedSpy()
@@ -704,10 +705,10 @@ class TestStaleLateArrivalAtAgentLevel:
 
         # The stale answer lands: dropped against the fresher held batch.
         with caplog.at_level(logging.WARNING):
-            # The stale answer's 60 s sleep started at t0; the allowance
-            # advance above consumed DEFAULT_MINIMUM of it.
-            await clock.advance(60 - DEFAULT_MINIMUM)
-            await drain(plugin, channel)
+            # The stale answer's late_delay sleep started at t0; the
+            # allowance advance above consumed DEFAULT_MINIMUM of it.
+            await clock.advance(late_delay - DEFAULT_MINIMUM)
+            await asyncio.wait_for(drain(plugin, channel), 1)
         warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
         assert any(
             "src" in w and "trace-one" in w and "trace-two" in w for w in warnings
