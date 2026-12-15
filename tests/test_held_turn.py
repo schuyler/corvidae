@@ -664,6 +664,7 @@ class TestStaleLateArrivalAtAgentLevel:
         """
         plugin, channel, db, clock = env
         late_delay = 60.0  # turn 2's retrieval sleeps this long before landing
+        assert late_delay > DEFAULT_MINIMUM, "the stale arrival must outlast the allowance"
         source = Source(clock, [
             (0, None),                                                # turn 1: the tool turn
             (late_delay, H.Contribution("src", ["a stale fact"])),   # turn 2 "one": late
