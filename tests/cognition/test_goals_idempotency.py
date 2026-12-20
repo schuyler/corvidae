@@ -80,3 +80,31 @@ async def test_set_status_on_retired_goal_is_error(env):
     await env.tools["retire_goal"](1, "I concluded it.", _ctx=ctx)
     out = await env.tools["set_goal_status"](1, "open", _ctx=ctx)
     assert out.startswith("Error: no open goal #1"), out
+
+
+async def test_retire_reapply_memory_id_none_is_specimen(env):
+    """The crash window (record written, UPDATE never ran): the goal row says
+    retired with memory_id NULL — a retrying caller gets the specimen message,
+    not a bare error and not an invented record id."""
+    ctx = ctx_for(env.channel)
+    await add_message(env, env.channel.id, "specimen setup")
+    await env.tools["add_goal"]("Find the kestrel nest", _ctx=ctx)
+    await env.tools["retire_goal"](1, "I concluded the nest is gone.", _ctx=ctx)
+    # simulate the crash window: the record link cleared, retired_at kept
+    await env.db.execute("UPDATE goals SET memory_id = NULL WHERE id = 1")
+    await env.db.commit()
+    out = await env.tools["retire_goal"](1, "I concluded the nest is gone.", _ctx=ctx)
+    assert "already retired" in out, out
+    assert "no-op" in out, out
+    assert "no record row" in out, f"the specimen branch must name itself: {out}"
+
+
+async def test_retire_reapply_blank_conclusion_validates_first(env):
+    """Input validation precedes the no-op branch: a retry carrying an empty
+    conclusion gets the conclusion error, not an evidence message."""
+    ctx = ctx_for(env.channel)
+    await add_message(env, env.channel.id, "blank setup")
+    await env.tools["add_goal"]("Find the kestrel nest", _ctx=ctx)
+    await env.tools["retire_goal"](1, "I concluded the nest is gone.", _ctx=ctx)
+    out = await env.tools["retire_goal"](1, "   ", _ctx=ctx)
+    assert out.startswith("Error: conclusion is empty"), out
