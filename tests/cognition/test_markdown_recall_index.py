@@ -16,6 +16,7 @@ from corvidae.persistence import DEFAULT_BUSY_TIMEOUT_MS
 
 with optional_extra("corvidae_cognition"):
     from corvidae_cognition.markdown_recall.index import (
+        EMBED_BATCH_SIZE,
         Hit,
         MarkdownIndex,
         _EncoderIdentity,
@@ -718,3 +719,125 @@ async def test_busy_timeout_ms_is_configurable_per_writer(tmp_path):
         assert row[0] == 3333
     finally:
         await db.close()
+
+
+# ---------------------------------------------------------------------------
+# corvidae#1488: bounded document-embedding requests, searches that don't wait
+# on reconcile's embedding calls, and re-embedding only changed chunks
+# ---------------------------------------------------------------------------
+
+def _journal(sections: int, extra: str = "") -> str:
+    body = "".join(f"## S{i}\n\nbody number {i} unique words\n\n" for i in range(sections))
+    return "# J\n\n" + body + extra
+
+
+class RecordingEmbed(FakeEmbed):
+    """Records the texts of each document embed call; ``fail_on`` makes a call
+    raise when any of its texts contains that marker."""
+
+    def __init__(self, dim: int = 8) -> None:
+        super().__init__(dim)
+        self.batches: list[list[str]] = []
+        self.fail_on: str | None = None
+
+    async def embed(self, texts: list[str], kind: str = "document"):
+        self.batches.append(list(texts))
+        if self.fail_on and any(self.fail_on in t for t in texts):
+            raise RuntimeError("embedding server unavailable")
+        return await super().embed(texts, kind)
+
+
+async def _vectorless_chunks(index: MarkdownIndex) -> tuple[int, int]:
+    """(chunk rows, chunk rows with no vector)."""
+    db = index._db
+    async with db.execute("SELECT count(*) FROM chunks") as c:
+        total = (await c.fetchone())[0]
+    async with db.execute(
+        "SELECT count(*) FROM chunks c LEFT JOIN chunks_vec v ON v.rowid = c.rowid "
+        "WHERE v.rowid IS NULL"
+    ) as c:
+        return total, (await c.fetchone())[0]
+
+
+@pytest.mark.skipif(not _vec_importable(), reason="sqlite-vec not installed")
+async def test_a_large_file_is_embedded_in_bounded_requests(tmp_path):
+    index, _, _ = await make_index(tmp_path, {"a.md": _journal(40)})
+    embed = RecordingEmbed()
+    index._get_client = lambda: embed
+    await index.reconcile()
+    total, vectorless = await _vectorless_chunks(index)
+    assert total > EMBED_BATCH_SIZE
+    assert len(embed.batches) > 1, f"one request carried the file: {len(embed.batches)}"
+    assert max(len(b) for b in embed.batches) <= EMBED_BATCH_SIZE, [len(b) for b in embed.batches]
+    assert vectorless == 0
+    await index.close()
+
+
+async def test_search_does_not_wait_for_a_reconcile_embedding_call(tmp_path):
+    import asyncio
+
+    index, _, _ = await make_index(tmp_path, {"a.md": "# A\n\nalpha beta gamma"})
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class BlockingEmbed(FakeEmbed):
+        async def embed(self, texts, kind="document"):
+            if kind == "document":
+                entered.set()
+                await release.wait()
+            return await super().embed(texts, kind)
+
+    index._get_client = lambda: BlockingEmbed()
+    reconcile = asyncio.create_task(index.reconcile())
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        try:
+            await asyncio.wait_for(index.search("alpha", k=3), timeout=1)
+        except asyncio.TimeoutError:
+            pytest.fail("search() waited on the reconcile's blocked embedding call")
+    finally:
+        release.set()
+        await reconcile
+    await index.close()
+
+
+@pytest.mark.skipif(not _vec_importable(), reason="sqlite-vec not installed")
+async def test_reindexing_a_changed_file_embeds_only_new_chunks(tmp_path):
+    index, root, _ = await make_index(tmp_path, {"a.md": _journal(10)})
+    embed = RecordingEmbed()
+    index._get_client = lambda: embed
+    await index.reconcile()
+    total_before, _ = await _vectorless_chunks(index)
+    embed.batches.clear()
+    root.joinpath("a.md").write_text(_journal(10, "## New\n\nfresh appended entry\n"))
+    await index.reconcile()
+    sent = [t for b in embed.batches for t in b]
+    total, vectorless = await _vectorless_chunks(index)
+    assert total == total_before + 1
+    assert len(sent) == 1 and "fresh appended entry" in sent[0], sent
+    assert vectorless == 0
+    await index.close()
+
+
+@pytest.mark.skipif(not _vec_importable(), reason="sqlite-vec not installed")
+async def test_a_failed_batch_is_the_only_one_retried(tmp_path):
+    from corvidae_cognition.markdown_recall.chunking import chunk_page
+
+    content = _journal(40)
+    index, _, _ = await make_index(tmp_path, {"a.md": content})
+    embed = RecordingEmbed()
+    index._get_client = lambda: embed
+    second_batch = [c["text"] for c in chunk_page("a.md", content)[EMBED_BATCH_SIZE:]]
+    embed.fail_on = "number 35 "
+    await index.reconcile()
+    _, vectorless = await _vectorless_chunks(index)
+    assert vectorless == len(second_batch), "the failed batch should be the only gap"
+
+    embed.fail_on = None
+    embed.batches.clear()
+    await index.reconcile()
+    sent = [t for b in embed.batches for t in b]
+    assert sorted(sent) == sorted(second_batch), (len(sent), len(second_batch))
+    _, vectorless = await _vectorless_chunks(index)
+    assert vectorless == 0
+    await index.close()
