@@ -90,7 +90,9 @@ async def test_retire_reapply_memory_id_none_is_specimen(env):
     await add_message(env, env.channel.id, "specimen setup")
     await env.tools["add_goal"]("Find the kestrel nest", _ctx=ctx)
     await env.tools["retire_goal"](1, "I concluded the nest is gone.", _ctx=ctx)
-    # simulate the crash window: the record link cleared, retired_at kept
+    # the defensive state: a retired row with its record link cleared (manual
+    # surgery, partial migration, or a future bug). The crash window proper
+    # (record written, UPDATE never ran) leaves retired_at NULL -> legacy path.
     await env.db.execute("UPDATE goals SET memory_id = NULL WHERE id = 1")
     await env.db.commit()
     out = await env.tools["retire_goal"](1, "I concluded the nest is gone.", _ctx=ctx)
