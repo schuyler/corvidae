@@ -8,6 +8,7 @@ the ``before_compose`` contribution, which ``test_recall_contribution.py`` pins
 for a folder with hits).
 """
 
+import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,6 +26,11 @@ from corvidae.channel import Channel
 from corvidae.context import ContextWindow
 from corvidae.hooks import create_plugin_manager, install_plugin_hookspecs
 from corvidae.persistence import PersistencePlugin, init_db
+
+# These tests force the vector path on, which imports sqlite-vec.
+requires_vec = pytest.mark.skipif(
+    importlib.util.find_spec("sqlite_vec") is None, reason="sqlite-vec not installed"
+)
 
 
 def write_folder(root: Path, files: dict[str, str]) -> None:
@@ -288,6 +294,7 @@ async def test_single_root_backward_compat(build, tmp_path):
     await env.source.on_stop()
 
 
+@requires_vec
 async def test_a_failed_embedding_leaves_the_file_unsettled(build, tmp_path, monkeypatch):
     """#1203: a file whose vectors failed must not be recorded as settled.
 
@@ -320,6 +327,7 @@ async def test_a_failed_embedding_leaves_the_file_unsettled(build, tmp_path, mon
     monkeypatch.setattr(index, "_embed", failing)
     monkeypatch.setattr(index, "_vec_available", True)
     monkeypatch.setattr(index, "_replace_file_chunks", capture)
+    await db.execute("CREATE TABLE IF NOT EXISTS chunks_vec (rowid INTEGER PRIMARY KEY, embedding BLOB)")
 
     data = (root / "a.md").read_bytes()
     st = (root / "a.md").stat()
@@ -332,6 +340,7 @@ async def test_a_failed_embedding_leaves_the_file_unsettled(build, tmp_path, mon
     )
 
 
+@requires_vec
 async def test_a_healthy_reconcile_retries_a_file_whose_batch_failed(
     build, tmp_path, monkeypatch
 ):
@@ -354,6 +363,9 @@ async def test_a_healthy_reconcile_retries_a_file_whose_batch_failed(
 
     async def capture(db_, path, size, mtime_ns, content_hash, chunks, vectors):
         calls["hash"].append(content_hash)
+        # Drop the file's chunk rows, as the real method does: stale vectorless
+        # rows left behind would send the repair sweep back to this file.
+        await db_.execute("DELETE FROM chunks WHERE path=?", (path,))
         await db_.execute(
             "INSERT OR REPLACE INTO manifest (path, size, mtime_ns, content_hash, "
             "chunk_count) VALUES (?, ?, ?, ?, ?)",
@@ -363,6 +375,7 @@ async def test_a_healthy_reconcile_retries_a_file_whose_batch_failed(
 
     monkeypatch.setattr(index, "_vec_available", True)
     monkeypatch.setattr(index, "_replace_file_chunks", capture)
+    await db.execute("CREATE TABLE IF NOT EXISTS chunks_vec (rowid INTEGER PRIMARY KEY, embedding BLOB)")
 
     async def failing(texts, kind):
         calls["embed"] += 1
@@ -386,6 +399,7 @@ async def test_a_healthy_reconcile_retries_a_file_whose_batch_failed(
     assert calls["hash"][-1] != "", "the successful batch settles the file"
 
 
+@requires_vec
 async def test_a_host_with_pre_existing_unembedded_chunks_heals(
     build, tmp_path, monkeypatch
 ):

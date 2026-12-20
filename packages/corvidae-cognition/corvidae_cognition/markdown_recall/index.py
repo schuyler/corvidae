@@ -4,8 +4,9 @@ A SQLite file (sqlite-vec vec0 + FTS5) that mirrors a folder of markdown
 files. The files are the source of truth; the index is a cheap-to-rebuild
 cache.
 
-``reconcile()`` walks the folder, hashes what changed, re-chunks and re-embeds
-the new/edited files, and replaces each file's index rows in one transaction.
+``reconcile()`` walks the folder, hashes what changed, re-chunks the new/edited
+files, embeds the chunk texts that have no stored vector, and replaces each
+file's index rows in one transaction.
 It is idempotent and safe: an unreadable root, or a walk that finds zero files
 while the manifest holds many (an unmounted folder), aborts and keeps the old
 index rather than looking like mass deletion.
@@ -46,6 +47,9 @@ RRF_C = 60
 # How many rows each side overfetches before fusion, so the fused top-k is
 # not starved when the two rankings disagree.
 OVERFETCH = 3
+# Most texts sent in one document-embedding request, so a request finishes well
+# inside the client timeout however large the file (#1488).
+EMBED_BATCH_SIZE = 32
 
 # The chunker version stamped into the manifest meta: a change here (a new
 # vendored chunker) rebuilds the whole index, like an encoder change.
@@ -203,11 +207,12 @@ class MarkdownIndex:
         self._schema_ready = False
         self._vec_available = False
         self._encoder_mismatch = False
-        # A folder-level lock: the index is shared across channels, so
-        # reconcile and search serialize on it (not the mixin's per-channel
-        # single-flight).
         self._busy_timeout_ms = busy_timeout_ms
+        # Guards the shared connection: search and reconcile's database
+        # sections serialize on it, never across a document embedding call.
         self._lock = asyncio.Lock()
+        # One reconcile at a time (startup task and idle triggers).
+        self._reconcile_lock = asyncio.Lock()
 
     # -- connection + schema ------------------------------------------------
 
@@ -439,94 +444,103 @@ class MarkdownIndex:
     async def _embed(
         self, texts: list[str], kind: str
     ) -> list[list[float] | None]:
-        """Embed ``texts`` via the embedding stage; None on any failure."""
-        if not texts:
-            return []
-        try:
-            client = self._get_client()
-            vectors = await client.embed(texts, kind=kind)
-            return list(vectors)
-        except Exception:
-            logger.warning(
-                "markdown recall: embedding failed (%d texts, kind=%s); "
-                "the affected chunks stay un-embedded (FTS5-only for them)",
-                len(texts), kind, exc_info=True,
-            )
-            return [None] * len(texts)
+        """Embed ``texts`` in requests of at most ``EMBED_BATCH_SIZE``.
+
+        A request that fails yields None for its texts only; the rest still run.
+        """
+        out: list[list[float] | None] = []
+        for start in range(0, len(texts), EMBED_BATCH_SIZE):
+            batch = texts[start:start + EMBED_BATCH_SIZE]
+            try:
+                client = self._get_client()
+                out.extend(await client.embed(batch, kind=kind))
+            except Exception:
+                logger.warning(
+                    "markdown recall: embedding failed (%d texts, kind=%s); "
+                    "the affected chunks stay un-embedded (FTS5-only for them)",
+                    len(batch), kind, exc_info=True,
+                )
+                out.extend([None] * len(batch))
+        return out
 
     async def reconcile(self) -> None:
         """Rebuild the index to match the folder. Idempotent and safe.
 
         The walk is the truth. Unchanged files are skipped; new/edited files
-        are re-chunked, embedded outside the transaction, and their rows
-        replaced in one transaction; missing files are deleted. An unreadable
-        root, or a zero-file walk while the manifest holds many rows, aborts
-        and keeps the old index (an unmounted folder must not look like mass
-        deletion).
+        are re-chunked, their new chunk texts embedded outside the connection
+        lock, and their rows replaced in one transaction; missing files are
+        deleted. An unreadable root, or a zero-file walk while the manifest
+        holds many rows, aborts and keeps the old index (an unmounted folder
+        must not look like mass deletion).
         """
-        async with self._lock:
-            db = await self._ensure_schema()
-            if db is None:
-                return
-            files = self._walk()
-            if files is None:
-                logger.warning(
-                    "markdown recall: no roots readable (%s); kept the old index",
-                    self._roots,
-                )
-                return
-            async with db.execute("SELECT count(*) AS n FROM manifest") as cursor:
-                row = await cursor.fetchone()
-            manifest_count = row["n"] if row else 0
-            # An unmounted folder reads as zero files; that is not mass deletion.
-            if not files and manifest_count > 0:
-                logger.warning(
-                    "markdown recall: walk of %s found no files but the manifest "
-                    "holds %d; kept the old index (unmounted folder?)",
-                    self._roots, manifest_count,
-                )
-                return
+        async with self._reconcile_lock:
+            async with self._lock:
+                db = await self._ensure_schema()
+                if db is None:
+                    return
+                files = self._walk()
+                if files is None:
+                    logger.warning(
+                        "markdown recall: no roots readable (%s); kept the old index",
+                        self._roots,
+                    )
+                    return
+                async with db.execute("SELECT count(*) AS n FROM manifest") as cursor:
+                    row = await cursor.fetchone()
+                manifest_count = row["n"] if row else 0
+                # An unmounted folder reads as zero files; that is not mass deletion.
+                if not files and manifest_count > 0:
+                    logger.warning(
+                        "markdown recall: walk of %s found no files but the manifest "
+                        "holds %d; kept the old index (unmounted folder?)",
+                        self._roots, manifest_count,
+                    )
+                    return
 
-            # Per-root check: a present-but-empty root (transient unmount)
-            # must not prune its rows. Collect the set of "frozen" prefixes
-            # (manifest has entries, walk found none) and skip pruning for
-            # those prefixes while still applying the diff for present roots.
-            frozen_prefixes: set[str] = set()
-            if len(self._roots) > 1 and manifest_count > 0:
-                walk_prefixes = {
-                    p.split("/", 1)[0] for p in files if "/" in p
-                }
-                prefix_counts: dict[str, int] = {}
-                async with db.execute(
-                    "SELECT path FROM manifest"
-                ) as cursor:
-                    async for r in cursor:
-                        mp = r["path"]
-                        if "/" in mp:
-                            pfx = mp.split("/", 1)[0]
-                            prefix_counts[pfx] = prefix_counts.get(pfx, 0) + 1
-                for pfx, cnt in prefix_counts.items():
-                    if pfx not in walk_prefixes:
-                        logger.warning(
-                            "markdown recall: root %r has %d manifest entries "
-                            "but zero files in the walk; skipping prune for "
-                            "this prefix (transient unmount?)",
-                            pfx, cnt,
-                        )
-                        frozen_prefixes.add(pfx)
+                # Per-root check: a present-but-empty root (transient unmount)
+                # must not prune its rows. Collect the set of "frozen" prefixes
+                # (manifest has entries, walk found none) and skip pruning for
+                # those prefixes while still applying the diff for present roots.
+                frozen_prefixes: set[str] = set()
+                if len(self._roots) > 1 and manifest_count > 0:
+                    walk_prefixes = {
+                        p.split("/", 1)[0] for p in files if "/" in p
+                    }
+                    prefix_counts: dict[str, int] = {}
+                    async with db.execute(
+                        "SELECT path FROM manifest"
+                    ) as cursor:
+                        async for r in cursor:
+                            mp = r["path"]
+                            if "/" in mp:
+                                pfx = mp.split("/", 1)[0]
+                                prefix_counts[pfx] = prefix_counts.get(pfx, 0) + 1
+                    for pfx, cnt in prefix_counts.items():
+                        if pfx not in walk_prefixes:
+                            logger.warning(
+                                "markdown recall: root %r has %d manifest entries "
+                                "but zero files in the walk; skipping prune for "
+                                "this prefix (transient unmount?)",
+                                pfx, cnt,
+                            )
+                            frozen_prefixes.add(pfx)
+
+                rebuild = self._encoder_mismatch
+                # Current manifest: path -> (size, mtime_ns, content_hash).
+                current: dict[str, tuple[int, int, str]] = {}
+                if not rebuild:
+                    async with db.execute(
+                        "SELECT path, size, mtime_ns, content_hash FROM manifest"
+                    ) as cursor:
+                        async for r in cursor:
+                            current[r["path"]] = (
+                                r["size"], r["mtime_ns"], r["content_hash"]
+                            )
 
             # An encoder/chunker change rebuilds everything.
-            if self._encoder_mismatch:
+            if rebuild:
                 await self._rebuild_all(db, files)
                 return
-
-            # Current manifest: path -> (size, mtime_ns, content_hash).
-            current: dict[str, tuple[int, int, str]] = {}
-            async with db.execute(
-                "SELECT path, size, mtime_ns, content_hash FROM manifest"
-            ) as cursor:
-                async for r in cursor:
-                    current[r["path"]] = (r["size"], r["mtime_ns"], r["content_hash"])
 
             for path, (size, mtime_ns) in files.items():
                 prev = current.get(path)
@@ -545,19 +559,20 @@ class MarkdownIndex:
 
             # Missing files: in the manifest, not in the walk.
             # Skip frozen prefixes (transient unmount protection).
-            for path in set(current) - set(files):
-                if "/" in path:
-                    pfx = path.split("/", 1)[0]
-                    if pfx in frozen_prefixes:
-                        continue
-                await self._delete_file(db, path)
-            await db.commit()
+            async with self._lock:
+                for path in set(current) - set(files):
+                    if "/" in path:
+                        pfx = path.split("/", 1)[0]
+                        if pfx in frozen_prefixes:
+                            continue
+                    await self._delete_file(db, path)
+                await db.commit()
             await self._repair_missing_vectors(db, files)
 
     async def _repair_missing_vectors(
         self, db: aiosqlite.Connection, files: dict[str, tuple[int, int]]
     ) -> None:
-        """Re-embed the files whose chunks have no vector, then report (#1203).
+        """Re-embed the chunks that have no vector, then report (#1203).
 
         The sentinel this module writes only marks batches that fail from now
         on. Rows written before it carry their real hash and their walk stat, so
@@ -569,11 +584,12 @@ class MarkdownIndex:
         if not self._vec_available:
             return
         try:
-            async with db.execute(
-                "SELECT DISTINCT c.path FROM chunks c LEFT JOIN chunks_vec v "
-                "ON v.rowid = c.rowid WHERE v.rowid IS NULL"
-            ) as cursor:
-                paths = [r["path"] for r in await cursor.fetchall()]
+            async with self._lock:
+                async with db.execute(
+                    "SELECT DISTINCT c.path FROM chunks c LEFT JOIN chunks_vec v "
+                    "ON v.rowid = c.rowid WHERE v.rowid IS NULL"
+                ) as cursor:
+                    paths = [r["path"] for r in await cursor.fetchall()]
         except Exception:
             logger.warning(
                 "markdown recall: could not list chunks without a vector; "
@@ -585,8 +601,9 @@ class MarkdownIndex:
             stat = files.get(path)
             if stat is None:
                 continue  # not in this walk: the prune already removed it
-            # prev None forces a re-chunk and a re-embed; a failure writes the
-            # sentinel again, so the retry continues next time.
+            # prev None forces a re-chunk; only chunks still without a vector
+            # are re-embedded, and a failure writes the sentinel again, so the
+            # retry continues next time.
             await self._reconcile_file(db, path, stat[0], stat[1], None)
         await self._warn_missing_vectors(db)
 
@@ -599,11 +616,12 @@ class MarkdownIndex:
         if not self._vec_available:
             return
         try:
-            async with db.execute(
-                "SELECT count(*) AS n FROM chunks c LEFT JOIN chunks_vec v "
-                "ON v.rowid = c.rowid WHERE v.rowid IS NULL"
-            ) as cursor:
-                row = await cursor.fetchone()
+            async with self._lock:
+                async with db.execute(
+                    "SELECT count(*) AS n FROM chunks c LEFT JOIN chunks_vec v "
+                    "ON v.rowid = c.rowid WHERE v.rowid IS NULL"
+                ) as cursor:
+                    row = await cursor.fetchone()
         except Exception:
             logger.warning(
                 "markdown recall: could not count chunks without a vector",
@@ -613,9 +631,8 @@ class MarkdownIndex:
         missing = row["n"] if row else 0
         if missing:
             logger.warning(
-                "markdown recall: %d chunks have no vector (FTS5-only); their "
-                "files are left unsettled and are re-embedded on the next "
-                "reconcile",
+                "markdown recall: %d chunks have no vector (FTS5-only); they are "
+                "re-embedded on a later reconcile",
                 missing,
             )
 
@@ -635,30 +652,31 @@ class MarkdownIndex:
         dimensions = identity.dimensions if identity is not None else 0
         doc_prefix = identity.document_prefix if identity is not None else ""
         query_prefix = identity.query_prefix if identity is not None else ""
-        # Re-stamp the identity (sentinel when FTS-only) so future reconciles match.
-        await db.execute(
-            "UPDATE embedding_meta SET encoder=?, dimensions=?, "
-            "document_prefix=?, query_prefix=?, chunker_version=?",
-            (model, dimensions, doc_prefix, query_prefix, CHUNKER_VERSION),
-        )
-        self._encoder_mismatch = False
-        # Drop + recreate the vector surface with the current dimensions.
-        if identity is not None and await self._load_vec_extension(db):
-            await db.execute("DROP TABLE IF EXISTS chunks_vec")
+        async with self._lock:
+            # Re-stamp the identity (sentinel when FTS-only) so future reconciles match.
             await db.execute(
-                "CREATE VIRTUAL TABLE chunks_vec USING vec0("
-                f"rowid INTEGER PRIMARY KEY, embedding float[{identity.dimensions}])"
+                "UPDATE embedding_meta SET encoder=?, dimensions=?, "
+                "document_prefix=?, query_prefix=?, chunker_version=?",
+                (model, dimensions, doc_prefix, query_prefix, CHUNKER_VERSION),
             )
-            self._vec_available = True
-        else:
-            await db.execute("DROP TABLE IF EXISTS chunks_vec")
-            self._vec_available = False
-        # Commit the DDL before any embedding call. With no implicit BEGIN for
-        # DDL, aiosqlite's autocommit is off, so the DROP/CREATE above opens a
-        # transaction that would otherwise stay open until the first file's
-        # commit -- i.e. across this rebuild's first embedding call, which is
-        # the hold this change is about (corvidae#1211).
-        await db.commit()
+            self._encoder_mismatch = False
+            # Drop + recreate the vector surface with the current dimensions.
+            if identity is not None and await self._load_vec_extension(db):
+                await db.execute("DROP TABLE IF EXISTS chunks_vec")
+                await db.execute(
+                    "CREATE VIRTUAL TABLE chunks_vec USING vec0("
+                    f"rowid INTEGER PRIMARY KEY, embedding float[{identity.dimensions}])"
+                )
+                self._vec_available = True
+            else:
+                await db.execute("DROP TABLE IF EXISTS chunks_vec")
+                self._vec_available = False
+            # Commit the DDL before any embedding call. With no implicit BEGIN for
+            # DDL, aiosqlite's autocommit is off, so the DROP/CREATE above opens a
+            # transaction that would otherwise stay open until the first file's
+            # commit -- i.e. across this rebuild's first embedding call, which is
+            # the hold this change is about (corvidae#1211).
+            await db.commit()
         # Reindex every file. No global DELETE FROM chunks / manifest here:
         # this interpreter opens a write transaction on the first DML, so a
         # wipe-then-commit would leave readers on an empty index for the length
@@ -674,9 +692,10 @@ class MarkdownIndex:
         # per file above, so this is the only place a stale row can still hide.
         kept = list(files)
         marks = ",".join("?" * len(kept))
-        await db.execute(f"DELETE FROM chunks WHERE path NOT IN ({marks})", kept)
-        await db.execute(f"DELETE FROM manifest WHERE path NOT IN ({marks})", kept)
-        await db.commit()
+        async with self._lock:
+            await db.execute(f"DELETE FROM chunks WHERE path NOT IN ({marks})", kept)
+            await db.execute(f"DELETE FROM manifest WHERE path NOT IN ({marks})", kept)
+            await db.commit()
         await self._warn_missing_vectors(db)
 
     async def _reconcile_file(
@@ -707,16 +726,42 @@ class MarkdownIndex:
         content_hash = self._hash_bytes(data)
         # Hash unchanged (an mtime-only touch): update the mtime, keep the rows.
         if prev is not None and prev[2] == content_hash:
-            await db.execute(
-                "UPDATE manifest SET mtime_ns=? WHERE path=?", (mtime_ns, path)
-            )
-            # Commit the touch: leaving this DML open would hold the write
-            # lock across the next file's embedding call (corvidae#1211).
-            await db.commit()
+            async with self._lock:
+                await db.execute(
+                    "UPDATE manifest SET mtime_ns=? WHERE path=?", (mtime_ns, path)
+                )
+                # Commit the touch: leaving this DML open would hold the write
+                # lock across the next file's embedding call (corvidae#1211).
+                await db.commit()
             return
         text = data.decode("utf-8", errors="replace")
         chunks = chunk_page(path, text)
-        vectors = await self._embed([c["text"] for c in chunks], "document")
+        texts = [c["text"] for c in chunks]
+        # Chunk text carries its heading context, so equal text is equal
+        # embedding input: a chunk already stored under this path keeps its vector.
+        stored: dict[str, bytes] = {}
+        if self._vec_available:
+            async with self._lock:
+                async with db.execute(
+                    "SELECT c.text, v.embedding FROM chunks c "
+                    "JOIN chunks_vec v ON v.rowid = c.rowid WHERE c.path=?",
+                    (path,),
+                ) as cursor:
+                    stored = {r[0]: r[1] for r in await cursor.fetchall()}
+        missing = list(dict.fromkeys(t for t in texts if t not in stored))
+        embedded = await self._embed(missing, "document")
+        vectors: list[bytes | None]
+        if self._vec_available:
+            import sqlite_vec
+
+            fresh = {
+                t: sqlite_vec.serialize_float32(v)
+                for t, v in zip(missing, embedded)
+                if v is not None
+            }
+            vectors = [stored.get(t) or fresh.get(t) for t in texts]
+        else:
+            vectors = [None] * len(texts)
         if self._vec_available and any(v is None for v in vectors):
             # The chunks are written but their vectors are not, so this file is
             # NOT settled: recording its real hash would let the next reconcile
@@ -726,9 +771,10 @@ class MarkdownIndex:
             settled_hash = ""
         else:
             settled_hash = content_hash
-        await self._replace_file_chunks(
-            db, path, size, mtime_ns, settled_hash, chunks, vectors
-        )
+        async with self._lock:
+            await self._replace_file_chunks(
+                db, path, size, mtime_ns, settled_hash, chunks, vectors
+            )
 
     async def _replace_file_chunks(
         self,
@@ -738,12 +784,15 @@ class MarkdownIndex:
         mtime_ns: int,
         content_hash: str,
         chunks: list[dict],
-        vectors: list[list[float] | None],
+        vectors: list[bytes | None],
     ) -> None:
-        """Replace one file's chunk + vec + manifest rows in one transaction."""
+        """Replace one file's chunk + vec + manifest rows in one transaction.
+
+        ``vectors`` are serialized float32 blobs, one per chunk. The caller
+        holds ``_lock``.
+        """
         try:
             if self._vec_available:
-                import sqlite_vec
                 async with db.execute(
                     "SELECT rowid FROM chunks WHERE path=?", (path,)
                 ) as c:
@@ -766,7 +815,7 @@ class MarkdownIndex:
                 rows.append(rowid)
                 v = vectors[i] if i < len(vectors) else None
                 if self._vec_available and v is not None:
-                    vec_rows.append((rowid, sqlite_vec.serialize_float32(v)))
+                    vec_rows.append((rowid, v))
             if vec_rows:
                 await db.executemany(
                     "INSERT INTO chunks_vec (rowid, embedding) VALUES (?, ?)",
