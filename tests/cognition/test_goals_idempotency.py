@@ -17,7 +17,7 @@ import pytest
 from _optional_extras import optional_extra
 
 with optional_extra("corvidae_cognition"):
-    from test_goals import add_message, ctx_for, env, rows  # noqa: F401
+    from tests.cognition.test_goals import add_message, ctx_for, env, rows  # noqa: F401
 
 
 async def test_retire_reapply_is_evidence_noop(env):
