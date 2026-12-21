@@ -159,6 +159,8 @@ unless it is committed and pushed. There is no `gh` CLI — use the GitHub MCP
 tools. Always open a pull request when work is complete, so it can be
 reviewed and merged even if the session goes idle before that happens.
 
+Do NOT sign commits as "Claude Code" or anything like it.
+
 ## Responding to the owner
 
 The owner often reads on a phone and needs replies short enough to take
