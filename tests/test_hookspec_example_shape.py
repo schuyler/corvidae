@@ -8,24 +8,29 @@ TypeError propagated to the caller; broadcast hook: swallowed into an
 empty result list) and a defaulted one silently took the default
 value; a ``**kwargs``-only impl received an empty mapping. A param
 absent from the hookspec fails registration with PluginValidationError
-(wrapper hook measured too). Docstring examples are copied by plugin
-authors, so no example may carry any star parameter, and its parameter
-names must match the spec's — a renamed example param stays green
-under a shape-only pin while pluggy delivers None.
+(measured in both directions: extra names on a transform impl, and a
+display_text impl reusing the tool_result example's names). Docstring
+examples are copied by plugin authors, so no example may carry any
+star parameter, and its parameter names must match the spec's — a
+renamed example param stays green under a shape-only pin while pluggy
+delivers None.
 
-Parse notes: signature capture and the param split track ``()[]{}``
-depth, so tuple, list, dict, and call defaults stay whole and never
-produce fragment names. Remaining limitation: a bracket character
-inside a string or comment in a signature would miscount depth; the
-current examples contain no such shape. The star rule in both scans
-applies only to hook-grammar names — kernel ``HOOK_GRAMMAR`` is the
-source of truth — because a non-hook example helper with a keyword-only
-param is legitimate Python, not the #1487 trap. Guards, exact:
-transform examples strict ==3; spec defs strict ==4 (measured
-2026-12-21, transform_held_admission has no example); the guide scan's
-floor 50 against the measured 56 (whole-parse tripwire — the known
-annotated-def regex measured 13) and its hook-class guard 30 against
-the measured 35 (class-drop tripwire).
+Parse notes: one balanced-bracket scanner serves every path — the
+example scans, the guide scans, and the spec-def parse — tracking
+``()[]{}`` depth, so tuple, list, dict, and call defaults stay whole;
+param names are the text before the earliest ``:`` or ``=``, so an
+annotated or defaulted param yields a clean name. Remaining
+limitation: a bracket character inside a string or comment in a
+signature would miscount depth; the current examples contain no such
+shape. The star rule in both scans applies only to hook-grammar names
+— kernel ``HOOK_GRAMMAR`` is the source of truth — because a non-hook
+example helper with a keyword-only param is legitimate Python, not
+the #1487 trap. Guards, exact: transform examples strict ==3; spec
+defs strict ==4 (measured 2026-12-21, transform_held_admission has
+no example); the guide scan's floor 50 against the measured 56
+(whole-parse tripwire — the known annotated-def regex measured 13)
+and its hook-class guard 30 against the measured 35 (class-drop
+tripwire).
 """
 from __future__ import annotations
 
@@ -38,9 +43,9 @@ HOOKS_PY = Path(__file__).resolve().parents[1] / "corvidae" / "hooks.py"
 GUIDE_MD = Path(__file__).resolve().parents[1] / "docs" / "plugin-guide.md"
 
 
-def _sigs(text: str) -> list[tuple[str, str]]:
-    """(name, params) for each ``def name(...)`` — balanced-bracket capture."""
-    out: list[tuple[str, str]] = []
+def _sigs(text: str) -> list[tuple[str, str, int]]:
+    """(name, params, end) for each ``def name(...)`` — balanced-bracket capture."""
+    out: list[tuple[str, str, int]] = []
     for m in re.finditer(r"\bdef (\w+)\(", text):
         depth = 1
         i = m.end()
@@ -53,7 +58,7 @@ def _sigs(text: str) -> list[tuple[str, str]]:
                 depth -= 1
             i += 1
         if depth == 0:
-            out.append((m.group(1), text[m.end() : i - 1]))
+            out.append((m.group(1), text[m.end() : i - 1], i))
     return out
 
 
@@ -76,8 +81,18 @@ def _params(params_text: str) -> list[str]:
     return [p.strip() for p in parts if p.strip()]
 
 
+def _name_of(p: str) -> str:
+    """The param name: text before the earliest ``:`` (annotation) or ``=``."""
+    cut = len(p)
+    for sep in (":", "="):
+        i = p.find(sep)
+        if i != -1 and i < cut:
+            cut = i
+    return p[:cut].strip()
+
+
 def _names(params_text: str) -> set[str]:
-    return {p.split(":", 1)[0].strip() for p in _params(params_text)} - {"self"}
+    return {_name_of(p) for p in _params(params_text)} - {"self"}
 
 
 def _is_hook_name(name: str) -> bool:
@@ -86,12 +101,17 @@ def _is_hook_name(name: str) -> bool:
 
 
 def _spec_argnames(text: str) -> dict[str, set[str]]:
-    """Parse the transform hookspec defs; seed impls carry star params."""
+    """Parse the transform hookspec defs through the balanced scanner.
+
+    Seed impls carry star params and drop out; a def counts as a spec
+    only when its closing paren is followed by a return annotation.
+    """
     specs: dict[str, set[str]] = {}
-    for m in re.finditer(r"async def (transform_\w+)\((.*?)\)\s*->", text, re.S):
-        if "*" in m.group(2):
-            continue  # in-tree seed impls (text, **kwargs), not spec defs
-        specs[m.group(1)] = _names(m.group(2))
+    for name, params_text, end in _sigs(text):
+        if not name.startswith("transform_") or "*" in params_text:
+            continue
+        if text[end : end + 4].lstrip().startswith("->"):
+            specs[name] = _names(params_text)
     return specs
 
 
@@ -100,7 +120,7 @@ def test_transform_examples_declare_named_params() -> None:
     transform_found = 0
     for block in text.split("Example::")[1:]:
         body = block.split('"""', 1)[0]  # docstring text only; never code after it
-        for name, params_text in _sigs(body):
+        for name, params_text, _end in _sigs(body):
             if not _is_hook_name(name):
                 continue  # a non-hook example helper is legitimate Python
             starred = [p for p in _params(params_text) if p.startswith("*")]
@@ -128,7 +148,7 @@ def test_transform_examples_match_spec_argnames() -> None:
     checked = 0
     for block in text.split("Example::")[1:]:
         body = block.split('"""', 1)[0]
-        for name, params_text in _sigs(body):
+        for name, params_text, _end in _sigs(body):
             if not name.startswith("transform_"):
                 continue
             checked += 1
@@ -146,7 +166,7 @@ def test_transform_examples_match_spec_argnames() -> None:
 def test_plugin_guide_examples_have_no_star_params() -> None:
     found = 0
     checked = 0
-    for name, params_text in _sigs(GUIDE_MD.read_text()):
+    for name, params_text, _end in _sigs(GUIDE_MD.read_text()):
         found += 1
         if not _is_hook_name(name):
             continue
@@ -169,7 +189,7 @@ def test_plugin_guide_examples_have_no_star_params() -> None:
 def test_plugin_guide_transform_examples_match_spec() -> None:
     specs = _spec_argnames(HOOKS_PY.read_text())
     checked = 0
-    for name, params_text in _sigs(GUIDE_MD.read_text()):
+    for name, params_text, _end in _sigs(GUIDE_MD.read_text()):
         if not name.startswith("transform_"):
             continue
         checked += 1
