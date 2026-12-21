@@ -2211,7 +2211,7 @@ For hooks with `firstresult=True` (`resolve_compaction`, `resolve_conversation`,
 result = await pm.ahook.resolve_conversation(channel=channel)
 ```
 
-For `transform_display_text` and `transform_tool_result`, use `@hookimpl(wrapper=True)` to participate in the wrapper chain. The seed plugin returns the input value unchanged as the innermost result; each wrapper receives that result, optionally transforms it, and returns the modified value. Declare the spec arguments you read by name — pluggy delivers an argument only to a positional-or-keyword parameter of that name. A `**kwargs`-only impl receives an empty mapping; keyword-only parameters are never delivered — a required one raises (measured: the wrapper's TypeError reaches the caller) and a defaulted one silently takes the default value.
+For `transform_display_text` and `transform_tool_result`, use `@hookimpl(wrapper=True)` to participate in the wrapper chain. The seed plugin returns the input value unchanged as the innermost result; each wrapper receives that result, optionally transforms it, and returns the modified value. Declare the spec arguments you read by name — pluggy delivers an argument only to a positional-or-keyword parameter of that name. A `**kwargs`-only impl receives an empty mapping; keyword-only parameters are never delivered — a required one raises (measured: in a wrapper hook the TypeError reaches the caller; in a broadcast hook it is swallowed into an empty result list) and a defaulted one silently takes the default value.
 
 ```python
 from corvidae.hooks import hookimpl
@@ -2223,6 +2223,8 @@ def transform_display_text(self, channel, text, result_message):
         return my_transform(result)
     return result
 ```
+
+This snippet is for `transform_display_text`, whose spec carries no `result` argument. For `transform_tool_result` the spec does carry `result`, so the yielded local is renamed there (the hookspec example in `hooks.py` uses `transformed`) — copying this snippet's `result` name into a tool_result wrapper would shadow a spec argument.
 
 For the `should_process_message` broadcast hook, call `pm.ahook.<hook>(...)` and pass the result list to `resolve_reject_wins`:
 

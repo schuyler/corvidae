@@ -13,11 +13,14 @@ renamed example param stays green under a shape-only pin while pluggy
 delivers None.
 
 Parse notes: signature capture is balanced-paren (a tuple or call
-default inside the parameter block no longer truncates it). Remaining
-limitation: a paren inside a string annotation in a signature would
-miscount depth; no such shape exists in the current examples. Count
-guards (3 transform examples; guide floor) turn a parse skip into a
-red test, not a silent pass.
+default inside the parameter block no longer truncates it) and the
+param split is paren-depth aware, so fragments like "2)" never reach
+a name comparison. Guard scopes, stated exactly: the transform
+examples and the spec defs carry strict counts (3 examples; 4 spec
+defs measured 2026-12-21 — transform_held_admission has no example),
+so a parse skip there is red; the guide scan carries a floor (50
+against the measured 56) as a regression tripwire — a class-wide
+parse break trips it, a single dropped def does not.
 """
 from __future__ import annotations
 
@@ -47,7 +50,22 @@ def _sigs(text: str) -> list[tuple[str, str]]:
 
 
 def _params(params_text: str) -> list[str]:
-    return [p.strip() for p in params_text.split(",") if p.strip()]
+    """Comma-split at paren depth zero: tuple/call defaults stay whole."""
+    parts: list[str] = []
+    depth = 0
+    cur = ""
+    for ch in params_text:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    parts.append(cur)
+    return [p.strip() for p in parts if p.strip()]
 
 
 def _names(params_text: str) -> set[str]:
@@ -88,9 +106,10 @@ def test_transform_examples_declare_named_params() -> None:
 def test_transform_examples_match_spec_argnames() -> None:
     text = HOOKS_PY.read_text()
     specs = _spec_argnames(text)
-    assert (
-        len(specs) >= 3
-    ), f"expected at least 3 transform spec defs, parsed {len(specs)}"
+    assert len(specs) == 4, (
+        f"expected 4 transform spec defs (measured 2026-12-21, including "
+        f"transform_held_admission which has no example), parsed {len(specs)}"
+    )
     checked = 0
     for block in text.split("Example::")[1:]:
         body = block.split('"""', 1)[0]
