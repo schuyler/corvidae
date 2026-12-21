@@ -37,7 +37,7 @@ jobs:
           enable-cache: true
 
       # The dev extra (pytest, pytest-asyncio) and the dev dependency group
-      # (pytest-timeout), which the pytest config needs; see CLAUDE.md. The acp
+      # (pytest-timeout), which the pytest config needs. The acp
       # extra is needed because the ACP transport tests import the SDK.
       # --locked fails the run if uv.lock is out of date with pyproject.toml.
       - name: Install dependencies (kernel)
@@ -83,7 +83,7 @@ jobs:
         continue-on-error: true
         run: uv run --no-sync basedpyright
 
-  # Everything: the kernel plus the cognition and discord extras.
+  # Everything: the kernel plus every extra.
   full:
     runs-on: self-hosted
     timeout-minutes: 15
@@ -96,7 +96,7 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies (all extras)
-        run: uv sync --locked --extra dev --extra acp --extra discord --extra cognition --extra cross-channel-send --extra webhook-notify --extra context-panel --extra restart --extra timepiece --extra inotify --extra rss --extra signal --extra outbound-cap --extra github-webhook --extra goals-notify --extra vision --extra core-periphery --extra planning --extra alignment --extra whatsapp
+        run: uv sync --locked --all-extras
 
       # About 26 test sites skip when sqlite-vec can't load, and the Discord
       # tests skip without the SDK, as do the Signal tests without `emoji` and

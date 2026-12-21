@@ -1,7 +1,30 @@
 # CI triage
 
 Recipes for telling an environmental CI failure from a real one. AGENTS.md
-"Continuous integration" has the rules; this file has the commands.
+"Continuous integration" has the rules; this file says what CI runs and has
+the commands.
+
+## What CI runs
+
+CI (`.github/workflows/tests.yml`) runs four jobs on every push to `main` and
+every PR: `kernel` (`--extra dev --extra acp`; checks that sqlite-vec, the
+Discord SDK, `corvidae_cognition` and `corvidae_core_periphery` are absent, then runs everything outside its `--ignore` list),
+`full` (every extra; checks sqlite-vec, the Discord
+SDK, `emoji` and `corvidae_vision` load, then runs the whole suite), `cognition-fts` (the kernel install plus
+`packages/corvidae-cognition` without sqlite-vec; checks it is absent, then runs `tests/cognition/` on the
+FTS5 path), and `web-smoke` (kernel install plus the context panel and a
+pinned Playwright and Chromium; runs `tests/test_web_render_smoke.py` and
+`tests/test_context_panel/test_render_smoke.py` and fails
+if it skips). It doesn't run the harness or `--run-eval`.
+
+A fifth workflow, `.github/workflows/image.yml`, builds the container image on
+PRs whose paths match its filter and publishes it to GHCR from `main` and `v*`
+tags. Its build job is read-only and runs once per commit, and only PR runs
+cancel each other. Publishing is a separate job that only runs off pull
+requests and is serialised per ref in one concurrency group. GitHub keeps one
+running and one pending job per group and replaces the pending one when
+another queues, so when three pushes to `main` land during one publish, the
+middle commit is never published and gets no `sha-<commit>` tag.
 
 ## Registry flake
 

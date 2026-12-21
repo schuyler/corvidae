@@ -60,8 +60,8 @@ Wiring, all of it, or CI breaks or the plugin never loads:
   `<name> = { workspace = true }` under `[tool.uv.sources]`. Then run `uv lock`
   and commit `uv.lock` (CI syncs with `--locked`).
 - `.github/workflows/tests.yml`: the `kernel` job runs
-  `pytest --ignore=tests/cognition`; add `--ignore=tests/<package>`, and add
-  the extra to the `full` job's `uv sync`. The kernel must install, boot and
+  `pytest --ignore=tests/cognition`; add `--ignore=tests/<package>`. The `full`
+  job installs every extra. The kernel must install, boot and
   pass its tests **without** your plugin.
 - `corvidae scaffold <name>` generates a standalone project: the step 3
   skeleton, its test, and a pytest timeout. Use it as the starting point,
@@ -273,15 +273,15 @@ For an in-repo plugin (step 2) the same code goes in
 - `docs/design.md`: architecture, hook specs, schemas.
 - `docs/threat-model.md`: required when untrusted text can now reach somewhere
   new, or a tool can do something new (PRD principle 9).
-- `CLAUDE.md`: if you added an extra or a CI job, update its install line.
-  The edit goes to the owner (`docs/kernel-contract.md`, "Who decides").
+- `docs/ci-triage.md`: if you added a CI job, describe it under "What CI
+  runs".
 - Do not edit `docs/kernel-contract.md` unless the owner asked; changes to it
   go through the owner.
 
 ## 7. Verify before you say it is done
 
 ```bash
-uv sync --extra dev --extra acp --extra discord --extra cognition --extra <your-extra>
+uv sync --all-extras
 uv run pytest tests/<package>                               # your tests, red then green
 uv run pytest --ignore=tests/cognition --ignore=tests/<package>  # the kernel suite, without you
 uv run pytest                                               # everything, with every extra
