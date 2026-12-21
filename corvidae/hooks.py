@@ -1459,7 +1459,8 @@ class AgentSpec:
         Declare the arguments you read by name — pluggy delivers a hookspec
         argument only to a positional-or-keyword parameter of that name. A
         ``**kwargs``-only impl receives an empty mapping; keyword-only
-        parameters are never passed (#1487).
+        parameters are never delivered — a required one raises and a
+        defaulted one silently takes the default value (#1487).
 
         Example::
 
@@ -1499,7 +1500,8 @@ class AgentSpec:
         Declare the arguments you read by name — pluggy delivers a hookspec
         argument only to a positional-or-keyword parameter of that name. A
         ``**kwargs``-only impl receives an empty mapping; keyword-only
-        parameters are never passed (#1487).
+        parameters are never delivered — a required one raises and a
+        defaulted one silently takes the default value (#1487).
 
         Example::
 
@@ -1964,7 +1966,8 @@ class AgentSpec:
         Declare the arguments you read by name — pluggy delivers a hookspec
         argument only to a positional-or-keyword parameter of that name. A
         ``**kwargs``-only impl receives an empty mapping; keyword-only
-        parameters are never passed (#1487).
+        parameters are never delivered — a required one raises and a
+        defaulted one silently takes the default value (#1487).
 
         Example::
 

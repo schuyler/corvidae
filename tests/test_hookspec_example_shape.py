@@ -9,7 +9,9 @@ empty result list) and a defaulted one silently took the default
 value; a ``**kwargs``-only impl received an empty mapping. A param
 absent from the hookspec fails registration with PluginValidationError
 (measured in both directions: extra names on a transform impl, and a
-display_text impl reusing the tool_result example's names). Docstring
+display_text impl reusing the tool_result example's names). A hookspec
+default flows to the named impl's param when the caller omits it
+(measured: 'got c/D'), so no default-alignment pin is needed. Docstring
 examples are copied by plugin authors, so no example may carry any
 star parameter, and its parameter names must match the spec's — a
 renamed example param stays green under a shape-only pin while pluggy
@@ -17,20 +19,22 @@ delivers None.
 
 Parse notes: one balanced-bracket scanner serves every path — the
 example scans, the guide scans, and the spec-def parse — tracking
-``()[]{}`` depth, so tuple, list, dict, and call defaults stay whole;
-param names are the text before the earliest ``:`` or ``=``, so an
-annotated or defaulted param yields a clean name. Remaining
-limitation: a bracket character inside a string or comment in a
-signature would miscount depth; the current examples contain no such
-shape. The star rule in both scans applies only to hook-grammar names
-— kernel ``HOOK_GRAMMAR`` is the source of truth — because a non-hook
-example helper with a keyword-only param is legitimate Python, not
-the #1487 trap. Guards, exact: transform examples strict ==3; spec
-defs strict ==4 (measured 2026-12-21, transform_held_admission has
-no example); the guide scan's floor 50 against the measured 56
-(whole-parse tripwire — the known annotated-def regex measured 13)
-and its hook-class guard 30 against the measured 35 (class-drop
-tripwire).
+``()[]{}`` depth, and the param split is quote-aware, so tuple, list,
+dict, and call defaults and string literals stay whole; param names
+are the text before the earliest ``:`` or ``=``, so an annotated or
+defaulted param yields a clean name. Remaining limitations: a bracket
+character inside a string or comment could miscount depth, an
+apostrophe inside a comment could open a phantom string, and an
+escaped quote inside a string default could split early; the current
+examples contain no such shapes. The star rule in both scans applies
+only to hook-grammar names — kernel ``HOOK_GRAMMAR`` is the source of
+truth — because a non-hook example helper with a keyword-only param
+is legitimate Python, not the #1487 trap. Guards, exact: transform
+examples strict ==3; spec defs strict ==4 (measured 2026-12-21,
+transform_held_admission has no example); the guide scan's floor 50
+against the measured 56 (whole-parse tripwire — the known annotated-def
+regex measured 13) and its hook-class guard 30 against the measured 35
+(class-drop tripwire).
 """
 from __future__ import annotations
 
@@ -63,11 +67,22 @@ def _sigs(text: str) -> list[tuple[str, str, int]]:
 
 
 def _params(params_text: str) -> list[str]:
-    """Comma-split at bracket depth zero: composite defaults stay whole."""
+    """Comma-split at bracket depth zero, quote-aware: composite defaults
+    and string literals stay whole."""
     parts: list[str] = []
     depth = 0
+    quote = ""
     cur = ""
     for ch in params_text:
+        if quote:
+            cur += ch
+            if ch == quote:
+                quote = ""
+            continue
+        if ch in "\"'":
+            quote = ch
+            cur += ch
+            continue
         if ch in "([{":
             depth += 1
         elif ch in ")]}":
