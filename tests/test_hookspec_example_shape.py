@@ -31,21 +31,25 @@ dict, and call defaults and string literals stay whole; param names
 are the text before the earliest ``:`` or ``=``, so an annotated or
 defaulted param yields a clean name. Remaining limitations: a bracket
 character inside a string or comment could miscount depth, an
-apostrophe inside a comment could open a phantom string, and an
-escaped quote inside a string default could split early; the current
-examples contain no such shapes. The star rule applies to hook-grammar
-names and to every def carrying an ``@hookimpl`` decorator — pluggy
+apostrophe inside a comment could open a phantom string, an escaped
+quote inside a string default could split early, and a blank line or
+a multi-line argument list between an ``@hookimpl`` decorator and its
+def would miss the adjacency; the current examples contain none of
+these shapes (measured: the guide's decorated set is 33 occurrences
+across 19 unique names). The star rule applies to hook-grammar names
+and to every def carrying an ``@hookimpl`` decorator — pluggy
 registers decorated defs as hook impls whatever they are named, so
-adjacency is the context signal, per def and fence-independent; an
-undecorated non-hook helper with a keyword-only param is legitimate
-Python, not the #1487 trap. Guards, exact: transform examples strict
-==3; spec defs strict ==4 (measured 2026-12-21, transform_held_admission
-has no example); the guide scan's floor 50 against the measured 56
+adjacency (comment lines between decorator and def allowed) is the
+context signal, per def and fence-independent; an undecorated
+non-hook helper with a keyword-only param is legitimate Python, not
+the #1487 trap. Guards, exact: transform examples strict ==3; spec
+defs strict ==4 (measured 2026-12-21, transform_held_admission has
+no example); the guide scan's floor 50 against the measured 56
 (whole-parse tripwire — the known annotated-def regex measured 13),
-its hook-class guard 30 against the measured 35 (class-drop tripwire),
-and its decorated-def guard 15 unique names against the measured 19
-(context-detection tripwire — a silent empty set reddens instead of
-turning the rule off).
+its hook-class guard 30 against the measured 35 (class-drop
+tripwire), and its decorated-def guard 15 unique names against the
+measured 19 (context-detection tripwire — a silent empty set reddens
+instead of turning the rule off).
 """
 from __future__ import annotations
 
@@ -58,7 +62,7 @@ HOOKS_PY = Path(__file__).resolve().parents[1] / "corvidae" / "hooks.py"
 GUIDE_MD = Path(__file__).resolve().parents[1] / "docs" / "plugin-guide.md"
 
 _DECORATED_DEF = re.compile(
-    r"@hookimpl(?:\([^\n]*\))?\s*\n\s*(?:async\s+)?def\s+(\w+)\("
+    r"@hookimpl(?:\([^\n]*\))?\n(?:[^\S\n]*#[^\n]*\n)*[^\S\n]*(?:async\s+)?def\s+(\w+)\("
 )
 
 

@@ -253,7 +253,9 @@ For an in-repo plugin (step 2) the same code goes in
     transform wrapper's TypeError reached the caller; in a fail-soft
     broadcast hook the exception is logged against the plugin and the impl
     is skipped, so the result list carries on without it — empty if it was
-    the only impl) and a defaulted one silently took the default value. Declare what you read; the
+    the only impl) and a defaulted one silently took the default value. A
+    positional-only param (marked `/`) receives nothing either — the
+    keyword call raises TypeError (measured). Declare what you read; the
     transform hookspec examples and the plugin-guide wrapper example model
     the named form, and `tests/test_hookspec_example_shape.py` pins both
     files: no star parameter in any hook example, and the transform
