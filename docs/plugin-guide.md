@@ -2211,13 +2211,13 @@ For hooks with `firstresult=True` (`resolve_compaction`, `resolve_conversation`,
 result = await pm.ahook.resolve_conversation(channel=channel)
 ```
 
-For `transform_display_text` and `transform_tool_result`, use `@hookimpl(wrapper=True)` to participate in the wrapper chain. The seed plugin returns the input value unchanged as the innermost result; each wrapper receives that result, optionally transforms it, and returns the modified value:
+For `transform_display_text` and `transform_tool_result`, use `@hookimpl(wrapper=True)` to participate in the wrapper chain. The seed plugin returns the input value unchanged as the innermost result; each wrapper receives that result, optionally transforms it, and returns the modified value. Declare the spec arguments you read by name — pluggy delivers arguments only to named parameters, and a `**kwargs`-only impl receives an empty mapping.
 
 ```python
 from corvidae.hooks import hookimpl
 
 @hookimpl(wrapper=True)
-def transform_display_text(self, **kwargs):
+def transform_display_text(self, channel, text, result_message):
     result = yield
     if result is not None:
         return my_transform(result)

@@ -249,9 +249,9 @@ For an in-repo plugin (step 2) the same code goes in
     copies a `**kwargs`-only signature gets None from `kwargs.get("channel")`
     with no error, and channel-scoped config or receipt provenance dies
     quietly. Declare what you read; the transform hookspec examples model
-    the named form, and `tests/test_hookspec_example_shape.py` pins both
-    rules: named params declared, no `*`/`**` parameter in any example
-    (#1487).
+    the named form, and `tests/test_hookspec_example_shape.py` pins it:
+    no `**` or `*`-named parameter in any example, and named params
+    declared in the transform examples (#1487).
 
 ## 5. Conventions (AGENTS.md; reviewers check these)
 
