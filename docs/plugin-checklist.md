@@ -250,10 +250,11 @@ For an in-repo plugin (step 2) the same code goes in
     a `**kwargs`-only impl gets None from `kwargs.get("channel")` with no error, and
     keyword-only params are never delivered — measured 2026-12-21 through
     corvidae's machinery: a required keyword-only param raises (the
-    transform wrapper's TypeError reached the caller; in a fail-soft
-    broadcast hook the exception is logged against the plugin and the impl
-    is skipped, so the result list carries on without it — empty if it was
-    the only impl) and a defaulted one silently took the default value. A
+    transform wrapper's and the resolve firstresult hook's TypeErrors
+    reached the caller — both measured; in a fail-soft observe hook the
+    exception is logged against the plugin and the impl is skipped, so
+    the result list carries on without it — empty if it was the only
+    impl) and a defaulted one silently took the default value. A
     positional-only param (marked `/`) receives nothing either — the
     keyword call raises TypeError (measured). Declare what you read; the
     transform hookspec examples and the plugin-guide wrapper example model

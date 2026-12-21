@@ -1461,9 +1461,10 @@ class AgentSpec:
         that name (corvidae's kernel call sites pass argument names,
         measured). A ``**kwargs``-only impl receives an empty mapping;
         keyword-only parameters are never delivered — a required one
-        raises (wrapper: the TypeError reaches the caller; fail-soft
-        broadcast: logged against the plugin and the impl is skipped)
-        and a defaulted one silently takes the default value (#1487).
+        raises (measured: the TypeError reaches the caller on wrapper
+        and firstresult hooks; on fail-soft observe hooks the exception
+        is logged against the plugin and the impl is skipped) and a
+        defaulted one silently takes the default value (#1487).
 
         Example::
 
@@ -1505,9 +1506,10 @@ class AgentSpec:
         that name (corvidae's kernel call sites pass argument names,
         measured). A ``**kwargs``-only impl receives an empty mapping;
         keyword-only parameters are never delivered — a required one
-        raises (wrapper: the TypeError reaches the caller; fail-soft
-        broadcast: logged against the plugin and the impl is skipped)
-        and a defaulted one silently takes the default value (#1487).
+        raises (measured: the TypeError reaches the caller on wrapper
+        and firstresult hooks; on fail-soft observe hooks the exception
+        is logged against the plugin and the impl is skipped) and a
+        defaulted one silently takes the default value (#1487).
 
         Example::
 
@@ -1974,9 +1976,10 @@ class AgentSpec:
         that name (corvidae's kernel call sites pass argument names,
         measured). A ``**kwargs``-only impl receives an empty mapping;
         keyword-only parameters are never delivered — a required one
-        raises (wrapper: the TypeError reaches the caller; fail-soft
-        broadcast: logged against the plugin and the impl is skipped)
-        and a defaulted one silently takes the default value (#1487).
+        raises (measured: the TypeError reaches the caller on wrapper
+        and firstresult hooks; on fail-soft observe hooks the exception
+        is logged against the plugin and the impl is skipped) and a
+        defaulted one silently takes the default value (#1487).
 
         Example::
 

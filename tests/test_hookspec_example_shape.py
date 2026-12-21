@@ -4,25 +4,29 @@ pluggy delivers a hookspec argument only to a positional-or-keyword
 parameter of that name (corvidae's kernel call sites pass argument
 names, measured). Measured through corvidae's own machinery on
 2026-12-21: a named impl received its args; keyword-only parameters
-were never delivered — a required one raised (wrapper hook: the
-TypeError propagated to the caller; fail-soft broadcast hook: the
-exception was logged against the plugin and the impl skipped, leaving
-the result list without it — empty for an only impl) and a defaulted
-one silently took the default value; a ``**kwargs``-only impl received
-an empty mapping. A positional-only param is not delivered either (the
-keyword call raises TypeError). A param absent from the hookspec fails
-registration with PluginValidationError (measured in both directions:
-extra names on a transform impl, and a display_text impl reusing the
-tool_result example's names). A hookspec default flows to the named
-impl's param when the caller omits it (measured: 'got c/D'), so no
+were never delivered — a required one raised (wrapper and firstresult
+hooks: the TypeError propagated to the caller, resolve_compaction
+measured too; fail-soft observe hook: the exception was logged against
+the plugin and the impl skipped, leaving the result list without it —
+empty for an only impl) and a defaulted one silently took the default
+value; a ``**kwargs``-only impl received an empty mapping. A
+positional-only param is not delivered either (the keyword call raises
+TypeError). A param absent from the hookspec fails registration with
+PluginValidationError (measured in both directions: extra names on a
+transform impl, and a display_text impl reusing the tool_result
+example's names). A hookspec default flows to the named impl's param
+when the caller omits it (measured: 'got c/D'), so no
 default-alignment pin is needed. Docstring examples are copied by
 plugin authors, so no example may carry any star parameter, and its
-parameter names must match the spec's — a renamed example param stays
-green under a shape-only pin while pluggy delivers None. Both pins
-catch renames — an example param absent from the spec is red — and
-both allow an example to declare a subset of the spec args, matching
-the declare-what-you-read advice: an example need not declare args it
-does not read, and copied snippets do not trip unused-arg lint.
+parameter names must match the spec's: a renamed example param is
+what the name tie catches — a shape-only pin would let it through,
+but registration fails loudly with PluginValidationError naming the
+offending args (measured). The tie compares name sets, so it catches
+renames and names absent from the spec, not roles confused between
+args the spec has. Both pins allow an example to declare a subset of
+the spec args, matching the declare-what-you-read advice — an author
+may trim an example to the args it reads; the examples here
+demonstrate the full named form as the contract model.
 
 Parse notes: one balanced-bracket scanner serves every path — the
 example scans, the guide scans, and the spec-def parse — tracking
