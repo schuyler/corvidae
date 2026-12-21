@@ -1459,7 +1459,7 @@ class AgentSpec:
         Declare the arguments you read by name — pluggy delivers a
         hookspec argument only to a positional-or-keyword parameter of
         that name (corvidae's kernel call sites pass argument names,
-        measured). A ``**kwargs``-only impl receives an empty mapping;
+        measured). A ``**kwargs`` parameter receives an empty mapping even beside named params (measured: the named param delivers, ``**kwargs`` stays {});
         keyword-only parameters are never delivered — a required one
         raises (measured: the TypeError reaches the caller on wrapper
         and firstresult hooks; on fail-soft observe hooks the exception
@@ -1504,7 +1504,7 @@ class AgentSpec:
         Declare the arguments you read by name — pluggy delivers a
         hookspec argument only to a positional-or-keyword parameter of
         that name (corvidae's kernel call sites pass argument names,
-        measured). A ``**kwargs``-only impl receives an empty mapping;
+        measured). A ``**kwargs`` parameter receives an empty mapping even beside named params (measured: the named param delivers, ``**kwargs`` stays {});
         keyword-only parameters are never delivered — a required one
         raises (measured: the TypeError reaches the caller on wrapper
         and firstresult hooks; on fail-soft observe hooks the exception
@@ -1974,7 +1974,7 @@ class AgentSpec:
         Declare the arguments you read by name — pluggy delivers a
         hookspec argument only to a positional-or-keyword parameter of
         that name (corvidae's kernel call sites pass argument names,
-        measured). A ``**kwargs``-only impl receives an empty mapping;
+        measured). A ``**kwargs`` parameter receives an empty mapping even beside named params (measured: the named param delivers, ``**kwargs`` stays {});
         keyword-only parameters are never delivered — a required one
         raises (measured: the TypeError reaches the caller on wrapper
         and firstresult hooks; on fail-soft observe hooks the exception

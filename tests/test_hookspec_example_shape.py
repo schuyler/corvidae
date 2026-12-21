@@ -9,7 +9,7 @@ hooks: the TypeError propagated to the caller, resolve_compaction
 measured too; fail-soft observe hook: the exception was logged against
 the plugin and the impl skipped, leaving the result list without it —
 empty for an only impl) and a defaulted one silently took the default
-value; a ``**kwargs``-only impl received an empty mapping. A
+value; a ``**kwargs`` param received an empty mapping even beside a named param (measured: the named param delivered, ``**kwargs`` stayed {}). A
 positional-only param is not delivered either (the keyword call raises
 TypeError). A param absent from the hookspec fails registration with
 PluginValidationError (measured in both directions: extra names on a
