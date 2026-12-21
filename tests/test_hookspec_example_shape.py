@@ -2,20 +2,22 @@
 
 pluggy delivers a hookspec argument only to a positional-or-keyword
 parameter of that name. Measured through corvidae's own machinery on
-2026-12-21: a named impl received its args; a keyword-only impl
-(`*, channel, text`) was never delivered its args — in a wrapper hook
-the TypeError propagates to the caller, in a broadcast hook it is
-swallowed into an empty result list; a ``**kwargs``-only impl received
-an empty mapping. Docstring examples are copied by plugin authors, so
-no example may carry any star parameter, and its parameter names must
-match the spec's — a renamed example param stays green under a
-shape-only pin while pluggy delivers None.
+2026-12-21: a named impl received its args; keyword-only parameters
+were never delivered — a required one raised (wrapper hook: the
+TypeError propagated to the caller; broadcast hook: swallowed into an
+empty result list) and a defaulted one silently took the default
+value; a ``**kwargs``-only impl received an empty mapping. Docstring
+examples are copied by plugin authors, so no example may carry any
+star parameter, and its parameter names must match the spec's — a
+renamed example param stays green under a shape-only pin while pluggy
+delivers None.
 
-Parse limitation (documented, review passes 3-5): a signature whose
-parameter block contains a closing paren (a comment or a call default)
-truncates the capture; for transform examples the count guards turn a
-skip into a red test, not a silent pass. The guide scan uses the same
-non-greedy capture with DOTALL, so wrapped and annotated defs are seen.
+Parse notes: signature capture is balanced-paren (a tuple or call
+default inside the parameter block no longer truncates it). Remaining
+limitation: a paren inside a string annotation in a signature would
+miscount depth; no such shape exists in the current examples. Count
+guards (3 transform examples; guide floor) turn a parse skip into a
+red test, not a silent pass.
 """
 from __future__ import annotations
 
@@ -25,7 +27,23 @@ from pathlib import Path
 HOOKS_PY = Path(__file__).resolve().parents[1] / "corvidae" / "hooks.py"
 GUIDE_MD = Path(__file__).resolve().parents[1] / "docs" / "plugin-guide.md"
 
-_SIG = re.compile(r"def (\w+)\((.*?)\)", re.S)
+
+def _sigs(text: str) -> list[tuple[str, str]]:
+    """(name, params) for each ``def name(...)`` — balanced-paren capture."""
+    out: list[tuple[str, str]] = []
+    for m in re.finditer(r"\bdef (\w+)\(", text):
+        depth = 1
+        i = m.end()
+        n = len(text)
+        while i < n and depth > 0:
+            if text[i] == "(":
+                depth += 1
+            elif text[i] == ")":
+                depth -= 1
+            i += 1
+        if depth == 0:
+            out.append((m.group(1), text[m.end() : i - 1]))
+    return out
 
 
 def _params(params_text: str) -> list[str]:
@@ -51,16 +69,16 @@ def test_transform_examples_declare_named_params() -> None:
     transform_found = 0
     for block in text.split("Example::")[1:]:
         body = block.split('"""', 1)[0]  # docstring text only; never code after it
-        for m in _SIG.finditer(body):
-            starred = [p for p in _params(m.group(2)) if p.startswith("*")]
+        for name, params_text in _sigs(body):
+            starred = [p for p in _params(params_text) if p.startswith("*")]
             assert not starred, (
-                f"{m.group(1)} example carries {starred} — pluggy delivers "
+                f"{name} example carries {starred} — pluggy delivers "
                 f"only to named positional-or-keyword params (#1487)"
             )
-            if m.group(1).startswith("transform_"):
+            if name.startswith("transform_"):
                 transform_found += 1
-                assert _names(m.group(2)), (
-                    f"{m.group(1)} example declares no named params (#1487)"
+                assert _names(params_text), (
+                    f"{name} example declares no named params (#1487)"
                 )
     assert transform_found == 3, (
         f"expected 3 transform examples in the docstrings, parsed {transform_found}"
@@ -76,29 +94,28 @@ def test_transform_examples_match_spec_argnames() -> None:
     checked = 0
     for block in text.split("Example::")[1:]:
         body = block.split('"""', 1)[0]
-        for m in _SIG.finditer(body):
-            if not m.group(1).startswith("transform_"):
+        for name, params_text in _sigs(body):
+            if not name.startswith("transform_"):
                 continue
             checked += 1
-            assert m.group(1) in specs, (
-                f"example {m.group(1)} has no parsed spec def (#1487 pin is blind)"
+            assert name in specs, (
+                f"example {name} has no parsed spec def (#1487 pin is blind)"
             )
-            example_names = _names(m.group(2))
-            assert example_names == specs[m.group(1)], (
-                f"{m.group(1)} example declares {sorted(example_names)}, "
-                f"the spec delivers {sorted(specs[m.group(1)])} (#1487)"
+            example_names = _names(params_text)
+            assert example_names == specs[name], (
+                f"{name} example declares {sorted(example_names)}, "
+                f"the spec delivers {sorted(specs[name])} (#1487)"
             )
     assert checked == 3, f"expected 3 transform examples, parsed {checked}"
 
 
 def test_plugin_guide_examples_have_no_star_params() -> None:
-    text = GUIDE_MD.read_text()
     found = 0
-    for m in _SIG.finditer(text):
+    for name, params_text in _sigs(GUIDE_MD.read_text()):
         found += 1
-        starred = [p for p in _params(m.group(2)) if p.startswith("*")]
+        starred = [p for p in _params(params_text) if p.startswith("*")]
         assert not starred, (
-            f"plugin-guide.md example {m.group(1)} carries {starred} "
+            f"plugin-guide.md example {name} carries {starred} "
             f"(#1487: pluggy delivers only to named params)"
         )
     assert found >= 50, (
@@ -110,18 +127,17 @@ def test_plugin_guide_examples_have_no_star_params() -> None:
 def test_plugin_guide_transform_examples_match_spec() -> None:
     specs = _spec_argnames(HOOKS_PY.read_text())
     checked = 0
-    for m in _SIG.finditer(GUIDE_MD.read_text()):
-        if not m.group(1).startswith("transform_"):
+    for name, params_text in _sigs(GUIDE_MD.read_text()):
+        if not name.startswith("transform_"):
             continue
         checked += 1
-        assert m.group(1) in specs, (
-            f"guide example {m.group(1)} has no parsed spec def (#1487 pin "
-            f"is blind)"
+        assert name in specs, (
+            f"guide example {name} has no parsed spec def (#1487 pin is blind)"
         )
-        names = _names(m.group(2))
-        assert names and names <= specs[m.group(1)], (
-            f"plugin-guide.md {m.group(1)} example declares {sorted(names)}, "
-            f"the spec delivers {sorted(specs[m.group(1)])} (#1487: a subset "
+        names = _names(params_text)
+        assert names and names <= specs[name], (
+            f"plugin-guide.md {name} example declares {sorted(names)}, "
+            f"the spec delivers {sorted(specs[name])} (#1487: a subset "
             f"is fine, a rename is not)"
         )
     assert checked >= 1, "no transform examples parsed in plugin-guide.md"

@@ -247,14 +247,15 @@ For an in-repo plugin (step 2) the same code goes in
 13. **A kwargs-only hookimpl receives an empty mapping.** pluggy delivers
     hookspec arguments only to positional-or-keyword parameters declared by
     name: a `**kwargs`-only impl gets None from `kwargs.get("channel")` with
-    no error, and keyword-only params are never passed — measured
-    2026-12-21 through corvidae's machinery: a keyword-only transform
-    wrapper raised its TypeError to the caller; a keyword-only broadcast
-    impl was swallowed into an empty result list. Declare what you read;
-    the transform hookspec examples and the plugin-guide wrapper example
-    model the named form, and `tests/test_hookspec_example_shape.py` pins
-    both files: no star parameter of any kind in any example, and example
-    param names tied to the spec (#1487).
+    no error, and keyword-only params are never delivered — measured
+    2026-12-21 through corvidae's machinery: a required keyword-only param
+    raises (the transform wrapper's TypeError reached the caller; a
+    broadcast impl was swallowed into an empty result list) and a defaulted
+    one silently took the default value. Declare what you read; the
+    transform hookspec examples and the plugin-guide wrapper example model
+    the named form, and `tests/test_hookspec_example_shape.py` pins both
+    files: no star parameter of any kind in any example, and the transform
+    examples' param names tied to the spec (#1487).
 
 ## 5. Conventions (AGENTS.md; reviewers check these)
 
