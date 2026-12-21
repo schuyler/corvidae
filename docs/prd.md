@@ -71,23 +71,23 @@ is load-bearing: renamed hooks get no compatibility aliases.
 Every requirement in §3 is filtered through these. A change that violates
 one is a bug even if its tests pass.
 
-1. **Every capability is an optional plugin.** The kernel is the agent
-   loop, the queues, the context window, channels, hooks, tools, the LLM
-   client, the task queue, the clock, and persistence. Everything else loads
-   from an entry point, can be disabled by name in the config or replaced
-   by an installed subclass the config names, declares every dependency on
-   another plugin (marking one it works without as optional), so no
-   plugin's behaviour changes silently when another is absent, and
-   documents what the system does without it. The cognition plugins
-   (memory, retention, the funnel's admission policy, appraisal, critique,
-   outcome log, memory tools, goals, trust, sensitivity) are a second distribution behind an
-   optional install; the kernel installs, boots, and passes its tests
-   without them and without the vector extension. Heavy third-party clients
-   that only one transport needs are optional installs too (the ACP and
-   Discord client libraries). A reader of the README can tell what they get
-   without the optional installs. Plugins load once at startup from entry
-   points; there is no runtime plugin loading, and changing the plugin set
-   is a restart.
+1. **Every capability is an optional plugin.** The kernel is what
+   `docs/kernel-contract.md` defines. Everything else is a plugin, the agent
+   loop (`agent`) included; the contract also states the guarantees the loop
+   keeps. A plugin loads from an entry point, can be disabled by name in the
+   config or replaced by an installed subclass the config names, declares
+   every dependency on another plugin (marking one it works without as
+   optional), so no plugin's behaviour changes silently when another is
+   absent, and documents what the system does without it. The cognition
+   plugins (memory, retention, the funnel's admission policy, appraisal,
+   critique, outcome log, memory tools, goals, trust, sensitivity) are a
+   second distribution behind an optional install; Corvidae installs, boots,
+   and passes its tests without them and without the vector extension.
+   Heavy third-party clients that only one transport needs are optional
+   installs too (the ACP and Discord client libraries). A reader of the
+   README can tell what they get without the optional installs. Plugins
+   load once at startup from entry points; there is no runtime plugin
+   loading, and changing the plugin set is a restart.
 
 2. **The context window grows at the tail and truncates at the head.**
    Nothing is inserted, removed, or mutated mid-window, because that

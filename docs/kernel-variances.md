@@ -104,9 +104,14 @@ Hooks slated to leave `hooks.py`, since only one component can answer each:
 
 ## 4. Known gaps
 
-Guarantees the code does not meet. The list is not complete, and nothing
-depends on it being so.
+Guarantees of the contract, and of PRD principle 1, that the code does not
+meet. The list is not complete, and nothing depends on it being so.
 
+- PRD principle 1: the runtime registers `registry`, `clock`, `idle` and
+  `spill` itself. None of them loads from an entry point, naming one in
+  `plugins.disabled` leaves it loaded without a warning, and
+  `plugins.replace` refuses them. The code calls them kernel objects; the
+  contract names none of their files.
 - Loop 1: a reply cut off in its reasoning is re-run once, and with
   `reasoning_reopened: rerun` on the LLM profile a reply that reopens
   reasoning after its answer is re-run once too, so a turn can make two model
