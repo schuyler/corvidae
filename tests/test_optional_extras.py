@@ -955,8 +955,10 @@ def test_no_skip_reason_is_written_outside_the_table():
     The table owns the wording so a skip line names an installable extra and the
     command for it. A hand-written reason is how the acp marker escaped that for a
     release: it read "the ACP transport cannot be imported", so a green skip told
-    the reader nothing to do. This walks the tree's string constants and fails on
-    any that has the table's shape outside `_optional_extras.py`.
+    the reader nothing to do. This reads the string constants of every tracked
+    `.py` file and fails on any that has the table's shape outside
+    `_optional_extras.py`. Tracked files only: a walk of the directory also reads
+    every checkout under an ignored directory, and times out on them.
 
     Read through the AST rather than the file text, so an offender written as
     adjacent literals ("... extra not " "installed; ...") is still one constant
@@ -974,31 +976,26 @@ def test_no_skip_reason_is_written_outside_the_table():
     table = (_TESTS_DIR / "_optional_extras.py").resolve()
     offenders: list[str] = []
     scanned = 0
-    for root, dirs, files in os.walk(_REPO_ROOT):
-        rel_parts = pathlib.Path(root).relative_to(_REPO_ROOT).parts
-        # Prune by the path *inside* the repo: a checkout that happens to live
-        # under a directory called `node_modules` must not silence the sweep.
-        if any(part in {"__pycache__", ".git", ".venv", "node_modules"} for part in rel_parts):
-            dirs[:] = []
-            continue
-        for name in files:
-            if not name.endswith(".py"):
-                continue
-            path = pathlib.Path(root, name)
-            if path.resolve() == table:
-                continue  # the table is where the shape is allowed to live
-            scanned += 1
-            try:
-                tree = ast.parse(path.read_text(encoding="utf-8", errors="ignore"))
-            except SyntaxError:
-                continue  # a file this tree cannot parse is not this test's business
-            for node in ast.walk(tree):
-                if (
-                    isinstance(node, ast.Constant)
-                    and isinstance(node.value, str)
-                    and pattern.search(node.value)
-                ):
-                    offenders.append(f"{path.relative_to(_REPO_ROOT)}:{node.lineno}")
+    tracked = subprocess.run(
+        ["git", "ls-files", "-z", "*.py"],
+        cwd=_REPO_ROOT, capture_output=True, text=True, check=True,
+    ).stdout
+    for rel in filter(None, tracked.split("\0")):
+        path = _REPO_ROOT / rel
+        if path.resolve() == table:
+            continue  # the table is where the shape is allowed to live
+        scanned += 1
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8", errors="ignore"))
+        except SyntaxError:
+            continue  # a file this tree cannot parse is not this test's business
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and pattern.search(node.value)
+            ):
+                offenders.append(f"{rel}:{node.lineno}")
     assert scanned, "read no .py file in the tree; this sweep scanned nothing"
     assert not offenders, (
         f"hand-written skip reasons outside tests/_optional_extras.py: {offenders} — "
