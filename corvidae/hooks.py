@@ -1456,9 +1456,10 @@ class AgentSpec:
         wrappers above it compose in LIFO order, so a later wrapper's text
         lands after an earlier one's.
 
-        Declare the arguments you read by name — pluggy delivers hookspec
-        arguments only to named parameters, and a ``**kwargs``-only impl
-        receives an empty mapping silently (#1487).
+        Declare the arguments you read by name — pluggy delivers a hookspec
+        argument only to a positional-or-keyword parameter of that name. A
+        ``**kwargs``-only impl receives an empty mapping; keyword-only
+        parameters are never passed (#1487).
 
         Example::
 
@@ -1495,9 +1496,10 @@ class AgentSpec:
         to wrap the chain result. The seed plugin returns the input unchanged;
         wrappers above it compose transforms in LIFO order.
 
-        Declare the arguments you read by name — pluggy delivers hookspec
-        arguments only to named parameters, and a ``**kwargs``-only impl
-        receives an empty mapping silently (#1487).
+        Declare the arguments you read by name — pluggy delivers a hookspec
+        argument only to a positional-or-keyword parameter of that name. A
+        ``**kwargs``-only impl receives an empty mapping; keyword-only
+        parameters are never passed (#1487).
 
         Example::
 
@@ -1959,9 +1961,10 @@ class AgentSpec:
         to wrap the chain result. The seed plugin returns the input text
         unchanged; wrappers above it compose transforms in LIFO order.
 
-        Declare the arguments you read by name — pluggy delivers hookspec
-        arguments only to named parameters, and a ``**kwargs``-only impl
-        receives an empty mapping silently (#1487).
+        Declare the arguments you read by name — pluggy delivers a hookspec
+        argument only to a positional-or-keyword parameter of that name. A
+        ``**kwargs``-only impl receives an empty mapping; keyword-only
+        parameters are never passed (#1487).
 
         Example::
 

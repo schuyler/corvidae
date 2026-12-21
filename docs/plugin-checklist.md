@@ -245,13 +245,14 @@ For an in-repo plugin (step 2) the same code goes in
     read-only, and a plugin that wants its own write connection uses its own
     file. See "Writing to sessions.db" in the guide.
 13. **A kwargs-only hookimpl receives an empty mapping.** pluggy delivers
-    hookspec arguments only to parameters declared by name — an impl that
-    copies a `**kwargs`-only signature gets None from `kwargs.get("channel")`
-    with no error, and channel-scoped config or receipt provenance dies
-    quietly. Declare what you read; the transform hookspec examples model
-    the named form, and `tests/test_hookspec_example_shape.py` pins it:
-    no `**` or `*`-named parameter in any example, and named params
-    declared in the transform examples (#1487).
+    hookspec arguments only to positional-or-keyword parameters declared by
+    name: a `**kwargs`-only impl gets None from `kwargs.get("channel")` with
+    no error, and keyword-only params are never passed (measured 2026-12-21:
+    the impl's TypeError is swallowed into an empty result list). Declare
+    what you read; the transform hookspec examples and the plugin-guide
+    wrapper example model the named form, and
+    `tests/test_hookspec_example_shape.py` pins both files — no star
+    parameter of any kind in any example (#1487).
 
 ## 5. Conventions (AGENTS.md; reviewers check these)
 
