@@ -540,7 +540,7 @@ class TestTransportDefaults:
         "module, name",
         [("corvidae.channels.irc", "IRCPlugin"),
          ("corvidae.channels.signal", "SignalPlugin"),
-         ("corvidae.channels.discord", "DiscordPlugin"),
+         ("corvidae_discord", "DiscordPlugin"),
          ("corvidae.channels.zulip", "ZulipPlugin")],
     )
     def test_messaging_transports(self, module, name):

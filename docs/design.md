@@ -4557,8 +4557,8 @@ trailing newline fail. `tests/test_signal_reaction_events.py` parametrizes both
 sets and pins the whole-string semantics, so a version bump that changed it
 fails there rather than widening what reaches the prompt.
 
-The table is an extra, not a kernel dependency, following the Discord
-precedent: the transport is in the kernel tree, the `emoji` package comes from
+The table is an extra, not a kernel dependency: the transport is in
+`corvidae/`, the `emoji` package comes from
 `--extra signal`, and `corvidae.channels.signal` imports without it (the
 import is guarded, and the kernel CI job asserts the module imports and the
 package is absent). A `signal:` block with the package missing fails at
@@ -4580,12 +4580,22 @@ pinned against the fake daemon (PRD §3.2.9), not a live signal-cli.
 Group conversations are out of scope, as is any privacy handling specific
 to disappearing messages.
 
-### Discord (`channels/discord.py`)
+### Discord (`packages/corvidae-discord`)
 
 `DiscordPlugin` — Discord transport, built on discord.py's gateway client.
 It logs in as a bot account and talks in DMs, server channels, and threads.
 Creating the application and inviting the bot are covered in
-[discord-ops.md](discord-ops.md).
+[discord-ops.md](discord-ops.md). Its requirements are in the package's
+`README.md`.
+
+The transport is its own distribution, `corvidae-discord`
+(`corvidae_discord/plugin.py`), which depends on discord-py and installs
+with `--extra discord`. It imports the shared transport helpers from
+`corvidae/` (`corvidae.channels.split`, `corvidae.channels._registers`,
+`corvidae.attachments`), and its `discord_group.md` register fragment ships
+with the other fragments in `corvidae/channels/registers/`. Without the
+extra the plugin is not installed: nothing reads a `discord:` block, and
+the `"plugins loaded"` log line does not list `discord`.
 
 With no `discord:` block in config the plugin loads, resolves its registry
 dependency, and does nothing else — no client, no tasks, nothing logged
@@ -4803,7 +4813,7 @@ message into the new thread, never into the parent), and
 apply), so reasoning and tool traffic never reach Discord.
 
 There is no local Discord server, so there is no harness end-to-end test
-for this transport; behavior is pinned by `tests/test_discord_plugin.py`
+for this transport; behavior is pinned by `tests/test_discord/`
 against fake clients. The first real connection is the real test.
 
 Replies to agent-started turns on a Discord channel (a reminder, say) are
@@ -5898,7 +5908,6 @@ corvidae/
 │   ├── cli.py            # CLIPlugin
 │   ├── irc.py            # IRCPlugin
 │   ├── signal.py         # SignalPlugin (signal-cli JSON-RPC transport)
-│   ├── discord.py        # DiscordPlugin (discord.py gateway transport)
 │   ├── web.py            # WebPlugin (browser chat UI over aiohttp)
 │   ├── webhook.py        # WebhookPlugin (POST /hook/<endpoint> ingress)
 │   ├── web_static/       # its page, script, styles, vendored marked + DOMPurify
@@ -5914,6 +5923,9 @@ corvidae/
     ├── subagent.py       # SubagentPlugin, subagent tool, run_agent_loop()
     ├── settings.py       # RuntimeSettingsPlugin, set_settings tool
     └── task_pipeline.py  # TaskPipelinePlugin, task_pipeline tool
+
+packages/corvidae-discord/     # the discord extra: DiscordPlugin (discord.py gateway transport)
+└── corvidae_discord/plugin.py
 
 packages/corvidae-cognition/   # the cognition extra (docs/cognition.md)
 ├── pyproject.toml        # distribution corvidae-cognition; its entry points

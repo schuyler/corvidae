@@ -21,13 +21,17 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-# The SDK is the optional ``discord`` extra; without it this file skips (the
-# kernel CI job has no Discord SDK).
+# The SDK and the transport are the optional ``discord`` extra; without it
+# this file skips.
 discord = pytest.importorskip("discord")
 
+from _optional_extras import optional_extra
+
 from corvidae.attribution import reset_attribution, set_attribution
-from corvidae.channels import discord as dmod
 from corvidae.tool import tool_to_schema
+
+with optional_extra("corvidae_discord"):
+    from corvidae_discord import plugin as dmod
 
 from .test_discord_plugin import (
     AUTH_ID,

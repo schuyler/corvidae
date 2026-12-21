@@ -848,7 +848,7 @@ Pass the ids explicitly rather than using the `range` form: `message_log` ids ar
 
 ## `discord` — Discord transport
 
-The transport needs the Discord SDK: add `--extra discord` to your `uv sync` line. A `discord:` block without it fails at startup with a message saying so; with no block, the SDK is never loaded.
+The transport is the `corvidae-discord` package, with the Discord SDK as its dependency: add `--extra discord` to your `uv sync` line. Without the extra the plugin is not installed, so a `discord:` block is ignored and the `"plugins loaded"` log line does not list `discord`; with no block, the SDK is never loaded.
 
 The `discord` section is optional. If absent, `DiscordPlugin` loads but stays inert: no client, no tasks, nothing logged above `DEBUG`. If present, it must be well-formed — no token (in the block or the environment), an `allow` that is neither a list nor an alias→id map, an `allow` entry that is not a bare user id, an `allow` map whose two aliases name one id, a `message_chunk_size` that is not an integer from 100 to 2000, a `require_mention` or `allow_bots` that is not a boolean, a `channels` entry keyed on anything but a numeric channel id, or an unknown key inside one, raises at startup naming the offending field and the remedy.
 

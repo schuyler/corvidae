@@ -55,6 +55,7 @@ import pytest
 _EXTRAS = {
     "cross_channel_send": "cross-channel-send",
     "corvidae_whatsapp": "whatsapp",
+    "corvidae_discord": "discord",
     "context_panel": "context-panel",
     "webhook_notify": "webhook-notify",
     "github_webhook": "github-webhook",

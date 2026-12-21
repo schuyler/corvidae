@@ -119,7 +119,7 @@ class TestRegistration:
         # optional discord extra is absent (the kernel CI job), so it is
         # imported here, where only this test needs it.
         pytest.importorskip("discord")
-        from tests.test_discord_plugin import _start_plugin as _start_discord
+        from tests.test_discord.test_discord_plugin import _start_plugin as _start_discord
 
         d = await _start_discord()
         try:

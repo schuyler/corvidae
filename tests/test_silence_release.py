@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock, MagicMock, call
 import pytest
 
 from _acp_extra import requires_acp
+from _optional_extras import requires_extra
 
 from helpers import build_plugin_and_channel, drain, sent_texts
 from llm_response_fixtures import _make_text_response
@@ -80,6 +81,16 @@ def _irc_plugin():
     return IRCPlugin()
 
 
+def _discord_plugin():
+    """A DiscordPlugin imported at test time: the transport is an extra."""
+    from corvidae_discord import DiscordPlugin
+
+    return DiscordPlugin()
+
+
+requires_discord = requires_extra("corvidae_discord")
+
+
 # ---------------------------------------------------------------------------
 # final_was_unsent
 # ---------------------------------------------------------------------------
@@ -127,11 +138,10 @@ class TestFinalWasUnsent:
 def _slot_transports():
     """(id, plugin factory, transport, scope) for the two slot-counting
     transports."""
-    from corvidae.channels.discord import DiscordPlugin
     from corvidae.channels.signal import SignalPlugin
 
     return [
-        pytest.param(DiscordPlugin, "discord", "dm:1", id="discord"),
+        pytest.param(_discord_plugin, "discord", "dm:1", id="discord", marks=requires_discord),
         pytest.param(SignalPlugin, "signal", "aci-1", id="signal"),
     ]
 
@@ -353,14 +363,22 @@ class TestOrderingAtAgentLevel:
 def _register_cases():
     """(id, plugin factory, transport, scope, shipped names) for every
     transport that ships a register."""
-    from corvidae.channels.discord import DiscordPlugin
     from corvidae.channels.signal import SignalPlugin
     from corvidae.channels.zulip import ZulipPlugin
 
     return [
         pytest.param(_irc_plugin, "irc", "#lex", ("chat", "irc"), id="irc"),
-        pytest.param(DiscordPlugin, "discord", "dm:7", ("chat",), id="discord-dm"),
-        pytest.param(DiscordPlugin, "discord", "1234", ("chat", "discord_group"), id="discord-group"),
+        pytest.param(
+            _discord_plugin, "discord", "dm:7", ("chat",), id="discord-dm", marks=requires_discord
+        ),
+        pytest.param(
+            _discord_plugin,
+            "discord",
+            "1234",
+            ("chat", "discord_group"),
+            id="discord-group",
+            marks=requires_discord,
+        ),
         pytest.param(SignalPlugin, "signal", "aci-1", ("chat", "signal_dm"), id="signal"),
         pytest.param(ZulipPlugin, "zulip", "dm:7", ("chat",), id="zulip-dm"),
         pytest.param(ZulipPlugin, "zulip", "7", ("chat", "zulip_group"), id="zulip-channel"),

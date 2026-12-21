@@ -1,8 +1,4 @@
-"""Tests for corvidae.channels.discord.DiscordPlugin (RED phase, issue #80).
-
-The Discord transport does not exist yet -- the import below is expected to
-fail until the green phase creates corvidae/channels/discord.py. The design
-is .claude/plans/discord-transport.md (requirements R1-R17).
+"""Tests for corvidae_discord.DiscordPlugin (issue #80).
 
 No network and no discord.py gateway: the plugin is driven through small
 fakes.
@@ -26,7 +22,7 @@ Signal sibling): module constants ``TYPING_REFRESH_SECONDS``,
 300); ``DiscordPlugin._connect_task``; ``DiscordPlugin._client``;
 ``DiscordPlugin._make_client()`` (no args); the ``asyncio`` module imported
 as ``asyncio`` in the plugin module (backoff sleeps are observed by patching
-``corvidae.channels.discord.asyncio.sleep``).
+``corvidae_discord.plugin.asyncio.sleep``).
 """
 
 from __future__ import annotations
@@ -43,9 +39,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from _optional_extras import optional_extra
 
-# The SDK is the optional ``discord`` extra; without it this file skips
-# (tests/test_discord_sdk_optional.py covers the SDK-absent behaviour).
+# The SDK and the transport are the optional ``discord`` extra; without it
+# this file skips.
 discord = pytest.importorskip("discord")
 
 from corvidae.channel import ChannelRegistry, load_channel_config
@@ -57,14 +54,14 @@ from corvidae.hooks import (
 )
 from corvidae.outbound import OutboundMessage, OutboundProgress, OutboundThinking, OutboundToolStatus
 
-# Expected to fail at import until corvidae/channels/discord.py exists.
-import corvidae.channels.discord as dmod
-from corvidae.channels.discord import (
-    DiscordPlugin,
-    _FENCE_RESERVE,
-    _split_discord_segments,
-    split_discord_message,
-)
+with optional_extra("corvidae_discord"):
+    import corvidae_discord.plugin as dmod
+    from corvidae_discord.plugin import (
+        DiscordPlugin,
+        _FENCE_RESERVE,
+        _split_discord_segments,
+        split_discord_message,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -596,7 +593,7 @@ class TestConnectionLifecycle:
             await real_sleep(0.001)
 
         boom = [RuntimeError("boom")] * 4
-        with patch("corvidae.channels.discord.asyncio.sleep", side_effect=tracking_sleep):
+        with patch("corvidae_discord.plugin.asyncio.sleep", side_effect=tracking_sleep):
             h = await _start_plugin(behaviors=boom, wait_connect=False)
             try:
                 # Poll with the captured real sleep; asyncio.sleep is patched
@@ -743,7 +740,7 @@ class TestInboundFiltering:
             assert "does not mention the bot" in drop.getMessage()
             assert getattr(drop, "channel") == f"discord:{CHAN_ID}"
             assert getattr(drop, "sender") == str(AUTH_ID)
-            # Not a name-is-gone check (#1238): discord.py:814 adds
+            # Not a name-is-gone check (#1238): the SDK adds
             # parent_channel only when the channel has a parent_id, so this
             # pins the drop path's record shape. Restored after the sweep.
             assert not hasattr(drop, "parent_channel")
@@ -1704,7 +1701,7 @@ class TestRealClient:
             await real_sleep(0.001)
 
         behaviors = [RuntimeError("fail 1"), RuntimeError("fail 2"), ready_then_fail, RuntimeError("fail 4")]
-        with patch("corvidae.channels.discord.asyncio.sleep", side_effect=tracking_sleep):
+        with patch("corvidae_discord.plugin.asyncio.sleep", side_effect=tracking_sleep):
             h = await _start_plugin(behaviors=behaviors, wait_connect=False)
             holder["h"] = h
             try:
@@ -1905,10 +1902,11 @@ class TestWiring:
 
     def test_entry_point_registered(self):
         """Without the entry point the plugin is silently never loaded."""
-        root = Path(__file__).resolve().parent.parent
-        data = tomllib.loads((root / "pyproject.toml").read_text())
+        root = Path(__file__).resolve().parents[2]
+        manifest = root / "packages" / "corvidae-discord" / "pyproject.toml"
+        data = tomllib.loads(manifest.read_text())
         eps = data["project"]["entry-points"]["corvidae"]
-        assert eps["discord"] == "corvidae.channels.discord:DiscordPlugin"
+        assert eps["discord"] == "corvidae_discord:DiscordPlugin"
 
     def test_depends_on_registry(self):
         assert "registry" in DiscordPlugin.depends_on

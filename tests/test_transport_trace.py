@@ -279,7 +279,7 @@ class TestTransportCallSites:
 
     async def test_discord_passes_distinct_trace_ids(self):
         """O1: Discord passes a minted trace_id, distinct per message."""
-        from test_discord_plugin import _deliver, _start_plugin, make_dm
+        from test_discord.test_discord_plugin import _deliver, _start_plugin, make_dm
 
         h = await _start_plugin()
         try:

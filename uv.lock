@@ -13,6 +13,7 @@ members = [
     "corvidae-alignment",
     "corvidae-cognition",
     "corvidae-core-periphery",
+    "corvidae-discord",
     "corvidae-inotify",
     "corvidae-planning",
     "corvidae-restart",
@@ -568,7 +569,7 @@ dev = [
     { name = "pytest-asyncio" },
 ]
 discord = [
-    { name = "discord-py" },
+    { name = "corvidae-discord" },
 ]
 github-webhook = [
     { name = "github-webhook" },
@@ -626,6 +627,7 @@ requires-dist = [
     { name = "corvidae-alignment", marker = "extra == 'alignment'", editable = "packages/corvidae-alignment" },
     { name = "corvidae-cognition", extras = ["vec"], marker = "extra == 'cognition'", editable = "packages/corvidae-cognition" },
     { name = "corvidae-core-periphery", marker = "extra == 'core-periphery'", editable = "packages/corvidae-core-periphery" },
+    { name = "corvidae-discord", marker = "extra == 'discord'", editable = "packages/corvidae-discord" },
     { name = "corvidae-inotify", marker = "extra == 'inotify'", editable = "packages/corvidae-inotify" },
     { name = "corvidae-planning", marker = "extra == 'planning'", editable = "packages/corvidae-planning" },
     { name = "corvidae-restart", marker = "extra == 'restart'", editable = "packages/corvidae-restart" },
@@ -634,7 +636,6 @@ requires-dist = [
     { name = "corvidae-whatsapp", marker = "extra == 'whatsapp'", editable = "packages/corvidae-whatsapp" },
     { name = "cross-channel-send", marker = "extra == 'cross-channel-send'", editable = "packages/cross-channel-send" },
     { name = "ddgs", specifier = ">=9.0" },
-    { name = "discord-py", marker = "extra == 'discord'", specifier = ">=2.4" },
     { name = "emoji", marker = "extra == 'signal'", specifier = ">=2.14,<3" },
     { name = "github-webhook", marker = "extra == 'github-webhook'", editable = "packages/github-webhook" },
     { name = "goals-notify", marker = "extra == 'goals-notify'", editable = "packages/goals-notify" },
@@ -706,6 +707,21 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "corvidae", editable = "." }]
+
+[[package]]
+name = "corvidae-discord"
+version = "0.1.0"
+source = { editable = "packages/corvidae-discord" }
+dependencies = [
+    { name = "corvidae" },
+    { name = "discord-py" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "corvidae", editable = "." },
+    { name = "discord-py", specifier = ">=2.4" },
+]
 
 [[package]]
 name = "corvidae-inotify"

@@ -244,7 +244,7 @@ $EDITOR agent.yaml
 LLM_API_KEY='sk-...' uv run corvidae serve
 ```
 
-`uv sync` installs exactly the extras you name and removes any you don't. Running `uv sync --extra discord` after the line above would uninstall the cognition plugins. Always list every extra you want on one line. A bare `uv sync` is the kernel: the agent loop, persistence, tools and the transports, minus the Discord and ACP SDKs. The full list of extras is in `[project.optional-dependencies]` in [`pyproject.toml`](pyproject.toml).
+`uv sync` installs exactly the extras you name and removes any you don't. Running `uv sync --extra discord` after the line above would uninstall the cognition plugins. Always list every extra you want on one line. A bare `uv sync` installs the kernel, the agent loop, tools and the transports, minus Discord and the ACP SDK. The full list of extras is in `[project.optional-dependencies]` in [`pyproject.toml`](pyproject.toml).
 
 To run it as a service, put the secrets in a mode-0600 env file, one `NAME=value` per line, with no `export` and no quotes. Then add a unit:
 

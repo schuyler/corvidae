@@ -10,6 +10,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from _optional_extras import requires_extra
 
 from corvidae.trace import mint_trace_id
 from tests.helpers import build_plugin_and_channel, drain
@@ -114,20 +115,21 @@ class TestAttributionHeader:
         assert text.count("]") == 1
 
 
+@requires_extra("corvidae_discord")
 class TestChannelName:
     """The name Discord hands over for a channel or a thread (#513)."""
 
     def test_guild_channel_is_its_own_name(self):
         from types import SimpleNamespace
 
-        from corvidae.channels.discord import _channel_name
+        from corvidae_discord.plugin import _channel_name
 
         assert _channel_name(SimpleNamespace(name="home", parent=None)) == "#home"
 
     def test_a_thread_names_its_parent(self):
         from types import SimpleNamespace
 
-        from corvidae.channels.discord import _channel_name
+        from corvidae_discord.plugin import _channel_name
 
         thread = SimpleNamespace(
             name="merge-order", parent=SimpleNamespace(name="home")
@@ -137,7 +139,7 @@ class TestChannelName:
     def test_a_channel_with_no_name_gets_none_rather_than_its_id(self):
         from types import SimpleNamespace
 
-        from corvidae.channels.discord import _channel_name
+        from corvidae_discord.plugin import _channel_name
 
         assert _channel_name(SimpleNamespace(name=None, parent=None)) is None
 
@@ -145,7 +147,7 @@ class TestChannelName:
 class TestSenderNameCache:
     def test_the_cache_is_bounded_and_drops_the_oldest(self):
         """A channel remembers a bounded set of names, oldest first out (#513)."""
-        from corvidae.channels.discord import (
+        from corvidae.channel import (
             SENDER_NAME_CACHE_MAX,
             remember_sender_name,
         )
@@ -176,7 +178,7 @@ def test_a_sender_who_speaks_again_is_evicted_last():
     full, so re-stating it evicts the oldest — someone who has not been
     evicted by anything — and the cache loses an entry for an update.
     """
-    from corvidae.channels.discord import SENDER_NAME_CACHE_MAX, remember_sender_name
+    from corvidae.channel import SENDER_NAME_CACHE_MAX, remember_sender_name
 
     names: dict[str, str] = {}
     for i in range(SENDER_NAME_CACHE_MAX):

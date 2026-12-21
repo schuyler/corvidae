@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "corvidae-discord"
+version = "0.1.0"
+description = "Discord transport for corvidae, built on discord.py's gateway client"
+requires-python = ">=3.13"
+dependencies = [
+    "corvidae",
+    "discord-py>=2.4",
+]
+
+[tool.uv.sources]
+corvidae = { workspace = true }
+
+[project.entry-points.corvidae]
+discord = "corvidae_discord:DiscordPlugin"

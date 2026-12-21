@@ -25,12 +25,12 @@ dev = [
 acp = [
     "agent-client-protocol>=0.12.1,<0.13",
 ]
-# The Discord transport's SDK (R10); the transport itself is in the kernel.
+# The Discord transport and its SDK (packages/corvidae-discord).
 discord = [
-    "discord-py>=2.4",
+    "corvidae-discord",
 ]
-# The Signal transport's emoji table (#780). The transport is in the kernel
-# like Discord's, but the RGI table it judges reactions against is an extra.
+# The Signal transport's emoji table (#780). The transport is in corvidae/,
+# but the RGI table it judges reactions against is an extra.
 signal = [
     "emoji>=2.14,<3",
 ]
@@ -121,7 +121,6 @@ web_tools = "corvidae.tools:WebToolsPlugin"
 cli = "corvidae.channels.cli:CLIPlugin"
 irc = "corvidae.channels.irc:IRCPlugin"
 signal = "corvidae.channels.signal:SignalPlugin"
-discord = "corvidae.channels.discord:DiscordPlugin"
 zulip = "corvidae.channels.zulip:ZulipPlugin"
 web = "corvidae.channels.web:WebPlugin"
 webhook = "corvidae.channels.webhook:WebhookPlugin"
@@ -218,4 +217,5 @@ corvidae-core-periphery = { workspace = true }
     rss-reader = { workspace = true }
 corvidae-planning = { workspace = true }
 corvidae-whatsapp = { workspace = true }
+corvidae-discord = { workspace = true }
 corvidae-alignment = { workspace = true }

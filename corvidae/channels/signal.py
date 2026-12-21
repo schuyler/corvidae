@@ -215,7 +215,7 @@ _MAX_TARGET_TS_MS = 253402300800000
 # (#780). Two hand-written grammars were each found to let something through:
 # tag characters in a subdivision flag carry hidden ASCII, and ZWJ-joined
 # enclosed letters or regional-indicator pairs spell words. The transport is
-# in the kernel like Discord's, but the table is its own extra (`signal`), so
+# in corvidae/, but the table is its own extra (`signal`), so
 # the import is guarded and a configured transport refuses to start without
 # it — the kernel job installs no extras and must still import this module.
 try:  # pragma: no cover - the kernel job takes the ImportError branch

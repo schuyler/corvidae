@@ -12,10 +12,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from _optional_extras import optional_extra
 
 from corvidae.attachments import safe_suffix, save_attachment
-from corvidae.channels import discord as dmod
-from tests.test_discord_plugin import (
+
+with optional_extra("corvidae_discord"):
+    from corvidae_discord import plugin as dmod
+from tests.test_discord.test_discord_plugin import (
     BOT_ID,
     OTHER_ID,
     FakeMessageable,

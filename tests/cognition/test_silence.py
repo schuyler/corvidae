@@ -35,6 +35,7 @@ import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from _optional_extras import extra_importable, requires_extra
 from helpers import build_plugin_and_channel, drain, sent_texts
 from llm_response_fixtures import _make_text_response
 
@@ -116,7 +117,6 @@ async def _prompt_pm(config: dict | None = None):
 
     from corvidae.channels.acp import AcpPlugin
     from corvidae.channels.cli import CLIPlugin
-    from corvidae.channels.discord import DiscordPlugin
     from corvidae.channels.irc import IRCPlugin
     from corvidae.channels.signal import SignalPlugin
     from corvidae.channels.web import WebPlugin
@@ -127,10 +127,16 @@ async def _prompt_pm(config: dict | None = None):
     await silence.on_init(pm=pm, config=config or {})
     web = WebPlugin()
     web._enabled = True
-    for name, plugin in (
-        ("irc", IRCPlugin()), ("discord", DiscordPlugin()), ("signal", SignalPlugin()),
+    transports = [
+        ("irc", IRCPlugin()), ("signal", SignalPlugin()),
         ("acp", AcpPlugin()), ("web", web), ("cli", CLIPlugin()),
-    ):
+    ]
+    # The Discord transport is an extra; the case that needs it skips without it.
+    if extra_importable("corvidae_discord"):
+        from corvidae_discord import DiscordPlugin
+
+        transports.insert(1, ("discord", DiscordPlugin()))
+    for name, plugin in transports:
         pm.register(plugin, name=name)
     return pm
 
@@ -138,7 +144,11 @@ async def _prompt_pm(config: dict | None = None):
 class TestSystemPromptWrapper:
     @pytest.mark.parametrize(
         "transport, scope",
-        [("irc", "#lex"), ("discord", "dm:7"), ("signal", "aci-1")],
+        [
+            ("irc", "#lex"),
+            pytest.param("discord", "dm:7", marks=requires_extra("corvidae_discord")),
+            ("signal", "aci-1"),
+        ],
     )
     async def test_conversational_channel_gets_the_fragment(self, transport, scope):
         from corvidae_cognition.silence import REGISTER_FRAGMENT

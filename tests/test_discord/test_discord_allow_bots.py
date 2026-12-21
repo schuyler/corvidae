@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.test_discord_plugin import (
+from tests.test_discord.test_discord_plugin import (
     AUTH_ID,
     BOT_ID,
     BOT_MENTION,

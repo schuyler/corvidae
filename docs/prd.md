@@ -531,8 +531,7 @@ The contract every transport meets:
    overridable (Web also checks that it is enabled). Reasoning and tool
    status default to no-ops on chat transports.
 4. Outbound text is split, never truncated, by UTF-8 byte length; the
-   chunks concatenate back to the original text. Discord's splitter also
-   keeps code fences balanced across chunks.
+   chunks concatenate back to the original text.
 5. Liveness (typing, read receipts) is shown only to allowed senders.
    Typing shows while the channel is owed a reply and stops as soon as any
    turn ends with a final, sent or withheld, even if another message is
@@ -550,9 +549,9 @@ The contract every transport meets:
    reach. Outbound messages produced while disconnected are queued,
    bounded, and flushed in order after reconnect; exceeding the bound logs
    the channel and the drop count.
-9. Behaviour that cannot be driven end-to-end in the harness (Discord,
-   Web, ACP have no local server) is pinned against fakes, and the design
-   doc says so.
+9. Behaviour that cannot be driven end-to-end in the harness (Web and
+   ACP have no local server) is pinned against fakes, and the design doc
+   says so.
 10. A transport delivers every emission on a channel it owns, whatever
     originated the turn (message, reminder, heartbeat, task). Liveness and
     reply bookkeeping tolerate a reply that answers no outstanding
@@ -590,18 +589,6 @@ Per transport:
   keeps refreshing while it is outstanding; the read receipt is sent at
   processing start, not arrival. Notifications are never handled inline in
   the read loop.
-- **Discord**: Discord's gateway through an optional client library
-  install, default intents, and the privileged Message Content intent only
-  when a server channel answers unaddressed — the transport default or any
-  per-channel override. Replies in DMs and when mentioned (not `@everyone`,
-  `@here`, or roles); with mention-required turned off it replies to every
-  allowlisted sender's server message, mentioned or not; drops bot authors,
-  empty text, and unmentioned messages in a channel that requires a mention
-  (§3.2 item 2); strips the mention token. Scopes: `discord:<channel_id>`,
-  `discord:<thread_id>` (a thread has its own history),
-  `discord:dm:<user_id>`. Every send suppresses all mentions. A bad token
-  is logged once at ERROR and not retried. Gateway events are queued and
-  consumed by one processor so arrival order holds.
 - **Web**: one chat page that plugins extend with read-only panels in its
   sidebar, not with pages of their own, served behind the same token,
   cookie, `Host` and `Origin` checks and CSP, which no panel can loosen or
@@ -1978,7 +1965,6 @@ record that holds the reasoning.
 | Nesting is bounded, not prohibited: background agents may spawn one another down to `tools.max_agent_depth` (default 2) | operator decision, 2026-11-13; #816 |
 | No distributed infrastructure | principle 8; diverges from the Persyn spec |
 | Signal keys on ACI; E.164 resolved forward once per connect; no reverse resolution | principle 10; §3.2 Signal |
-| Discord: no privileged intent unless a channel answers unaddressed (the transport default or any per-channel override); outbound mentions disabled; threads own their history | #80; #512 |
 | Web: loopback default, auth cannot be turned off, HMAC cookie, strict CSP, no CDNs; duplicates over losses in replay | #87; §3.2 Web |
 | ACP: client-spawned subprocess, official SDK, v1 only, no auth, swappable tool backend | §3.2 ACP |
 | ACP rejects a concurrent prompt; a failed final delivery still ends the turn | #92 initial values |
@@ -1992,7 +1978,6 @@ record that holds the reasoning.
 | `thinking.py` is kernel | principle 1 |
 | A hook only one plugin calls is owned by that plugin, not `AgentSpec`; names are `<prefix><owner>_<name>`, one owner per hook, checked at startup; the admission criterion (§3.1.11) still applies | #229 |
 | Review findings gate on consequence for inputs a real source can deliver, not on likelihood; tests derive from acceptance criteria, not the design's test list; new capability goes through requirements | principle 12 |
-| `discord-py` is a `discord` extra, like `acp` | #117 (R10) |
 | ACP keeps rejecting a concurrent prompt unless a real client is shown to steer with a bare prompt; a failed final delivery is `end_turn` | #93, #99 |
 | Summary role: `assistant` from the agent's own view, `user` only when the retained tail has no user message, or for a neutral summary written without the view (evals), with data framing | §3.3.3; `threat-model.md` finding 3; #380; #388 |
 | The rendered view: a range that has left the window, and compaction's miss, are written from the agent's view (system prompt, window as held, instruction) under the stage's profile, never from a standalone prompt that tells a model about the conversation; judgment still never reconstructs (#164) | §3.8; #380; #388 |

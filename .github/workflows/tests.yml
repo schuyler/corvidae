@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The kernel alone: no cognition extra, no Discord SDK. This job is the
+  # The kernel alone: no cognition extra, no Discord transport. This job is the
   # acceptance test for "corvidae installs and works without the extras"
   # (plans/kernel-split.md, R1 and R10).
   kernel:
@@ -57,7 +57,6 @@ jobs:
                                  "corvidae_planning", "corvidae_alignment")
                      if importlib.util.find_spec(m) is not None]
           assert not present, f"kernel install has optional packages: {present}"
-          import corvidae.channels.discord  # must import without its SDK
           import corvidae.channels.signal  # must import without its table
           print("kernel install: no optional packages")
           PY
@@ -66,7 +65,7 @@ jobs:
       # skips itself without the extra, and running it here is what proves the
       # skip still works (#965).
       - name: Run kernel tests
-        run: uv run --no-sync pytest -q --ignore=tests/cognition --ignore=tests/test_cross_channel_send --ignore=tests/test_webhook_notify --ignore=tests/test_context_panel --ignore=tests/corvidae_restart --ignore=tests/test_timepiece --ignore=tests/test_inotify --ignore=tests/test_outbound_cap --ignore=packages/rss-reader/tests --ignore=tests/test_github_webhook --ignore=tests/test_goals_notify --ignore=tests/test_core_periphery --ignore=tests/test_planning --ignore=tests/test_alignment --ignore=tests/whatsapp
+        run: uv run --no-sync pytest -q --ignore=tests/cognition --ignore=tests/test_cross_channel_send --ignore=tests/test_webhook_notify --ignore=tests/test_context_panel --ignore=tests/corvidae_restart --ignore=tests/test_timepiece --ignore=tests/test_inotify --ignore=tests/test_outbound_cap --ignore=packages/rss-reader/tests --ignore=tests/test_github_webhook --ignore=tests/test_goals_notify --ignore=tests/test_core_periphery --ignore=tests/test_planning --ignore=tests/test_alignment --ignore=tests/whatsapp --ignore=tests/test_discord
 
       # Advisory until the tree is clean (#111, #455): the output is in the
       # log, but a finding does not fail the run. Drop continue-on-error in
@@ -99,7 +98,7 @@ jobs:
         run: uv sync --locked --all-extras
 
       # About 26 test sites skip when sqlite-vec can't load, and the Discord
-      # tests skip without the SDK, as do the Signal tests without `emoji` and
+      # tests skip without the transport package, as do the Signal tests without `emoji` and
       # the vision tests without `corvidae_vision` (#965), which would turn them
       # into silent skips on a green run. Fail here instead.
       - name: Check sqlite-vec, discord, emoji and corvidae_vision load
@@ -108,6 +107,7 @@ jobs:
           import sqlite3
           import sqlite_vec
           import discord
+          import corvidae_discord
           import emoji
           import corvidae_vision
 

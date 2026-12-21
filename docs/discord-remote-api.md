@@ -65,7 +65,7 @@ If you install into a venv by hand instead, install corvidae editable first,
 then:
 
 ```sh
-uv pip install -e 'packages/corvidae-cognition[vec]' 'discord-py>=2.4'
+uv pip install -e 'packages/corvidae-cognition[vec]' -e packages/corvidae-discord
 ```
 
 The `[vec]` is what pulls in sqlite-vec when you install that package
@@ -122,11 +122,13 @@ Startup refuses, naming the problem (these go to stderr, so they are not in
 `logging.file` if you set one):
 
 - `discord: no bot token`: neither `discord.token` nor `DISCORD_TOKEN` is set.
-- `the Discord SDK (discord-py) is not installed`: you have a `discord:` block
-  and no SDK. Re-run `uv sync` with every extra named.
 - `llm.providers.main.api_key references ${LLM_API_KEY}, which is not set in the
   daemon's environment`: the variable never reached the process. Check the
   env file, or the shell you launched from.
+
+No `discord: connected` line, and `discord` missing from the `plugins loaded`
+line: the `discord` extra is not installed, so the `discord:` block was
+ignored. Re-run `uv sync` with every extra named.
 
 The bot is online but a message gets no reply:
 

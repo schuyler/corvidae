@@ -11,7 +11,10 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from corvidae.channels import discord as dmod
+from _optional_extras import optional_extra
+
+with optional_extra("corvidae_discord"):
+    from corvidae_discord import plugin as dmod
 
 from .test_discord_plugin import CHAN_ID, FakeMessageable, _start_plugin
 

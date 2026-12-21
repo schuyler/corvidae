@@ -107,7 +107,7 @@ CHANNEL = f"signal:{AUTH_ACI}"
 def _assert_no_message_error(out: str) -> None:
     """R5 error: names the missing target, the cause and the text-reply
     alternative. Case-insensitive and alternative-tolerant, like
-    tests/test_discord_react.py."""
+    tests/test_discord/test_discord_react.py."""
     low = out.lower()
     assert "no message to react to" in low
     # Names the cause: not started from a message, or forgotten.

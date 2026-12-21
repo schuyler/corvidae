@@ -8,10 +8,11 @@ If the bot will talk to a hosted OpenAI-compatible API,
 [discord-remote-api.md](discord-remote-api.md) walks the whole path from
 install to first reply.
 
-The SDK is an optional extra: add `--extra discord` to your `uv sync` line,
-for example `uv sync --extra discord --extra cognition` for the full daemon.
-`uv sync` removes any extra you don't name, so list all of them. Without the
-SDK, a `discord:` block fails at startup and says what to install.
+The transport and its SDK are an optional extra: add `--extra discord` to
+your `uv sync` line, for example `uv sync --extra discord --extra cognition`
+for the full daemon. `uv sync` removes any extra you don't name, so list all
+of them. Without the extra the transport is not installed: a `discord:` block
+is ignored, and the `"plugins loaded"` log line does not list `discord`.
 
 Unlike Signal, there is no daemon to run. corvidae logs in to Discord's
 gateway itself using discord.py, retries on the same backoff ladder IRC

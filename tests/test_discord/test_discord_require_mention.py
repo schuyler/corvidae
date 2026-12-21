@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.test_discord_plugin import (
+from tests.test_discord.test_discord_plugin import (
     BOT_ID,
     BOT_MENTION,
     CHAN_ID,
@@ -185,7 +185,7 @@ class TestPerChannelRequireMention:
         without the Developer Portal switch stops the bot connecting at all."""
         h = await _start_plugin(discord_overrides={"require_mention": True})
         try:
-            from corvidae.channels.discord import DiscordPlugin
+            from corvidae_discord import DiscordPlugin
 
             assert (
                 DiscordPlugin._make_client(h.plugin).intents.message_content
@@ -207,7 +207,7 @@ class TestPerChannelRequireMention:
         )
         try:
             # The class's own factory: the instance method is faked in tests.
-            from corvidae.channels.discord import DiscordPlugin
+            from corvidae_discord import DiscordPlugin
 
             assert (
                 DiscordPlugin._make_client(h.plugin).intents.message_content

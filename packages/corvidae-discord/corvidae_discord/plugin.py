@@ -19,12 +19,9 @@ allowlisted bot through instead, which is how two agents talk to each other in
 a channel; the allowlist still decides which bot, and the bot never answers
 itself.
 
-The SDK (discord-py) is optional: add ``--extra discord`` to the ``uv sync``
-line. This module
-never imports it at load time, because pluggy loads every entry point
-eagerly and an ImportError here would stop every install without the extra
-from starting. It is imported on first use, and ``on_init`` fails with an
-install hint when a ``discord:`` block is configured without it.
+The SDK (discord-py) is a dependency of this package, which installs with
+``--extra discord``. The module imports it on first use through ``_sdk()``,
+not at load time.
 """
 
 from __future__ import annotations
@@ -42,10 +39,7 @@ import aiohttp
 
 from corvidae.attachments import save_attachment
 from corvidae.attribution import get_attribution
-# The sender-name cache helper moved to corvidae.channel (shared with Zulip);
-# both names stay importable from here, where tests and callers already look.
-from corvidae.channel import (  # noqa: F401
-    SENDER_NAME_CACHE_MAX,
+from corvidae.channel import (
     Channel,
     ChannelRegistry,
     remember_sender_name,
@@ -229,8 +223,7 @@ def split_discord_message(text: str, max_len: int = DISCORD_MESSAGE_LIMIT) -> li
 
 
 def _sdk() -> ModuleType:
-    """Return the discord.py module, imported on first use (see the module
-    docstring for why it is not imported at load time)."""
+    """Return the discord.py module, imported on first use."""
     import discord
 
     return discord
@@ -471,20 +464,6 @@ class DiscordPlugin(TransportPlugin):
             return
         if not isinstance(block, dict):
             raise ValueError("discord: config block must be a mapping")
-
-        # A configured block needs the SDK. Checked here, at startup, rather
-        # than when the connection loop first builds a client, so a missing
-        # extra fails loudly instead of as a retried connection error. Not
-        # cached: an install can gain or lose the SDK between runs.
-        try:
-            _sdk()
-        except ImportError as exc:
-            raise RuntimeError(
-                "DiscordPlugin: agent.yaml has a discord: block, but the "
-                "Discord SDK (discord-py) is not installed. Install it with "
-                "uv sync --extra discord, adding the other extras you use "
-                "(e.g. --extra cognition): uv sync removes extras you don't name."
-            ) from exc
 
         # The token may live in the environment instead of agent.yaml.
         token = block.get("token") or os.environ.get("DISCORD_TOKEN")

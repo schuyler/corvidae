@@ -15,6 +15,7 @@ from importlib import resources
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from _optional_extras import requires_extra
 
 from corvidae.agent import mint_trace_id
 from corvidae.channel import (
@@ -26,7 +27,6 @@ from corvidae.channel import (
 )
 from corvidae.channels.acp import AcpPlugin
 from corvidae.channels.cli import CLIPlugin
-from corvidae.channels.discord import DiscordPlugin
 from corvidae.channels.signal import SignalPlugin
 from corvidae.channels.web import WebPlugin
 from corvidae.hooks import AgentSpec, hookimpl
@@ -167,15 +167,27 @@ def _irc_plugin():
     return IRCPlugin()
 
 
+def _discord_plugin():
+    """A DiscordPlugin, imported at test time: the transport is an extra."""
+    from corvidae_discord import DiscordPlugin
+
+    return DiscordPlugin()
+
+
+requires_discord = requires_extra("corvidae_discord")
+
+
 class TestShippedDefaults:
     async def test_signal_gets_chat_and_signal_dm(self):
         assert await _default(SignalPlugin(), "signal", "aci-1") == _shipped("chat", "signal_dm")
 
+    @requires_discord
     async def test_discord_dm_gets_chat(self):
-        assert await _default(DiscordPlugin(), "discord", "dm:42") == _shipped("chat")
+        assert await _default(_discord_plugin(), "discord", "dm:42") == _shipped("chat")
 
+    @requires_discord
     async def test_discord_server_gets_chat_and_group(self):
-        assert await _default(DiscordPlugin(), "discord", "42") == _shipped("chat", "discord_group")
+        assert await _default(_discord_plugin(), "discord", "42") == _shipped("chat", "discord_group")
 
     @pytest.mark.parametrize("scope", ["#lex", "somenick"])
     async def test_irc_gets_chat_and_irc(self, scope):
@@ -183,7 +195,11 @@ class TestShippedDefaults:
 
     @pytest.mark.parametrize(
         "plugin, transport",
-        [(SignalPlugin, "discord"), (DiscordPlugin, "signal"), (_irc_plugin, "signal")],
+        [
+            (SignalPlugin, "discord"),
+            pytest.param(_discord_plugin, "signal", marks=requires_discord),
+            (_irc_plugin, "signal"),
+        ],
     )
     async def test_a_transport_does_not_answer_for_another(self, plugin, transport):
         assert await _default(plugin(), transport, "x") is None
