@@ -2216,6 +2216,9 @@ For `transform_display_text` and `transform_tool_result`, use `@hookimpl(wrapper
 ```python
 from corvidae.hooks import hookimpl
 
+# transform_display_text's spec args; transform_tool_result
+# takes tool_name, result, channel instead.
+
 @hookimpl(wrapper=True)
 def transform_display_text(self, channel, text, result_message):
     result = yield

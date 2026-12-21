@@ -10,18 +10,19 @@ propagated to the caller; fail-soft broadcast hook: the exception was
 logged against the plugin and the impl skipped, leaving the result
 list without it — empty for an only impl) and a defaulted one silently
 took the default value; a ``**kwargs``-only impl received an empty
-mapping. A param absent from the hookspec fails registration with
-PluginValidationError (measured in both directions: extra names on a
-transform impl, and a display_text impl reusing the tool_result
-example's names). A hookspec default flows to the named impl's param
-when the caller omits it (measured: 'got c/D'), so no default-alignment
-pin is needed. Docstring examples are copied by plugin authors, so no
-example may carry any star parameter, and its parameter names must
-match the spec's — a renamed example param stays green under a
-shape-only pin while pluggy delivers None. The hooks.py pin demands
-exact equality — its examples demonstrate the full contract — while
-the guide allows a subset: a living document may show a partial
-example.
+mapping. A positional-only param is not delivered either (the keyword
+call raises TypeError). A param absent from the hookspec fails
+registration with PluginValidationError (measured in both directions:
+extra names on a transform impl, and a display_text impl reusing the
+tool_result example's names). A hookspec default flows to the named
+impl's param when the caller omits it (measured: 'got c/D'), so no
+default-alignment pin is needed. Docstring examples are copied by
+plugin authors, so no example may carry any star parameter, and its
+parameter names must match the spec's — a renamed example param stays
+green under a shape-only pin while pluggy delivers None. The hooks.py
+pin demands exact equality — its examples demonstrate the full
+contract — while the guide allows a subset: a living document may show
+a partial example.
 
 Parse notes: one balanced-bracket scanner serves every path — the
 example scans, the guide scans, and the spec-def parse — tracking
@@ -32,15 +33,17 @@ defaulted param yields a clean name. Remaining limitations: a bracket
 character inside a string or comment could miscount depth, an
 apostrophe inside a comment could open a phantom string, and an
 escaped quote inside a string default could split early; the current
-examples contain no such shapes. The star rule in both scans applies
-only to hook-grammar names — kernel ``HOOK_GRAMMAR`` is the source of
-truth — because a non-hook example helper with a keyword-only param
-is legitimate Python, not the #1487 trap. Guards, exact: transform
-examples strict ==3; spec defs strict ==4 (measured 2026-12-21,
-transform_held_admission has no example); the guide scan's floor 50
-against the measured 56 (whole-parse tripwire — the known annotated-def
-regex measured 13) and its hook-class guard 30 against the measured 35
-(class-drop tripwire).
+examples contain no such shapes. The star rule in the guide applies to
+hook-grammar names and to every def inside a fenced block carrying
+``@hookimpl`` (decorator context — an illustrative name is still a
+hook example); the kernel ``HOOK_GRAMMAR`` is the source of truth for
+grammar names, because a non-hook example helper with a keyword-only
+param is legitimate Python, not the #1487 trap. Guards, exact:
+transform examples strict ==3; spec defs strict ==4 (measured
+2026-12-21, transform_held_admission has no example); the guide scan's
+floor 50 against the measured 56 (whole-parse tripwire — the known
+annotated-def regex measured 13) and its hook-class guard 30 against
+the measured 35 (class-drop tripwire).
 """
 from __future__ import annotations
 
@@ -121,6 +124,17 @@ def _is_hook_name(name: str) -> bool:
     return grammar_class(name) is not None or name in IMPERATIVE_HOOKS
 
 
+def _hookimpl_block_def_names(text: str) -> set[str]:
+    """Def names inside fenced blocks carrying ``@hookimpl`` — decorator
+    context makes any def in the block a hook example, whatever it is named."""
+    names: set[str] = set()
+    for block in re.split(r"^```", text, flags=re.M)[1::2]:
+        if "@hookimpl" in block:
+            for name, _params_text, _end in _sigs(block):
+                names.add(name)
+    return names
+
+
 def _spec_argnames(text: str) -> dict[str, set[str]]:
     """Parse the transform hookspec defs through the balanced scanner.
 
@@ -185,11 +199,13 @@ def test_transform_examples_match_spec_argnames() -> None:
 
 
 def test_plugin_guide_examples_have_no_star_params() -> None:
+    guide = GUIDE_MD.read_text()
+    block_names = _hookimpl_block_def_names(guide)
     found = 0
     checked = 0
-    for name, params_text, _end in _sigs(GUIDE_MD.read_text()):
+    for name, params_text, _end in _sigs(guide):
         found += 1
-        if not _is_hook_name(name):
+        if not (_is_hook_name(name) or name in block_names):
             continue
         checked += 1
         starred = [p for p in _params(params_text) if p.startswith("*")]
