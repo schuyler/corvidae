@@ -19,13 +19,11 @@ file is the short path; it does not replace either.
 2. If the work comes from an issue or a plan, compare it with the PRD (its
    opening paragraph, "What this document governs", says where it binds).
    Sort every difference:
-   - **Wait for the owner** if the issue contradicts, rules out or omits a PRD
-     requirement, weakens a principle, or the PRD is silent about the kernel, a
-     hook or contract other plugins rely on, or a new transport. Do not pick a
-     side.
-   - **Proceed** if the PRD is silent about behaviour inside your plugin (its
-     tools, config keys, prompts, storage, tuning). Mark these "plugin-defined"
-     and document them in step 6. Silence is not a prohibition.
+   - **Wait for the owner** if "Who decides" in `docs/kernel-contract.md`
+     sends the change to the owner. Do not pick a side.
+   - **Proceed** otherwise. Where the PRD is silent about behaviour inside
+     your plugin (its tools, config keys, prompts, storage, tuning), mark it
+     "plugin-defined" and document it in step 6.
 
    Either way, **post the comparison and your plan as a comment on the issue**
    before you write code. If anything is in the first group, wait for the owner.
@@ -33,8 +31,9 @@ file is the short path; it does not replace either.
    - Principle 1: every capability is an optional plugin. The kernel is only the
      agent loop, queues, context window, channels, hooks, tools, LLM client,
      task queue, clock and persistence.
-   - If you think the feature needs a change under `corvidae/`, **stop and ask
-     the owner.** Say what you tried first and what you could not express with
+   - If the feature needs a change that "Who decides" in
+     `docs/kernel-contract.md` sends to the owner, **stop and ask the
+     owner.** Say what you tried first and what you could not express with
      existing hooks. A plugin that adds a kernel queue role, API method or
      renderer for its own use is almost always the wrong design.
    - To put work on a channel's queue, call the `on_notify` hook (the scheduler
@@ -275,8 +274,8 @@ For an in-repo plugin (step 2) the same code goes in
 - `docs/threat-model.md`: required when untrusted text can now reach somewhere
   new, or a tool can do something new (PRD principle 9).
 - `CLAUDE.md`: if you added an extra or a CI job, update its install line.
-- Do not edit `docs/prd.md` unless the owner asked; requirements changes go
-  through the owner.
+- Do not edit `docs/kernel-contract.md` unless the owner asked; changes to it
+  go through the owner.
 
 ## 7. Verify before you say it is done
 
@@ -290,11 +289,11 @@ uv run ruff check . ; uv run ruff format --check .          # advisory today; do
 
 Done means:
 
-- [ ] `git diff origin/main --stat -- corvidae/` shows nothing (or the owner approved each kernel change).
+- [ ] The owner approved each change that "Who decides" in `docs/kernel-contract.md` sends to the owner.
 - [ ] The kernel suite passes with your plugin **absent** (only `--extra dev --extra acp`).
 - [ ] `plugins.disabled: [<name>]` removes your tools and changes nothing else.
 - [ ] The `"plugins loaded"` log line lists your plugin when it is enabled.
 - [ ] `uv.lock` is committed and `uv sync --locked` succeeds.
 - [ ] Every error path has a test that asserts the identifier and the remedy.
 - [ ] The docs in step 6 are updated.
-- [ ] You compared the work with the PRD and flagged every difference to the owner.
+- [ ] You compared the work with the PRD and the kernel contract, and flagged to the owner what "Who decides" sends there.

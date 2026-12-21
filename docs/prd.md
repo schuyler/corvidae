@@ -11,18 +11,17 @@ from it, and it cites none of them. It cites only external references (the
 Persyn BOOTSTRAP specification, the GitHub issues and operator directives
 that record decisions) and the threat model it requires (principle 9).
 
-**What this document governs.** Every principle in §2 and every
-requirement in §3 binds, including those about a particular plugin,
-transport or tool. Where this document speaks about a plugin, the plugin
-meets it. Where it is silent, the plugin defines its own behaviour (its
+**What this document governs.** `docs/kernel-contract.md` is what binds
+the kernel: the agent loop, the queue, persistence and the hook list. It
+names the kernel files. It alone says whether a change goes to the owner,
+and where it and this document disagree, about the kernel or about who
+decides a change, the contract governs. The rest of this document is plugin
+documentation: it says what the plugins, transports and tools do and why,
+and a plugin's maintainer may change what it says about that plugin. Where
+it is silent, the plugin defines its own behaviour (its
 tools, config keys, prompts, storage and tuning) in its own documentation
 and tests, and that silence is neither a prohibition nor a gap this
-document must fill. The freedom ends where a plugin would contradict a
-requirement or weaken a principle, need a change to the kernel (principle
-1), change a contract other plugins rely on (a hook's semantics, the
-transport contract in §3.2), or change who may reach the agent, as a new
-transport does (principle 9). Those go to the owner, who decides whether
-this document changes. A plugin that lets untrusted text reach somewhere
+document must fill. A plugin that lets untrusted text reach somewhere
 new or a tool do something new records it in the threat model (principle
 9) whether or not this document mentions the plugin.
 

@@ -1,0 +1,164 @@
+# Kernel variances
+
+How the tree is laid out around `docs/kernel-contract.md`: which modules
+under `corvidae/` are plugins, which are undecided, and which hooks the
+contract does not list. The contract names the kernel files. Every other
+Python file under `corvidae/` is in section 1 or 2.
+
+## 1. Plugins that live in `corvidae/`
+
+No kernel file imports these. Each loads by entry point, runs as a command
+(`commands/redact.py`, `scaffold.py`), or is a helper those import. They are
+plugins.
+
+- `channels/signal.py`, `zulip.py`, `discord.py`, `web.py`, `acp.py`, `irc.py`,
+  `webhook.py`, `cli.py`: the transports, with the `registers/` and
+  `web_static/` files beside them. `webhook.py` imports `web.py`.
+- `channels/split.py`, `channels/stale.py`, `channels/_registers.py`,
+  `attachments.py`: helpers transports import. The cognition package's
+  markdown recall also imports `channels/split.py`.
+- `mcp_client.py`: MCP servers' tools.
+- `scheduler.py`, `cron.py`, `scheduler_file.py`, `scheduler_watch.py`: the
+  scheduler.
+- `compaction.py`: answers `resolve_compaction`.
+- `config_watcher.py`: reloads `agent.yaml`.
+- `metrics.py`: usage log and metric sinks.
+- `jsonl_log.py`, with `jsonl_rotate.py`: the JSONL mirror of the log.
+- `commands/redact.py`: the offline redaction command.
+- `scaffold.py`: the plugin scaffold command.
+- `tools/settings.py`, `tools/fork_tool.py`: tool plugins.
+
+## 2. Undecided
+
+The owner settles each of these by naming its file among the contract's
+kernel files. This list decides nothing: a change to
+one of these modules proceeds as the contract says.
+
+Features `agent.py` imports and calls on the dispatch path:
+
+- `task`: runs each tool call on a worker queue and returns its result with
+  `on_notify`. The loop needs it for every tool dispatch.
+- `fork`: a background model call over a prefix of a channel's window
+  (`Agent.fork`). No turn needs it; the window's budget cut uses its
+  tool-block snap.
+- `held`: keeps text for a channel until a turn can take it, then appends it as
+  a framed context row. The loop calls it before each model call except a
+  retried turn's and an in-turn re-run's, at the end of each item, and for a
+  held notification's text.
+- `idle`: tracks which channels are quiet and signals plugins. The loop reports
+  activity at admission and settling at the end of each item, and reads nothing
+  back.
+- `spill`: cuts an over-long tool result or notification and writes the full
+  text to a file. The loop calls it for every tool result over the cap.
+- `provenance`: what the kernel observed about an item, stored with its row and
+  rendered as a header in the prompt. The loop sets it on every item it builds.
+- `attribution`: a context variable naming the stage, channel and trace of the
+  running call. The loop sets it around every item so that tool tasks and model
+  calls carry the trace id.
+- `checks`: calls a hook's implementations concurrently and waits no longer
+  than a channel's allowance. The loop uses it for `should_execute_tool`, the
+  final `should_send_response` and `before_compose`.
+- `thinking`: handles the model's reasoning text. A turn reaches it through
+  hooks; the loop imports its reasoning-history function for fork views.
+
+Every other module under `corvidae/`, none of which the contract names: `llm`,
+`llm_plugin`, `lease`, `tool`, `tool_collection`, `tool_policy`,
+`tools/` (shell, files, web, subagent, `task_pipeline`, backends), `context`,
+`channel`, `clock`, `outbound`, `trace`, `admission`, `prompts`, `shutdown`,
+`runtime`, `plugin_loader`, `main`, `commands/serve`, `logging`, `envref`,
+`system_locale`, `tuning`, and the package `__init__` files.
+
+## 3. Hooks
+
+Hooks in `hooks.py` that the contract does not list:
+
+- `before_compose`, `transform_held_admission`, `on_held_admitted`: serve
+  `held`. The loop fires the first; `held` fires the other two.
+- `should_start_work`: offers a task, a fork or a note for a verdict before it
+  starts. The tools that start the work fire it.
+- `transform_display_text`, `after_persist_assistant`: the loop fires both;
+  `thinking` is the only implementer.
+- `before_compaction`: `compaction` fires it before it drops rows.
+- `register_llm_stages`, `on_llm_request`, `on_llm_response`: `llm_plugin`
+  fires them.
+- `resolve_llm_error`: the loop fires it for a failed turn's notice;
+  `llm_plugin` is the only implementer.
+- `on_metrics`: any plugin fires it; the loop fires it on a failed turn.
+- `resolve_channel`, `resolve_register_prompt`: transports answer them.
+  `channel` fires the first; the loop fires the second.
+- `on_config_reload`: `config_watcher` fires it.
+- `on_compaction`: `compaction` fires it with the summary that replaced a
+  window's oldest rows. Persistence stores the summary from it, and the loop
+  refreshes the channel's system prompt and tool set.
+
+`send`, `register_tools` and `persist_message` are a naming irregularity, not
+a fourth kind of hook. `hooks.py` groups them with `register_llm_stages` as
+`IMPERATIVE_HOOKS`, described as hooks whose caller defines the use of the
+result list. Only `persist_message` has a caller that reads it.
+
+Hooks slated to leave `hooks.py`, since only one component can answer each:
+
+- `resolve_conversation`: returns a channel's stored history. A caller asks
+  persistence directly, as a declared dependency.
+- `resolve_compaction`: shortens a window near its budget. Compaction runs
+  from a general hook that fires before the model call and before the
+  kernel's trim.
+
+## 4. Known gaps
+
+Guarantees the code does not meet. The list is not complete, and nothing
+depends on it being so.
+
+- Loop 1: a reply cut off in its reasoning is re-run once, and with
+  `reasoning_reopened: rerun` on the LLM profile a reply that reopens
+  reasoning after its answer is re-run once too, so a turn can make two model
+  calls by default and three with that setting.
+- Loop 3, one result: with `max_tool_calls_per_turn` set on a channel, the
+  calls past the cap stay in the stored assistant row and get no result, only
+  a context row that names them.
+- Loop 3, a later model call sees it: when the turn after an exchange's last
+  result fails and is not retried, no model call is made until another item
+  arrives on the channel.
+- Loop 3, time limit: `tools.call_timeout: null` or `0`, or the same under
+  `tools.timeouts.<name>`, removes the limit. A call that never returns then
+  keeps its exchange waiting and one of the `daemon.max_task_workers` workers,
+  which every channel shares.
+- Loop 4: the count restarts only for an item that brings a new trace id. A
+  notification that inherits one (a background task's completion, from
+  `TaskPlugin._on_task_complete`) starts an exchange on the old count.
+- Loop 5: rows a plugin appends in `before_agent_turn`, and held text, enter
+  the window after it is cut to the limit. A system prompt over the limit, or
+  a newest row that cannot be cut to fit, is sent as it is with a warning.
+  A fork sends its whole window prefix plus an instruction, fitted to no limit.
+- Loop 6: the record that carries the exception has the channel and no trace
+  id; the trace id is on the item's `queue item timing` record. An exception
+  outside the model call sends the channel no notice.
+- Loop 8: a message coalesced into a later message's turn keeps its trace id
+  through admission and `on_message_persisted`; the reply and every later hook
+  carry the last message's id, and nothing closes the earlier ones.
+- Queue 2: a `should_process_message` implementation that raises leaves the
+  message neither admitted nor rejected. A message that arrives while the
+  daemon is stopping, or before a start that then fails, is logged and
+  returned with neither.
+- Queue 3: an exception raised before an admitted message is appended to its
+  window consumes the message. With `agent.system_prompt` naming a missing
+  file, every message on a new channel is lost this way.
+- Queue 5: a notification put on a queue before the loop has started fails in
+  `channel_system_prompt`, is logged and is consumed. `on_notify` does not
+  wait for the start as `on_message` does.
+- Persistence 5: a write whose statement cannot be interrupted is abandoned
+  and may still commit; one whose rollback fails twice leaves its transaction
+  open. Either way every later write is refused until restart
+  (`WriteAbandoned`). The goals plugin's `_seed_cmd` and `_repair_cmd` write
+  the database from a second process, with no deadline, and so does
+  `corvidae redact` when the daemon is running.
+- Hooks, `should_`: `should_execute_tool` and the final `should_send_response`
+  wait no longer than the channel's check allowance, so a refusal that arrives
+  later does not win. The other `should_send_response` firings lose every
+  verdict when one implementation raises.
+- Hooks, `register_tools`: an implementation that raises stops the ones after
+  it from running.
+- Hooks, load order: tool schemas reach the model, and `before_agent_turn`
+  rows enter the window, in entry-point order. `silence` and `skills` both wrap
+  `transform_system_prompt`, and wrappers apply in registration order, so the
+  order of their text in the prompt follows entry-point order.

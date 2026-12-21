@@ -1,9 +1,9 @@
 # Before you start
 
-* Read `docs/prd.md` before implementing anything. It is the reference for what must be true; issues, plans, design docs and code derive from it.
-* Compare what you were asked for against the PRD ("What this document governs" says where it binds):
-  * **Flag it to the owner and wait** when the request contradicts, omits or weakens a PRD requirement or principle, or when the PRD is silent about something that is not one plugin's own business: the kernel (`corvidae/`), a hook or other cross-plugin contract, or a new transport.
-  * **Proceed** when the PRD is silent about behaviour inside one plugin (its tools, config keys, prompts, storage, tuning). List these as "plugin-defined" in your plan comment and record them in the plugin's docs.
+* Read `docs/kernel-contract.md` before implementing anything. It names the kernel files and is what binds them, and its "Who decides" section says whether a change goes to the owner. The rest of `docs/prd.md` is plugin documentation, which a plugin's maintainer may change; read what it says about the plugin you are touching ("What this document governs").
+* Compare what you were asked for against the contract:
+  * **Flag it to the owner and wait** when "Who decides" sends the change to the owner.
+  * **Proceed** otherwise. List behaviour the PRD is silent about inside one plugin (its tools, config keys, prompts, storage, tuning) as "plugin-defined" in your plan comment and record it in the plugin's docs.
   * Don't treat an issue's older wording as a requirement the PRD has since dropped.
 * Adding or changing a plugin: read `docs/plugin-checklist.md` first.
 * An agent with a `rule-of-two` skill uses it in place of "The author" and "Rounds" below. "Launching a review", "The reviewer" and "Severity" still govern any review it runs, and everything else in this file applies.
