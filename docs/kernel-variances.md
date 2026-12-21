@@ -114,6 +114,9 @@ depends on it being so.
 - Loop 3, one result: with `max_tool_calls_per_turn` set on a channel, the
   calls past the cap stay in the stored assistant row and get no result, only
   a context row that names them.
+- Loop 3, one result: at the channel's turn limit (`max_turns`) the tool
+  calls in the model's reply are removed from it and get no result, and the
+  exchange ends with a reply.
 - Loop 3, a later model call sees it: when the turn after an exchange's last
   result fails and is not retried, no model call is made until another item
   arrives on the channel.
@@ -121,20 +124,17 @@ depends on it being so.
   `tools.timeouts.<name>`, removes the limit. A call that never returns then
   keeps its exchange waiting and one of the `daemon.max_task_workers` workers,
   which every channel shares.
-- Loop 4: the count restarts only for an item that brings a new trace id. A
-  notification that inherits one (a background task's completion, from
-  `TaskPlugin._on_task_complete`) starts an exchange on the old count.
-- Loop 5: rows a plugin appends in `before_agent_turn`, and held text, enter
+- Loop 4: rows a plugin appends in `before_agent_turn`, and held text, enter
   the window after it is cut to the limit. A system prompt over the limit, or
   a newest row that cannot be cut to fit, is sent as it is with a warning.
   A fork sends its whole window prefix plus an instruction, fitted to no limit.
-- Loop 6: the record that carries the exception has the channel and no trace
+- Loop 5: the record that carries the exception has the channel and no trace
   id; the trace id is on the item's `queue item timing` record. An exception
   outside the model call sends the channel no notice.
-- Loop 8: a message coalesced into a later message's turn keeps its trace id
+- Loop 7: a message coalesced into a later message's turn keeps its trace id
   through admission and `on_message_persisted`; the reply and every later hook
   carry the last message's id, and nothing closes the earlier ones.
-- Loop 9: `thinking` removes reasoning text from assistant messages already
+- Loop 8: `thinking` removes reasoning text from assistant messages already
   in the window: from each one under `reasoning_history: drop`, and from those
   of completed exchanges under `exchange`.
 - Queue 2: a `should_process_message` implementation that raises leaves the

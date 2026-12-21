@@ -44,22 +44,19 @@ conversation is every message a channel has had, in order.
    window: its output, an error, a refusal or a timeout. A later model call
    sees it. A tool call that runs past its time limit is ended, and its result
    is the timeout.
-4. An exchange dispatches tool calls on no more turns than the channel's turn
-   limit. At the limit the calls are dropped and the exchange ends with a
-   reply. Each exchange starts a fresh count.
-5. No model call carries a window larger than the limit configured for it.
+4. No model call carries a window larger than the limit configured for it.
    Messages dropped from the window to fit stay in the conversation log.
-6. A turn that fails leaves a log record that carries the exception, the
+5. A turn that fails leaves a log record that carries the exception, the
    channel and the trace id, and the channel is sent a notice of the failure
    unless a plugin refuses the notice. The
    channel's later turns and every other channel run normally.
-7. Once the daemon has started, no `Exception` raised by a turn, a tool or a
+6. Once the daemon has started, no `Exception` raised by a turn, a tool or a
    hook implementation stops the process.
-8. Every item carries one trace id from arrival to reply, and every hook that
+7. Every item carries one trace id from arrival to reply, and every hook that
    takes a trace id receives that one. An inbound message delivered without one
    is refused with an error. A notification that inherits none is given one when its turn
    starts.
-9. A turn's window begins with the whole window of the channel's previous
+8. A turn's window begins with the whole window of the channel's previous
    turn: messages are only added at its end. This holds until the window is
    cut or summarised to fit its limit.
 

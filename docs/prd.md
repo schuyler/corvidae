@@ -349,16 +349,18 @@ one is a bug even if its tests pass.
 
 ## 3. Requirements
 
-### 3.1 Kernel: agent loop, queues, traces
+### 3.1 What the kernel contract leaves out
 
-1. One serial queue per channel. A channel never has two turns in flight;
-   a coalesced turn (item 19) answers several messages in one call. Queues
-   are visible to other plugins by reference.
-2. Single-turn dispatch. Each tool call becomes a task on the shared task
-   queue; the next LLM call waits until the last result of a batch clears
-   the channel's pending set. User messages may interleave mid-batch
-   without disturbing it. The task queue has configurable concurrency and a
-   bounded completed-result buffer.
+`docs/kernel-contract.md` binds the kernel. An item below that names a part of
+the contract is stated there, and what follows the reference is what the
+contract does not say. The other items are requirements the contract does not
+cover.
+
+1. Kernel contract, "The queue" 1. Queues are visible to other plugins by reference.
+2. Kernel contract, "The loop" 1 and 2. Each tool call becomes a task on the shared
+   task queue; the exchange's next LLM call waits until the last result of a batch clears
+   the channel's pending set. The task queue has configurable concurrency and
+   a bounded completed-result buffer.
 3. The turn limit is a per-exchange budget. The counter resets on any item
    that originates a new trace while no tool cycle is in flight, so a
    channel fed only by scheduler notifications never exhausts it. An item
@@ -366,75 +368,51 @@ one is a bug even if its tests pass.
    follows it to every channel it reaches: a turn a note wakes (§3.5.10) is
    charged to the budget of the chain that woke it, never given a fresh
    one.
-4. Every inbound item carries a trace id. Transports mint it and hand it
-   over with the message; the Agent mints at dequeue for a notification
-   that inherits none. The id and an opaque set of plugin annotations ride
-   every hook, every task, every completion notification, and every
-   per-call usage record. An empty or null id is rejected with an error;
-   omitting it is an error. The annotations belong to the plugins: their
+4. Kernel contract, "The loop" 7. An opaque set of plugin annotations rides with
+   the trace id on every hook, every task, every completion notification, and
+   every per-call usage record. The annotations belong to the plugins: their
    conventions (the origin among them) are theirs, and core never stamps
    meaning into them. What the kernel certifies goes in the item's
    kernel metadata instead: kind, origin scope, cause, sender, and whether
    the message addressed the agent. Only kernel code sets that metadata,
    from what it observes itself; it is never a hook argument, never changes once set, and persists with
-   the message. A message coalesced into another's turn (item 19) keeps its
-   own trace through admission and persistence only; the owning trace
-   carries the turn's hooks.
-5. The inbound gate resolves reject-wins over every implementation. After
-   resolution core announces exactly one of admission or rejection, before
-   the inbound call returns, and announces persistence once per trace when
-   the originating row is written, with its row id (null for a rejected
-   message). Transports match these back to their message by trace id,
-   never by ordering.
+   the message. An empty id is refused as a missing one is.
+5. Kernel contract, "The queue" 2, and `on_message_admitted`,
+   `on_message_rejected` and `on_trace_started` in "The hooks". Transports
+   match these back to their message by trace id, never by ordering.
 6. The emitted prompt never ends on an assistant message, because
    llama.cpp reads that as a prefill and rejects it under
    `enable_thinking`.
-7. A message that arrives before the Agent has started is held until it
-   has, not dropped.
-8. A tool call that never returns cannot wedge a channel: tool dispatch
-   bounds every call with an operator-set timeout (a documented default,
-   per-tool overrides, skipped when the tool's own timeout is not longer),
-   and a timeout returns an error string to the model so the turn
-   continues.
-9. Tool-dispatch failure paths (no task queue, a notification handler that
-   raises) still deliver an error result to the model; a silent stall is
-   never an outcome.
-10. A hook's name states its resolution semantics: an observer hook allows
-    in-place mutation of passed objects, and a caller may combine the
-    values implementations return, which come back in hook order
-    (implementations that ask to run first, then the rest in no guaranteed
-    order, then those that ask to run last); a veto hook is reject-wins; a
-    resolver hook takes the first non-None result; a transform hook is a
-    wrapper chain over a seed; and a short allowlist of bare imperatives
-    (sending, tool registration, message persistence) documents what the
-    caller does with results. Observer hooks fail soft in the kernel's
-    dispatch: every implementation runs concurrently and to completion, one
-    that raises an `Exception` is logged at WARNING naming the hook and the
-    plugin and contributes nothing, and the others' values are returned; a
-    `BaseException` propagates once the rest have finished. The
-    initialization and start hooks are the exceptions and propagate, so a
-    plugin that cannot start stops the daemon. A wrapper implementation on
-    a fail-soft hook fails startup. A test holds the kernel's own hooks to
-    this naming rule. A hook only one plugin calls is owned by that plugin, not
-    added to the kernel's hook set. Its name carries the owner's plugin
-    name right after its semantic prefix, it uses a prefixed name (bare imperatives
-    are kernel-only), and it has exactly one owner. Startup checks all of
-    this and fails naming the hook, the plugin and the fix.
+7. Kernel contract, "The queue" 3.
+8. Kernel contract, "The loop" 3. The time limit is operator-set: a documented
+   default and per-tool overrides, skipped when the tool's own timeout is not
+   longer.
+9. Kernel contract, "The loop" 3.
+10. Kernel contract, "The hooks". An observer hook allows in-place mutation of
+    passed objects, and a caller may combine the values implementations
+    return, which come back in hook order (implementations that ask to run
+    first, then the rest in no guaranteed order, then those that ask to run
+    last). An observer hook's implementations run concurrently and to
+    completion; one that raises an `Exception` is logged at WARNING and
+    contributes nothing to the values returned; a `BaseException` propagates
+    once the rest have finished. A wrapper implementation on an observer hook
+    other than the initialization and start hooks fails startup. A test holds the kernel's own hooks to the naming rule. A
+    hook only one plugin calls carries the owner's plugin name right after its
+    semantic prefix and has exactly one owner. Startup checks all of this and
+    fails naming the hook, the plugin and the fix.
 11. A new hook, kernel or plugin-owned, is admitted only when it is a
     decision point, an observation or a contribution point with at least
     two plausible implementers, or the pair of an existing observability
     hook. A single-consumer observation gets an annotation or a
     return value on an existing hook instead.
-12. A hook parameter with a default can be dropped silently by the plugin
-    framework; startup rejects implementations that re-declare a parameter
-    the hook requires with a default.
-13. Every dependency is declared and checked before any plugin starts; a
-    missing required one stops startup naming it; an absent optional one is
-    not an error; nothing depends on load order. Implementations of an
-    absent optional dependency's hooks stay inactive. A hook implementation with no hook spec
-    is logged at startup, at WARNING unless its owner is an absent optional
-    dependency. Plugins start concurrently; the Agent starts after every
-    plugin has started, and producers that inject notifications wait for
+12. Kernel contract, "The hooks". Startup rejects implementations that re-declare
+    a parameter the hook requires with a default.
+13. Kernel contract, "The hooks". Every dependency is checked before any
+    plugin starts. An absent optional dependency is not an error,
+    and implementations of its hooks stay inactive. A hook implementation with
+    no hook spec is logged at startup, at WARNING unless its owner is an absent
+    optional dependency. Plugins start concurrently; the Agent starts after
+    every plugin has started, and producers that inject notifications wait for
     the Agent to start.
 14. A plugin that fails to import or instantiate is logged at ERROR and
     skipped, and startup continues; a skipped plugin that others
@@ -455,13 +433,12 @@ one is a bug even if its tests pass.
     learn that a channel is idle. A plugin may give its idle work a latency
     bound: the quiet the work needs shrinks the longer it has waited, so it
     runs no later than the bound whatever the traffic (principle 13).
-17. Only startup may stop the process. Its fatal paths are these:
-    loading and validating the config file and plugin config blocks
-    (principle 5), the plugin checks of items 10, 12 and 13, and opening
-    the database and applying its schema steps (§3.4.5). Once the Agent has
-    started, no exception stops the process: a hot reload that fails
-    changes nothing (§3.11.3), and every other failure degrades with a
-    logged warning (principle 5). Adding a fatal path is a PRD change.
+17. Kernel contract, "The loop" 6. Startup's fatal paths are these: loading and
+    validating the config file and plugin config blocks (principle 5), the
+    plugin checks of items 10, 12 and 13, and opening the database
+    and applying its schema steps (§3.4.5). Once the Agent has started, a hot
+    reload that fails changes nothing (§3.11.3), and every other failure degrades with a logged warning
+    (principle 5).
 18. Nothing a channel holds can make its turns fail repeatedly. What a
     channel holds is its window, the rows that reload into it, and its
     queued work, and the guarantee covers any content they carry: a
@@ -481,22 +458,14 @@ one is a bug even if its tests pass.
        logs a warning naming the channel and the rows hidden. The rescue
        holds across a restart, and the conversation log keeps every row
        (principle 4).
-19. Consecutive queued messages coalesce into one turn. When a channel's
-    queue takes an inbound message for its next turn, every inbound message
-    waiting directly behind it coalesces into that turn and is answered by
-    one model call. Each message is still persisted as its own row and
-    announced as persisted in arrival order. A turn in flight is never
-    interrupted. Only consecutive inbound messages coalesce: a tool result,
-    a notification or a retry stops the run and keeps its place, and the
-    channel queue never coalesces notification items. Batching before the
-    queue is allowed: a producer may merge a burst into one notification,
-    and the kernel holds notification payloads outside the queue and admits
-    them per channel and origin at the turn their one stub triggers (item
-    22).
-    A coalesced burst is one exchange for the turn limit (item 3). The last
-    message's trace owns the turn: every turn hook, usage record and reply
-    carries it, and the earlier messages' traces get admission and
-    persistence only.
+19. Kernel contract, "The queue" 4. Each message's persistence is announced
+    in arrival order. A turn in flight is never interrupted. A retry
+    stops a run of coalescing messages and keeps its place, as a tool result
+    or a notification does. A coalesced burst is one exchange for the turn
+    limit (item 3). Batching before the queue is allowed: a
+    producer may merge a burst into one notification, and the kernel holds
+    notification payloads outside the queue and admits them per channel and
+    origin at the turn their one stub triggers (item 22).
 20. Internal work that is about to start (a task, a fork, a note or other
     item one context puts on another's queue) is offered to plugins for a
     verdict before it is accepted, as inbound messages and outbound
