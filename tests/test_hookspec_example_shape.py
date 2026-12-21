@@ -1,21 +1,27 @@
 """Transform hookspec examples declare named parameters (#1487).
 
 pluggy delivers a hookspec argument only to a positional-or-keyword
-parameter of that name. Measured through corvidae's own machinery on
-2026-12-21: a named impl received its args; keyword-only parameters
-were never delivered — a required one raised (wrapper hook: the
-TypeError propagated to the caller; broadcast hook: swallowed into an
-empty result list) and a defaulted one silently took the default
-value; a ``**kwargs``-only impl received an empty mapping. A param
-absent from the hookspec fails registration with PluginValidationError
-(measured in both directions: extra names on a transform impl, and a
-display_text impl reusing the tool_result example's names). A hookspec
-default flows to the named impl's param when the caller omits it
-(measured: 'got c/D'), so no default-alignment pin is needed. Docstring
-examples are copied by plugin authors, so no example may carry any
-star parameter, and its parameter names must match the spec's — a
-renamed example param stays green under a shape-only pin while pluggy
-delivers None.
+parameter of that name — and corvidae calls hooks by argument name
+(measured at the kernel call sites), so the delivery path is the
+keyword one. Measured through corvidae's own machinery on 2026-12-21:
+a named impl received its args; keyword-only parameters were never
+delivered — a required one raised (wrapper hook: the TypeError
+propagated to the caller; fail-soft broadcast hook: the exception was
+logged against the plugin and the impl skipped, leaving the result
+list without it — empty for an only impl) and a defaulted one silently
+took the default value; a ``**kwargs``-only impl received an empty
+mapping. A param absent from the hookspec fails registration with
+PluginValidationError (measured in both directions: extra names on a
+transform impl, and a display_text impl reusing the tool_result
+example's names). A hookspec default flows to the named impl's param
+when the caller omits it (measured: 'got c/D'), so no default-alignment
+pin is needed. Docstring examples are copied by plugin authors, so no
+example may carry any star parameter, and its parameter names must
+match the spec's — a renamed example param stays green under a
+shape-only pin while pluggy delivers None. The hooks.py pin demands
+exact equality — its examples demonstrate the full contract — while
+the guide allows a subset: a living document may show a partial
+example.
 
 Parse notes: one balanced-bracket scanner serves every path — the
 example scans, the guide scans, and the spec-def parse — tracking

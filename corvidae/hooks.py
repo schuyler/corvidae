@@ -1456,11 +1456,14 @@ class AgentSpec:
         wrappers above it compose in LIFO order, so a later wrapper's text
         lands after an earlier one's.
 
-        Declare the arguments you read by name — pluggy delivers a hookspec
-        argument only to a positional-or-keyword parameter of that name. A
-        ``**kwargs``-only impl receives an empty mapping; keyword-only
-        parameters are never delivered — a required one raises and a
-        defaulted one silently takes the default value (#1487).
+        Declare the arguments you read by name — corvidae calls hooks by
+        argument name, so pluggy delivers a hookspec argument only to a
+        positional-or-keyword parameter of that name. A ``**kwargs``-only
+        impl receives an empty mapping; keyword-only parameters are never
+        delivered — a required one raises (wrapper: the TypeError reaches
+        the caller; fail-soft broadcast: logged against the plugin and the
+        impl is skipped) and a defaulted one silently takes the default
+        value (#1487).
 
         Example::
 
@@ -1497,11 +1500,14 @@ class AgentSpec:
         to wrap the chain result. The seed plugin returns the input unchanged;
         wrappers above it compose transforms in LIFO order.
 
-        Declare the arguments you read by name — pluggy delivers a hookspec
-        argument only to a positional-or-keyword parameter of that name. A
-        ``**kwargs``-only impl receives an empty mapping; keyword-only
-        parameters are never delivered — a required one raises and a
-        defaulted one silently takes the default value (#1487).
+        Declare the arguments you read by name — corvidae calls hooks by
+        argument name, so pluggy delivers a hookspec argument only to a
+        positional-or-keyword parameter of that name. A ``**kwargs``-only
+        impl receives an empty mapping; keyword-only parameters are never
+        delivered — a required one raises (wrapper: the TypeError reaches
+        the caller; fail-soft broadcast: logged against the plugin and the
+        impl is skipped) and a defaulted one silently takes the default
+        value (#1487).
 
         Example::
 
@@ -1963,11 +1969,14 @@ class AgentSpec:
         to wrap the chain result. The seed plugin returns the input text
         unchanged; wrappers above it compose transforms in LIFO order.
 
-        Declare the arguments you read by name — pluggy delivers a hookspec
-        argument only to a positional-or-keyword parameter of that name. A
-        ``**kwargs``-only impl receives an empty mapping; keyword-only
-        parameters are never delivered — a required one raises and a
-        defaulted one silently takes the default value (#1487).
+        Declare the arguments you read by name — corvidae calls hooks by
+        argument name, so pluggy delivers a hookspec argument only to a
+        positional-or-keyword parameter of that name. A ``**kwargs``-only
+        impl receives an empty mapping; keyword-only parameters are never
+        delivered — a required one raises (wrapper: the TypeError reaches
+        the caller; fail-soft broadcast: logged against the plugin and the
+        impl is skipped) and a defaulted one silently takes the default
+        value (#1487).
 
         Example::
 
