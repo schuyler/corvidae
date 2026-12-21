@@ -244,6 +244,13 @@ For an in-repo plugin (step 2) the same code goes in
     `.write(fn, owner="<plugin>")` with a synchronous unit; `persistence.db` is
     read-only, and a plugin that wants its own write connection uses its own
     file. See "Writing to sessions.db" in the guide.
+13. **A kwargs-only hookimpl receives an empty mapping.** pluggy delivers
+    hookspec arguments only to parameters declared by name — a wrapper that
+    copies a `**kwargs`-only signature gets None from `kwargs.get("channel")`
+    with no error, and channel-scoped config or receipt provenance dies
+    quietly. Declare what you read; the transform hookspec examples model
+    the named form, and `tests/test_hookspec_example_shape.py` pins them
+    (#1487).
 
 ## 5. Conventions (AGENTS.md; reviewers check these)
 

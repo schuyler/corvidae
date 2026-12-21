@@ -1456,6 +1456,10 @@ class AgentSpec:
         wrappers above it compose in LIFO order, so a later wrapper's text
         lands after an earlier one's.
 
+        Declare the arguments you read by name — pluggy delivers hookspec
+        arguments only to named parameters, and a ``**kwargs``-only impl
+        receives an empty mapping silently (#1487).
+
         Example::
 
             @hookimpl(wrapper=True)
@@ -1491,14 +1495,18 @@ class AgentSpec:
         to wrap the chain result. The seed plugin returns the input unchanged;
         wrappers above it compose transforms in LIFO order.
 
+        Declare the arguments you read by name — pluggy delivers hookspec
+        arguments only to named parameters, and a ``**kwargs``-only impl
+        receives an empty mapping silently (#1487).
+
         Example::
 
             @hookimpl(wrapper=True)
-            def transform_tool_result(self, **kwargs):
-                result = yield
-                if result is not None:
-                    return result.upper()
-                return result
+            def transform_tool_result(self, tool_name, result, channel):
+                transformed = yield
+                if transformed is not None:
+                    return transformed.upper()
+                return transformed
 
         Fires when execute_tool_call was invoked (success or exception).
         Pre-dispatch errors (JSON parse failure, unknown tool) skip this hook.
@@ -1951,10 +1959,14 @@ class AgentSpec:
         to wrap the chain result. The seed plugin returns the input text
         unchanged; wrappers above it compose transforms in LIFO order.
 
+        Declare the arguments you read by name — pluggy delivers hookspec
+        arguments only to named parameters, and a ``**kwargs``-only impl
+        receives an empty mapping silently (#1487).
+
         Example::
 
             @hookimpl(wrapper=True)
-            def transform_display_text(self, **kwargs):
+            def transform_display_text(self, channel, text, result_message):
                 result = yield
                 if result is not None:
                     return result.upper()
