@@ -254,7 +254,7 @@ For an in-repo plugin (step 2) the same code goes in
     one silently took the default value. Declare what you read; the
     transform hookspec examples and the plugin-guide wrapper example model
     the named form, and `tests/test_hookspec_example_shape.py` pins both
-    files: no star parameter of any kind in any example, and the transform
+    files: no star parameter in any hook example, and the transform
     examples' param names tied to the spec (#1487).
 
 ## 5. Conventions (AGENTS.md; reviewers check these)

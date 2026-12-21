@@ -17,15 +17,15 @@ Parse notes: signature capture and the param split track ``()[]{}``
 depth, so tuple, list, dict, and call defaults stay whole and never
 produce fragment names. Remaining limitation: a bracket character
 inside a string or comment in a signature would miscount depth; the
-current examples contain no such shape. Guard scopes, stated exactly:
-the transform examples and the spec defs carry strict counts (3
-examples; 4 spec defs measured 2026-12-21 — transform_held_admission
-has no example), so a parse skip there is red; the guide scan counts
-every parsed def against a floor (50 vs the measured 56) as a
-regression tripwire, but the star rule itself applies only to
-hook-grammar names — kernel ``HOOK_GRAMMAR`` is the source of truth —
-because a non-hook example with a keyword-only param is legitimate
-Python, not the #1487 trap.
+current examples contain no such shape. The star rule in both scans
+applies only to hook-grammar names — kernel ``HOOK_GRAMMAR`` is the
+source of truth — because a non-hook example helper with a keyword-only
+param is legitimate Python, not the #1487 trap. Guards, exact:
+transform examples strict ==3; spec defs strict ==4 (measured
+2026-12-21, transform_held_admission has no example); the guide scan's
+floor 50 against the measured 56 (whole-parse tripwire — the known
+annotated-def regex measured 13) and its hook-class guard 30 against
+the measured 35 (class-drop tripwire).
 """
 from __future__ import annotations
 
@@ -101,6 +101,8 @@ def test_transform_examples_declare_named_params() -> None:
     for block in text.split("Example::")[1:]:
         body = block.split('"""', 1)[0]  # docstring text only; never code after it
         for name, params_text in _sigs(body):
+            if not _is_hook_name(name):
+                continue  # a non-hook example helper is legitimate Python
             starred = [p for p in _params(params_text) if p.startswith("*")]
             assert not starred, (
                 f"{name} example carries {starred} — pluggy delivers "
@@ -158,7 +160,10 @@ def test_plugin_guide_examples_have_no_star_params() -> None:
         f"guide scan parsed {found} defs (measured 56 on 2026-12-21) — "
         f"suspect the regex"
     )
-    assert checked >= 1, "no hook-grammar defs parsed in plugin-guide.md"
+    assert checked >= 30, (
+        f"guide hook-grammar scan checked {checked} defs (measured 35 on "
+        f"2026-12-21) — suspect the scoping"
+    )
 
 
 def test_plugin_guide_transform_examples_match_spec() -> None:
