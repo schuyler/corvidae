@@ -2224,7 +2224,7 @@ def transform_display_text(self, channel, text, result_message):
     return result
 ```
 
-This snippet is for `transform_display_text`, whose spec carries no `result` argument. For `transform_tool_result` the spec does carry `result`, so the yielded local is renamed there (the hookspec example in `hooks.py` uses `transformed`) — copying this snippet's `result` name into a tool_result wrapper would shadow a spec argument.
+This snippet is for `transform_display_text`, whose spec carries no `result` argument, so `result = yield` rebinds only a local. A `transform_tool_result` wrapper's spec args are `tool_name`, `result`, `channel`: copying this snippet's `text`/`result_message` names fails registration with a PluginValidationError (measured), and the hooks.py example for that hook renames the yielded local to `transformed` so it does not rebind the `result` argument.
 
 For the `should_process_message` broadcast hook, call `pm.ahook.<hook>(...)` and pass the result list to `resolve_reject_wins`:
 

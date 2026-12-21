@@ -6,42 +6,50 @@ parameter of that name. Measured through corvidae's own machinery on
 were never delivered — a required one raised (wrapper hook: the
 TypeError propagated to the caller; broadcast hook: swallowed into an
 empty result list) and a defaulted one silently took the default
-value; a ``**kwargs``-only impl received an empty mapping. Docstring
-examples are copied by plugin authors, so no example may carry any
-star parameter, and its parameter names must match the spec's — a
-renamed example param stays green under a shape-only pin while pluggy
-delivers None.
+value; a ``**kwargs``-only impl received an empty mapping. A param
+absent from the hookspec fails registration with PluginValidationError
+(wrapper hook measured too). Docstring examples are copied by plugin
+authors, so no example may carry any star parameter, and its parameter
+names must match the spec's — a renamed example param stays green
+under a shape-only pin while pluggy delivers None.
 
-Parse notes: signature capture is balanced-paren (a tuple or call
-default inside the parameter block no longer truncates it) and the
-param split is paren-depth aware, so fragments like "2)" never reach
-a name comparison. Guard scopes, stated exactly: the transform
-examples and the spec defs carry strict counts (3 examples; 4 spec
-defs measured 2026-12-21 — transform_held_admission has no example),
-so a parse skip there is red; the guide scan carries a floor (50
-against the measured 56) as a regression tripwire — a class-wide
-parse break trips it, a single dropped def does not.
+Parse notes: signature capture and the param split track ``()[]{}``
+depth, so tuple, list, dict, and call defaults stay whole and never
+produce fragment names. Remaining limitation: a bracket character
+inside a string or comment in a signature would miscount depth; the
+current examples contain no such shape. Guard scopes, stated exactly:
+the transform examples and the spec defs carry strict counts (3
+examples; 4 spec defs measured 2026-12-21 — transform_held_admission
+has no example), so a parse skip there is red; the guide scan counts
+every parsed def against a floor (50 vs the measured 56) as a
+regression tripwire, but the star rule itself applies only to
+hook-grammar names — kernel ``HOOK_GRAMMAR`` is the source of truth —
+because a non-hook example with a keyword-only param is legitimate
+Python, not the #1487 trap.
 """
 from __future__ import annotations
 
 import re
 from pathlib import Path
 
+from corvidae.hooks import IMPERATIVE_HOOKS, grammar_class
+
 HOOKS_PY = Path(__file__).resolve().parents[1] / "corvidae" / "hooks.py"
 GUIDE_MD = Path(__file__).resolve().parents[1] / "docs" / "plugin-guide.md"
 
 
 def _sigs(text: str) -> list[tuple[str, str]]:
-    """(name, params) for each ``def name(...)`` — balanced-paren capture."""
+    """(name, params) for each ``def name(...)`` — balanced-bracket capture."""
     out: list[tuple[str, str]] = []
     for m in re.finditer(r"\bdef (\w+)\(", text):
         depth = 1
         i = m.end()
         n = len(text)
         while i < n and depth > 0:
-            if text[i] == "(":
+            c = text[i]
+            if c in "([{":
                 depth += 1
-            elif text[i] == ")":
+            elif c in ")]}":
                 depth -= 1
             i += 1
         if depth == 0:
@@ -50,14 +58,14 @@ def _sigs(text: str) -> list[tuple[str, str]]:
 
 
 def _params(params_text: str) -> list[str]:
-    """Comma-split at paren depth zero: tuple/call defaults stay whole."""
+    """Comma-split at bracket depth zero: composite defaults stay whole."""
     parts: list[str] = []
     depth = 0
     cur = ""
     for ch in params_text:
-        if ch == "(":
+        if ch in "([{":
             depth += 1
-        elif ch == ")":
+        elif ch in ")]}":
             depth -= 1
         if ch == "," and depth == 0:
             parts.append(cur)
@@ -70,6 +78,11 @@ def _params(params_text: str) -> list[str]:
 
 def _names(params_text: str) -> set[str]:
     return {p.split(":", 1)[0].strip() for p in _params(params_text)} - {"self"}
+
+
+def _is_hook_name(name: str) -> bool:
+    """Hook-grammar names — the binding trap's domain; kernel is the source."""
+    return grammar_class(name) is not None or name in IMPERATIVE_HOOKS
 
 
 def _spec_argnames(text: str) -> dict[str, set[str]]:
@@ -130,17 +143,22 @@ def test_transform_examples_match_spec_argnames() -> None:
 
 def test_plugin_guide_examples_have_no_star_params() -> None:
     found = 0
+    checked = 0
     for name, params_text in _sigs(GUIDE_MD.read_text()):
         found += 1
+        if not _is_hook_name(name):
+            continue
+        checked += 1
         starred = [p for p in _params(params_text) if p.startswith("*")]
         assert not starred, (
-            f"plugin-guide.md example {name} carries {starred} "
+            f"plugin-guide.md hook example {name} carries {starred} "
             f"(#1487: pluggy delivers only to named params)"
         )
     assert found >= 50, (
         f"guide scan parsed {found} defs (measured 56 on 2026-12-21) — "
         f"suspect the regex"
     )
+    assert checked >= 1, "no hook-grammar defs parsed in plugin-guide.md"
 
 
 def test_plugin_guide_transform_examples_match_spec() -> None:
