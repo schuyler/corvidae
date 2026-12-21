@@ -1,17 +1,16 @@
 """Transform hookspec examples declare named parameters (#1487).
 
 pluggy delivers a hookspec argument only to a positional-or-keyword
-parameter of that name — and corvidae calls hooks by argument name
-(measured at the kernel call sites), so the delivery path is the
-keyword one. Measured through corvidae's own machinery on 2026-12-21:
-a named impl received its args; keyword-only parameters were never
-delivered — a required one raised (wrapper hook: the TypeError
-propagated to the caller; fail-soft broadcast hook: the exception was
-logged against the plugin and the impl skipped, leaving the result
-list without it — empty for an only impl) and a defaulted one silently
-took the default value; a ``**kwargs``-only impl received an empty
-mapping. A positional-only param is not delivered either (the keyword
-call raises TypeError). A param absent from the hookspec fails
+parameter of that name (corvidae's kernel call sites pass argument
+names, measured). Measured through corvidae's own machinery on
+2026-12-21: a named impl received its args; keyword-only parameters
+were never delivered — a required one raised (wrapper hook: the
+TypeError propagated to the caller; fail-soft broadcast hook: the
+exception was logged against the plugin and the impl skipped, leaving
+the result list without it — empty for an only impl) and a defaulted
+one silently took the default value; a ``**kwargs``-only impl received
+an empty mapping. A positional-only param is not delivered either (the
+keyword call raises TypeError). A param absent from the hookspec fails
 registration with PluginValidationError (measured in both directions:
 extra names on a transform impl, and a display_text impl reusing the
 tool_result example's names). A hookspec default flows to the named
@@ -19,37 +18,39 @@ impl's param when the caller omits it (measured: 'got c/D'), so no
 default-alignment pin is needed. Docstring examples are copied by
 plugin authors, so no example may carry any star parameter, and its
 parameter names must match the spec's — a renamed example param stays
-green under a shape-only pin while pluggy delivers None. The hooks.py
-pin demands exact equality — its examples demonstrate the full
-contract — while the guide allows a subset: a living document may show
-a partial example.
+green under a shape-only pin while pluggy delivers None. Both pins
+catch renames — an example param absent from the spec is red — and
+both allow an example to declare a subset of the spec args, matching
+the declare-what-you-read advice: an example need not declare args it
+does not read, and copied snippets do not trip unused-arg lint.
 
 Parse notes: one balanced-bracket scanner serves every path — the
 example scans, the guide scans, and the spec-def parse — tracking
 ``()[]{}`` depth, and the param split is quote-aware, so tuple, list,
 dict, and call defaults and string literals stay whole; param names
 are the text before the earliest ``:`` or ``=``, so an annotated or
-defaulted param yields a clean name. Remaining limitations: a bracket
-character inside a string or comment could miscount depth, an
-apostrophe inside a comment could open a phantom string, an escaped
-quote inside a string default could split early, and a blank line or
-a multi-line argument list between an ``@hookimpl`` decorator and its
-def would miss the adjacency; the current examples contain none of
-these shapes (measured: the guide's decorated set is 33 occurrences
-across 19 unique names). The star rule applies to hook-grammar names
-and to every def carrying an ``@hookimpl`` decorator — pluggy
-registers decorated defs as hook impls whatever they are named, so
-adjacency (comment lines between decorator and def allowed) is the
-context signal, per def and fence-independent; an undecorated
-non-hook helper with a keyword-only param is legitimate Python, not
-the #1487 trap. Guards, exact: transform examples strict ==3; spec
-defs strict ==4 (measured 2026-12-21, transform_held_admission has
-no example); the guide scan's floor 50 against the measured 56
-(whole-parse tripwire — the known annotated-def regex measured 13),
-its hook-class guard 30 against the measured 35 (class-drop
-tripwire), and its decorated-def guard 15 unique names against the
-measured 19 (context-detection tripwire — a silent empty set reddens
-instead of turning the rule off).
+defaulted param yields a clean name. The decorator-adjacency regex
+accepts an optional module prefix (``@hooks.hookimpl``) and comment
+or decorator lines between the decorator and the def. Remaining
+limitations: a blank line between decorator and def, a multi-line
+decorator argument list, a bracket character inside a string or
+comment (depth miscount), an apostrophe inside a comment (phantom
+string), and an escaped quote inside a string default (early split);
+the current examples contain none of these shapes (measured: the
+guide's decorated set is 33 occurrences across 19 unique names, and
+grep found no qualified or stacked decorator usage in tree). The star
+rule applies to hook-grammar names and to every def carrying an
+``@hookimpl`` decorator — pluggy registers decorated defs as hook
+impls whatever they are named, so adjacency is the context signal,
+per def and fence-independent; an undecorated non-hook helper with a
+keyword-only param is legitimate Python, not the #1487 trap. Guards,
+exact: transform examples strict ==3; spec defs strict ==4 (measured
+2026-12-21, transform_held_admission has no example); the guide scan's
+floor 50 against the measured 56 (whole-parse tripwire — the known
+annotated-def regex measured 13), its hook-class guard 30 against the
+measured 35 (class-drop tripwire), and its decorated-def guard 15
+unique names against the measured 19 (context-detection tripwire — a
+silent empty set reddens instead of turning the rule off).
 """
 from __future__ import annotations
 
@@ -62,7 +63,9 @@ HOOKS_PY = Path(__file__).resolve().parents[1] / "corvidae" / "hooks.py"
 GUIDE_MD = Path(__file__).resolve().parents[1] / "docs" / "plugin-guide.md"
 
 _DECORATED_DEF = re.compile(
-    r"@hookimpl(?:\([^\n]*\))?\n(?:[^\S\n]*#[^\n]*\n)*[^\S\n]*(?:async\s+)?def\s+(\w+)\("
+    r"@(?:(?:[A-Za-z_]\w*\.)?)hookimpl(?:\([^\n]*\))?\n"
+    r"(?:[^\S\n]*(?:#[^\n]*|@[^\n]*)\n)*"
+    r"[^\S\n]*(?:async\s+)?def\s+(\w+)\("
 )
 
 
@@ -197,9 +200,10 @@ def test_transform_examples_match_spec_argnames() -> None:
                 f"example {name} has no parsed spec def (#1487 pin is blind)"
             )
             example_names = _names(params_text)
-            assert example_names == specs[name], (
+            assert example_names and example_names <= specs[name], (
                 f"{name} example declares {sorted(example_names)}, "
-                f"the spec delivers {sorted(specs[name])} (#1487)"
+                f"the spec delivers {sorted(specs[name])} (#1487: a subset "
+                f"is fine, a rename is not)"
             )
     assert checked == 3, f"expected 3 transform examples, parsed {checked}"
 

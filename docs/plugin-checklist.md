@@ -244,10 +244,10 @@ For an in-repo plugin (step 2) the same code goes in
     `.write(fn, owner="<plugin>")` with a synchronous unit; `persistence.db` is
     read-only, and a plugin that wants its own write connection uses its own
     file. See "Writing to sessions.db" in the guide.
-13. **A kwargs-only hookimpl receives an empty mapping.** corvidae calls
-    hooks by argument name, so pluggy delivers hookspec arguments only to
-    positional-or-keyword parameters declared by name: a `**kwargs`-only
-    impl gets None from `kwargs.get("channel")` with no error, and
+13. **A kwargs-only hookimpl receives an empty mapping.** pluggy delivers
+    hookspec arguments only to positional-or-keyword parameters declared
+    by name (corvidae's kernel call sites pass argument names, measured):
+    a `**kwargs`-only impl gets None from `kwargs.get("channel")` with no error, and
     keyword-only params are never delivered — measured 2026-12-21 through
     corvidae's machinery: a required keyword-only param raises (the
     transform wrapper's TypeError reached the caller; in a fail-soft
