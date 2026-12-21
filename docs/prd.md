@@ -12,10 +12,10 @@ Persyn BOOTSTRAP specification, the GitHub issues and operator directives
 that record decisions) and the threat model it requires (principle 9).
 
 **What this document governs.** `docs/kernel-contract.md` is what binds
-the kernel: the agent loop, the queue, persistence and the hook list. It
-names the kernel files. It alone says whether a change goes to the owner,
-and where it and this document disagree, about the kernel or about who
-decides a change, the contract governs. The rest of this document is plugin
+the kernel (the queue, persistence and hook dispatch) and the agent loop. It
+names the files of each. It alone says whether a change goes to the owner,
+and where it and this document disagree, about the kernel or the loop, or
+about who decides a change, the contract governs. The rest of this document is plugin
 documentation: it says what the plugins, transports and tools do and why,
 and a plugin's maintainer may change what it says about that plugin. Where
 it is silent, the plugin defines its own behaviour (its
@@ -351,12 +351,12 @@ one is a bug even if its tests pass.
 
 ### 3.1 What the kernel contract leaves out
 
-`docs/kernel-contract.md` binds the kernel. An item below that names a part of
+`docs/kernel-contract.md` binds the kernel and the loop. An item below that names a part of
 the contract is stated there, and what follows the reference is what the
 contract does not say. The other items are requirements the contract does not
 cover.
 
-1. Kernel contract, "The queue" 1. Queues are visible to other plugins by reference.
+1. Kernel contract, "The queue" 1 and "The loop" 12. Queues are visible to other plugins by reference.
 2. Kernel contract, "The loop" 1 and 2. Each tool call becomes a task on the shared
    task queue; the exchange's next LLM call waits until the last result of a batch clears
    the channel's pending set. The task queue has configurable concurrency and
@@ -377,8 +377,9 @@ cover.
    the message addressed the agent. Only kernel code sets that metadata,
    from what it observes itself; it is never a hook argument, never changes once set, and persists with
    the message. An empty id is refused as a missing one is.
-5. Kernel contract, "The queue" 2, and `on_message_admitted`,
-   `on_message_rejected` and `on_trace_started` in "The hooks". Transports
+5. Kernel contract, "The queue" 2, `on_message_admitted` and
+   `on_message_rejected` in "Hook dispatch", and `on_trace_started` in "The
+   loop". Transports
    match these back to their message by trace id, never by ordering.
 6. The emitted prompt never ends on an assistant message, because
    llama.cpp reads that as a prefill and rejects it under
@@ -388,7 +389,7 @@ cover.
    default and per-tool overrides, skipped when the tool's own timeout is not
    longer.
 9. Kernel contract, "The loop" 3.
-10. Kernel contract, "The hooks". An observer hook allows in-place mutation of
+10. Kernel contract, "Hook dispatch". An observer hook allows in-place mutation of
     passed objects, and a caller may combine the values implementations
     return, which come back in hook order (implementations that ask to run
     first, then the rest in no guaranteed order, then those that ask to run
@@ -405,9 +406,9 @@ cover.
     two plausible implementers, or the pair of an existing observability
     hook. A single-consumer observation gets an annotation or a
     return value on an existing hook instead.
-12. Kernel contract, "The hooks". Startup rejects implementations that re-declare
+12. Kernel contract, "Hook dispatch". Startup rejects implementations that re-declare
     a parameter the hook requires with a default.
-13. Kernel contract, "The hooks". Every dependency is checked before any
+13. Kernel contract, "Hook dispatch". Every dependency is checked before any
     plugin starts. An absent optional dependency is not an error,
     and implementations of its hooks stay inactive. A hook implementation with
     no hook spec is logged at startup, at WARNING unless its owner is an absent
@@ -458,7 +459,7 @@ cover.
        logs a warning naming the channel and the rows hidden. The rescue
        holds across a restart, and the conversation log keeps every row
        (principle 4).
-19. Kernel contract, "The queue" 4. Each message's persistence is announced
+19. Kernel contract, "The loop" 11. Each message's persistence is announced
     in arrival order. A turn in flight is never interrupted. A retry
     stops a run of coalescing messages and keeps its place, as a tool result
     or a notification does. A coalesced burst is one exchange for the turn

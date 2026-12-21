@@ -2,14 +2,14 @@
 
 How the tree is laid out around `docs/kernel-contract.md`: which modules
 under `corvidae/` are plugins, which are undecided, and which hooks the
-contract does not list. The contract names the kernel files. Every other
-Python file under `corvidae/` is in section 1 or 2.
+contract does not list. The contract names the kernel files and the loop
+files. Every other Python file under `corvidae/` is in section 1 or 2.
 
 ## 1. Plugins that live in `corvidae/`
 
-No kernel file imports these. Each loads by entry point, runs as a command
-(`commands/redact.py`, `scaffold.py`), or is a helper those import. They are
-plugins.
+No kernel or loop file imports these. Each loads by entry point, runs as a
+command (`commands/redact.py`, `scaffold.py`), or is a helper those import.
+They are plugins.
 
 - `channels/signal.py`, `zulip.py`, `discord.py`, `web.py`, `acp.py`, `irc.py`,
   `webhook.py`, `cli.py`: the transports, with the `registers/` and
@@ -31,7 +31,7 @@ plugins.
 ## 2. Undecided
 
 The owner settles each of these by naming its file among the contract's
-kernel files. This list decides nothing: a change to
+kernel or loop files. This list decides nothing: a change to
 one of these modules proceeds as the contract says.
 
 Features `agent.py` imports and calls on the dispatch path:
@@ -50,7 +50,7 @@ Features `agent.py` imports and calls on the dispatch path:
   back.
 - `spill`: cuts an over-long tool result or notification and writes the full
   text to a file. The loop calls it for every tool result over the cap.
-- `provenance`: what the kernel observed about an item, stored with its row and
+- `provenance`: what the loop observed about an item, stored with its row and
   rendered as a header in the prompt. The loop sets it on every item it builds.
 - `attribution`: a context variable naming the stage, channel and trace of the
   running call. The loop sets it around every item so that tool tasks and model
@@ -100,7 +100,7 @@ Hooks slated to leave `hooks.py`, since only one component can answer each:
   persistence directly, as a declared dependency.
 - `resolve_compaction`: shortens a window near its budget. Compaction runs
   from a general hook that fires before the model call and before the
-  kernel's trim.
+  loop's trim.
 
 ## 4. Known gaps
 
@@ -141,12 +141,23 @@ depends on it being so.
   message neither admitted nor rejected. A message that arrives while the
   daemon is stopping, or before a start that then fails, is logged and
   returned with neither.
-- Queue 3: an exception raised before an admitted message is appended to its
-  window consumes the message. With `agent.system_prompt` naming a missing
-  file, every message on a new channel is lost this way.
-- Queue 5: a notification put on a queue before the loop has started fails in
-  `channel_system_prompt`, is logged and is consumed. `on_notify` does not
-  wait for the start as `on_message` does.
+- Queue 3 and Loop 12: an exception raised before an admitted message is
+  appended to its window consumes the message. With `agent.system_prompt`
+  naming a missing file, every message on a new channel is lost this way.
+- Queue 4 and Loop 12: a notification put on a queue before the loop has
+  started fails in `channel_system_prompt`, is logged and is consumed.
+  `on_notify` does not wait for the start as `on_message` does.
+- Queue 5: no handler registers with the kernel. `Agent`, in a loop file,
+  creates each channel's queue and starts it with its own processor.
+- The kernel and the loop: intake lives in a loop file (`Agent.on_message`
+  runs admission and enqueues; `Agent.on_notify` enqueues). `queue.py` imports
+  `QueueItem` from `agent.py`, for type checking and again when the name is
+  asked of it. `hooks.py`, a kernel file, declares the loop's hooks. The loop
+  reaches kernel objects beyond what "The kernel" states, for example
+  `find_spill_source` on the persistence plugin and `pending_items` on a
+  queue. No test holds kernel files to importing no loop file.
+- The loop, its hooks: `tool_collection` fires `register_tools` and `tool`
+  fires `transform_tool_result`. Neither is a loop file.
 - Persistence 5: a write whose statement cannot be interrupted is abandoned
   and may still commit; one whose rollback fails twice leaves its transaction
   open. Either way every later write is refused until restart
