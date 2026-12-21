@@ -180,7 +180,7 @@ Rated by consequence, not by how likely the input is (PRD principle 12). A findi
 * No agent self-certifies and merges. Merging needs the owner's permission for that change, or a standing instruction the owner wrote; the merge message says which. Agents act under the owner's account, so the author field proves nothing: permission is the owner's words in a live session, or a comment the owner points to from one.
 * Merge only a PR that carries `merge-ready`. Before every merge, quote the PR's current labels and the sha of the verdict that covers its head.
 * `merge-ready` is admissibility, not permission: the agent that reviewed a change does not also merge it without the owner's permission for that change.
-* A docs-only change (docs/, READMEs, this file's prose, and no test opens a changed file) may be merged by its author once any review it needs has passed; the PR body says it was docs-only.
+* A docs-only change (docs/, READMEs, and no test opens a changed file) may be merged by its author once any review it needs has passed, unless "Who decides" in `docs/kernel-contract.md` sends it to the owner; the PR body says it was docs-only.
 * Before merging, confirm the last verdict names the PR's current head, or an earlier head that differs only by non-blocking fixes. Green checks say nothing about review.
 * An owner instruction such as "merge what passes review" adds to these rules and replaces none of them.
 * An emergency merge without the loop needs the owner's agreement recorded first, says so at the top of the PR body, and is reviewed immediately afterwards.

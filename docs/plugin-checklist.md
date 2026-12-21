@@ -274,6 +274,7 @@ For an in-repo plugin (step 2) the same code goes in
 - `docs/threat-model.md`: required when untrusted text can now reach somewhere
   new, or a tool can do something new (PRD principle 9).
 - `CLAUDE.md`: if you added an extra or a CI job, update its install line.
+  The edit goes to the owner (`docs/kernel-contract.md`, "Who decides").
 - Do not edit `docs/kernel-contract.md` unless the owner asked; changes to it
   go through the owner.
 

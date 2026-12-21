@@ -90,11 +90,9 @@ Hooks in `hooks.py` that the contract does not list:
 - `on_compaction`: `compaction` fires it with the summary that replaced a
   window's oldest rows. Persistence stores the summary from it, and the loop
   refreshes the channel's system prompt and tool set.
-
-`send`, `register_tools` and `persist_message` are a naming irregularity, not
-a fourth kind of hook. `hooks.py` groups them with `register_llm_stages` as
-`IMPERATIVE_HOOKS`, described as hooks whose caller defines the use of the
-result list. Only `persist_message` has a caller that reads it.
+- `send`, `register_tools`, `persist_message`, `on_message_persisted`,
+  `on_turn_ended_without_final`: the contract lists what replaces each. See
+  the "Hooks" entries under Known gaps.
 
 Hooks slated to leave `hooks.py`, since only one component can answer each:
 
@@ -136,6 +134,9 @@ depends on it being so.
 - Loop 8: a message coalesced into a later message's turn keeps its trace id
   through admission and `on_message_persisted`; the reply and every later hook
   carry the last message's id, and nothing closes the earlier ones.
+- Loop 9: `thinking` removes reasoning text from assistant messages already
+  in the window: from each one under `reasoning_history: drop`, and from those
+  of completed exchanges under `exchange`.
 - Queue 2: a `should_process_message` implementation that raises leaves the
   message neither admitted nor rejected. A message that arrives while the
   daemon is stopping, or before a start that then fails, is logged and
@@ -156,8 +157,24 @@ depends on it being so.
   wait no longer than the channel's check allowance, so a refusal that arrives
   later does not win. The other `should_send_response` firings lose every
   verdict when one implementation raises.
-- Hooks, `register_tools`: an implementation that raises stops the ones after
-  it from running.
+- Hooks, names: `hooks.py` declares `on_send` as `send`, `on_register_tools`
+  as `register_tools` and `on_trace_started` as `on_message_persisted`.
+- Hooks, `on_send`: `send` is not dispatched as an observe hook, so an
+  implementation that raises raises to the caller.
+- Hooks, `on_message_logged`: not declared. The loop and `held` fire
+  `persist_message` for each message but a summary. Persistence writes the
+  message from its implementation and returns the id, and `jsonl_log`
+  implements it too, so the JSONL mirror gets a message whether or not the
+  write to the log succeeded. Persistence and `jsonl_log` write a summary from
+  their `on_compaction` implementations.
+- Hooks, `on_turn_ended`: declared as `on_turn_ended_without_final`, which
+  carries no outcome and fires only where the outcome would be `nothing`.
+- Hooks, `on_register_tools`: an implementation of `register_tools` that
+  raises stops the ones after it from running.
+- Who decides: modules the contract does not name keep some of its
+  guarantees: `context` the window limit, `tool_collection` the tool time
+  limits, `task` tool dispatch and results. A change to one of them does not
+  go to the owner.
 - Hooks, load order: tool schemas reach the model, and `before_agent_turn`
   rows enter the window, in entry-point order. `silence` and `skills` both wrap
   `transform_system_prompt`, and wrappers apply in registration order, so the
