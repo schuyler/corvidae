@@ -258,7 +258,7 @@ async def test_known_disabled_name_does_not_warn(
         await rt.stop()
 
     # Match the quoted value, not the installed-plugins list every unknown-name
-    # warning carries (a kernel-only install warns for the cognition names).
+    # warning carries (a base install warns for the cognition names).
     assert not [
         r for r in caplog.records
         if r.levelno == logging.WARNING and '"web_tools"' in r.getMessage()

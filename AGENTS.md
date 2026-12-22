@@ -188,7 +188,7 @@ Rated by consequence, not by how likely the input is (PRD principle 12). A findi
 
 # Continuous integration
 
-The test jobs (`kernel`, `full`, `cognition-fts`, `web-smoke`) gate every PR on a self-hosted runner; `image` gates only PRs matching its path filter, so a docs-only PR sees 4 checks and shouldn't wait for a 5th. A red check is a claim to check, not a verdict:
+The test jobs (`base`, `full`, `cognition-fts`, `web-smoke`) gate every PR on a self-hosted runner; `image` gates only PRs matching its path filter, so a docs-only PR sees 4 checks and shouldn't wait for a 5th. A red check is a claim to check, not a verdict:
 
 * The instrument is a rerun at the same sha. Red then green at one sha means only that your diff didn't cause it. A failure that repeats at one sha, or a test that flakes on its own file, is a defect and gets an issue.
 * A log ending in a `+++ Timeout +++` stack dump with no `FAILED` line is a pytest-timeout kill, not a test failure, and hides every test after the hang. A green rerun of this shape says the hang is intermittent; it doesn't prove the failing sha innocent. Reproduce the last frame in our code with that one test, and cure it with a bounded wait plus an explicit assertion.

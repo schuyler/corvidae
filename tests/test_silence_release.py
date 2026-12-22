@@ -1,4 +1,4 @@
-"""Kernel tests for issue #215: an unsent final releases transport state
+"""Base-suite tests for issue #215: an unsent final releases transport state
 (S8), the kernel's ``transform_system_prompt`` hook (S7), and core's freedom
 from the silence plugin (S10), with the no-plugin behaviour unchanged (S4).
 
@@ -11,7 +11,7 @@ Design: .claude/plans/215-silence.md. Interface pinned here:
   Agent.channel_system_prompt passes identity + register through the
       ``transform_system_prompt`` hook.
 
-Kernel tests must not import corvidae_cognition (tests/test_kernel_boundary.py);
+Base-suite tests must not import corvidae_cognition (tests/test_kernel_boundary.py);
 the real plugin is covered in tests/cognition/test_silence.py.
 """
 

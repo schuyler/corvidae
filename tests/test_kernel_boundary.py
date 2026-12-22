@@ -1,6 +1,6 @@
 """The kernel/cognition package boundary (plans/kernel-split.md, Part 2 §3).
 
-A static check that reads source text, so it runs in the kernel-only CI job
+A static check that reads source text, so it runs in the base CI job
 without the cognition extra installed: no module under ``corvidae/`` imports
 ``corvidae_cognition`` (PRD principle 1).
 

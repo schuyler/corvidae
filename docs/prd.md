@@ -1662,8 +1662,8 @@ design, not requirement. The requirements are outcomes:
 1. One config file (`agent.yaml`) in the working directory; a default
    chat profile with a base URL and a model (the main profile unless
    config names another) is the only required content. An example config
-   covers every key, commented out; a minimal example is the kernel
-   alone.
+   covers every key, commented out; a minimal example needs nothing
+   beyond the base install.
 2. Resolution order for channel settings: built-in defaults, agent-level
    YAML, transport-wide YAML (an entry covering every channel whose id
    starts with a given prefix; less specific before more specific),
@@ -1707,8 +1707,8 @@ design, not requirement. The requirements are outcomes:
     outside the container. It is batteries-included: every optional
     install is included by default, so a pulled image runs Discord and
     the cognition plugins without a rebuild, and the set of installed
-    extras is a build argument that selects a subset or, empty, the bare
-    kernel. The daemon runs as a non-root user, and dependencies install
+    extras is a build argument that selects a subset or, empty, the base
+    install. The daemon runs as a non-root user, and dependencies install
     from the committed lock file exactly. The image does not sandbox
     tools (§3.5.5).
 13. The agent can restart the daemon to apply changes to its own code,
@@ -1726,7 +1726,7 @@ design, not requirement. The requirements are outcomes:
 
 1. CI runs the full pytest suite on every push and PR, after proving
    the vector extension loads so vector tests cannot silently skip, with
-   a global per-test timeout; a kernel-only job runs the suite without
+   a global per-test timeout; a base job runs the suite without
    the cognition distribution.
 2. The harness drives probes over local IRC against a real llama-server
    and reads verdicts out of the database; harness profiles switch the
@@ -1984,7 +1984,7 @@ record that holds the reasoning.
 | No process separation until corvidae runs on a machine the operator does not own | §3.5.5; `threat-model.md`, Privilege separation |
 | Personality is duck-typed and judged longitudinally; goal retirement is a consolidation event; `self` is a fact subject, ungated beyond trust inheritance; the self-model compile reads only facts above a trust floor and sends the operator each diff; interoception line and self-model compile; commitment records and endogenous goal candidates | §3.7; §3.12.9; PR #48 |
 | No runtime plugin loading; changing the plugin set is a restart, which the agent may request (rate-limited) | #28; principle 15 |
-| A container image exists, built when a second deployment needed one; it installs every extra by default (`EXTRAS` narrows it, empty is the bare kernel), the daemon runs non-root, and the image is not a tool sandbox | §3.11.12; #37; #532; operator, 2026-11-10 |
+| A container image exists, built when a second deployment needed one; it installs every extra by default (`EXTRAS` narrows it, empty is the base install), the daemon runs non-root, and the image is not a tool sandbox | §3.11.12; #37; #532; operator, 2026-11-10 |
 | Topic structure is the `topic` subject's job, not a retrieval dimension | §3.7 Memory 7 |
 | Per-turn tool filtering and per-turn system-prompt transforms are rejected (the tool schemas and system prompt are the head of the prompt, principle 2); inbound-text rewriting is rejected (the log keeps what arrived); config-change notifications are unneeded (tunables resolve at decision time); a compaction veto is rejected (it trades a summary for an over-budget request). Per-channel tool sets, fixed per conversation, landed with #149, and a per-call tool veto is its own decision (row below); a channel-created observation waits for a second implementer under §3.1.11 | #31, #148, #149, #150 |
 | The kernel owns the clock; idle keeps firing through quiet, and no plugin needs another's queues to learn of it; idle reaches plugins by push | #167; #165 |

@@ -1,4 +1,4 @@
-"""Tests for the redact CLI (WP1b.4): the kernel half.
+"""Tests for the redact CLI: the base-install half.
 
 These need no memory plugin. The tests that build the memory schema and
 check the memory cascade are in tests/cognition/test_redact_cascade.py,
@@ -154,7 +154,7 @@ class TestPrePhase1bDb:
 class TestVerificationPass:
     """After the cascade, the CLI's verification pass queries FTS for a sample token.
 
-    Covers (kernel half):
+    Covers (base-install half):
     - _extract_sample_token extracts a usable word from JSON and plain text.
     - _verify_fts_clean handles databases without the FTS tables.
 
@@ -440,7 +440,7 @@ class TestScrubberExtensionPoint:
         assert any(n.startswith("SKIP") and "fake" in n for n in notices), notices
 
     async def test_no_scrubbers_changes_nothing(self, tmp_path, monkeypatch):
-        # Kernel-only install: no scrubbers, no extra notices or counts.
+        # Base install: no scrubbers, no extra notices or counts.
         from corvidae.commands import redact as redact_module
 
         monkeypatch.setattr(redact_module, "_redact_scrubbers", lambda: [])
@@ -591,7 +591,7 @@ async def _db_with_one_memory_over_two_messages(tmp_path):
     db = await aiosqlite.connect(str(tmp_path / "overlap.db"))
     await db.execute("PRAGMA journal_mode = WAL")
     await init_db(db)
-    # The memory table lives in the cognition package, which the kernel suite
+    # The memory table lives in the cognition package, which the base suite
     # does not install, so the columns the cascade reads are created here.
     await db.execute(
         "CREATE TABLE memory (id INTEGER PRIMARY KEY AUTOINCREMENT, "

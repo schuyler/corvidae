@@ -7,12 +7,12 @@ the commands.
 ## What CI runs
 
 CI (`.github/workflows/tests.yml`) runs four jobs on every push to `main` and
-every PR: `kernel` (`--extra dev --extra acp`; checks that sqlite-vec, the
+every PR: `base` (`--extra dev --extra acp`; checks that sqlite-vec, the
 Discord SDK, `corvidae_cognition` and `corvidae_core_periphery` are absent, then runs everything outside its `--ignore` list),
 `full` (every extra; checks sqlite-vec, the Discord
-SDK and transport, `emoji` and `corvidae_vision` load, then runs the whole suite), `cognition-fts` (the kernel install plus
+SDK and transport, `emoji` and `corvidae_vision` load, then runs the whole suite), `cognition-fts` (the base job's install plus
 `packages/corvidae-cognition` without sqlite-vec; checks it is absent, then runs `tests/cognition/` on the
-FTS5 path), and `web-smoke` (kernel install plus the context panel and a
+FTS5 path), and `web-smoke` (the base job's install plus the context panel and a
 pinned Playwright and Chromium; runs `tests/test_web_render_smoke.py` and
 `tests/test_context_panel/test_render_smoke.py` and fails
 if it skips). It doesn't run the harness or `--run-eval`.

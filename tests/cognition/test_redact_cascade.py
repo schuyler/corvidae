@@ -1,7 +1,7 @@
-"""Tests for the redact CLI (WP1b.4): the memory cascade.
+"""Tests for the redact CLI: the memory cascade.
 
 These build the memory schema with MemoryPlugin, so they need the cognition
-extra. The kernel half (no memory tables) is tests/test_redact.py.
+extra. The base-install half (no memory tables) is tests/test_redact.py.
 
 Behaviours tested (bootstrap-mapping §4.11–4.12):
 - Tombstone preserves row count, ids, and role structure.

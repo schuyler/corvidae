@@ -6,7 +6,7 @@ attribution field (AC1, AC2), propagation into TaskQueue workers (AC3), the
 unleased warning (AC4, AC5), the usage_log column and the on_metrics tag
 (AC6, AC7), and the kernel call sites of the AC8 sweep (turn, Agent.fork,
 compaction, the fork and subagent tools). The cognition call sites live in
-tests/cognition/test_lease_scopes.py (kernel tests must not import
+tests/cognition/test_lease_scopes.py (base-suite tests must not import
 corvidae_cognition) and the vision one in packages/corvidae-vision/tests.
 
 Names that do not exist yet (``lease_scope``, ``lease_key``,

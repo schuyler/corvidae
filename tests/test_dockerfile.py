@@ -128,7 +128,7 @@ def test_extras_default_to_every_extra(dockerfile):
 
 def test_extras_build_arg_is_read_by_the_install(dockerfile):
     """The step that turns EXTRAS into `--extra` flags has to actually read it, so that
-    `--build-arg EXTRAS=""` (the bare kernel) and a subset both work."""
+    `--build-arg EXTRAS=""` (the base install) and a subset both work."""
     assert any("--extra" in ln and "$EXTRAS" in ln for ln in _instructions(dockerfile, "RUN")), (
         "no RUN turns $EXTRAS into --extra flags"
     )

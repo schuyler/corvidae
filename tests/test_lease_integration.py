@@ -10,7 +10,7 @@ leave in. Ordering is asserted from the recorded start order and from
 #364's "sticky until contention" ruling; the manager's own rules are unit
 tested in tests/test_lease.py.
 
-Kernel tests must not import corvidae_cognition: the "silent task" of the R6
+Base-suite tests must not import corvidae_cognition: the "silent task" of the R6
 case is enqueued by a small test plugin from ``on_agent_response``, as
 critique would.
 """

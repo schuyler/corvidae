@@ -2338,13 +2338,13 @@ daemon-created DB is always WAL.
 **sqlite-vec.** `memory_vec` is a `vec0` virtual table, so the CLI's
 connection must load sqlite-vec before the cascade touches it. Each form
 loads it right after connecting when `memory_vec` exists (lazily
-imported, so kernel-only installs never need it). If it can't be loaded,
+imported, so base installs never need it). If it can't be loaded,
 the form refuses before writing anything: one line naming `memory_vec`
 and the remedy (install the `cognition` extra, or run redact in the
 daemon's environment). Before #198 the cascade crashed on `vec0` after
 `message_log` was already committed.
 
-**Schema-presence probe (pre-memory-schema and kernel-only DBs).** Before
+**Schema-presence probe (pre-memory-schema and base-install DBs).** Before
 touching any surface, the CLI probes `sqlite_master` for the tables it
 needs. The `message` and `range` forms always write the message
 tombstone and skip each absent surface without printing anything: no
@@ -2424,7 +2424,7 @@ doesn't mean the text is gone: it finds neither copies elsewhere nor a
 paraphrase ([redaction.md](redaction.md)). Skipped when `--dry-run` is in effect or when no suitable
 sample token can be extracted.
 
-The memory cascade above needs the cognition extra's tables. On a kernel-only
+The memory cascade above needs the cognition extra's tables. On a base-install
 database (`memory`, `memory_vec`, `memory_fts` and `message_fts` absent) the
 `message` and `range` forms tombstone the `message_log` rows, and the
 verification line reports `verified: no FTS surfaces present`; the
@@ -4557,10 +4557,10 @@ trailing newline fail. `tests/test_signal_reaction_events.py` parametrizes both
 sets and pins the whole-string semantics, so a version bump that changed it
 fails there rather than widening what reaches the prompt.
 
-The table is an extra, not a kernel dependency: the transport is in
+The table is an extra, not a base-install dependency: the transport is in
 `corvidae/`, the `emoji` package comes from
 `--extra signal`, and `corvidae.channels.signal` imports without it (the
-import is guarded, and the kernel CI job asserts the module imports and the
+import is guarded, and the base CI job asserts the module imports and the
 package is absent). A `signal:` block with the package missing fails at
 `on_init`, naming the package and the install line, rather than dropping every
 reaction at run time: silence is for absence, not for a missing install.

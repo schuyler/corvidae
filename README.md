@@ -60,7 +60,7 @@ LLM_API_KEY='sk-...' uv run corvidae serve
 
 Among the startup lines is a warning that says `web: log in at http://127.0.0.1:8765/?token=...`. Open that URL and say hello. Ctrl-C stops it. The conversation is saved in `sessions.db`, and scratch files go in `state/`, both in the current directory. Start it again and the conversation picks up where you left off.
 
-`--extra cognition` adds long-term memory, appraisal, critique, goals and the rest of the [cognition plugins](docs/cognition.md) to the kernel (the agent loop, persistence, tools and transports). Two things to know about them:
+`--extra cognition` adds long-term memory, appraisal, critique, goals and the rest of the [cognition plugins](docs/cognition.md) to the base install. Two things to know about them:
 
 - **They cost money.** Memory consolidation, appraisal and critique each make model calls of their own, in the background. On a metered API that adds up. To run just the core loop, copy the `plugins.disabled` list from [`agent.minimal.yaml.example`](agent.minimal.yaml.example).
 - **Without an embedding model,** memory falls back to keyword search. A startup warning about the missing embedding profile is telling you that. [Local models](#local-models) shows how to add one.
@@ -244,7 +244,7 @@ $EDITOR agent.yaml
 LLM_API_KEY='sk-...' uv run corvidae serve
 ```
 
-`uv sync` installs exactly the extras you name and removes any you don't. Running `uv sync --extra discord` after the line above would uninstall the cognition plugins. Always list every extra you want on one line. A bare `uv sync` installs the kernel, the agent loop, tools and the transports, minus Discord and the ACP SDK. The full list of extras is in `[project.optional-dependencies]` in [`pyproject.toml`](pyproject.toml).
+`uv sync` installs exactly the extras you name and removes any you don't. Running `uv sync --extra discord` after the line above would uninstall the cognition plugins. Always list every extra you want on one line. A bare `uv sync` gives the base install, everything outside the extras. The full list of extras is in `[project.optional-dependencies]` in [`pyproject.toml`](pyproject.toml).
 
 To run it as a service, put the secrets in a mode-0600 env file, one `NAME=value` per line, with no `export` and no quotes. Then add a unit:
 

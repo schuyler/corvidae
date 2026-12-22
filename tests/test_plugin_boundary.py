@@ -13,7 +13,7 @@ directories excluded) beyond what ``ALLOWED`` lists, and on an entry that
 lists more calls than remain.
 
 It reads source text and imports nothing from the packages, so it runs in
-the kernel-only CI job, like tests/test_kernel_boundary.py. It is the one
+the base CI job, like tests/test_kernel_boundary.py. It is the one
 static check #1178 accepted: it does not look at ``get_plugins()``, table
 reads, fired hooks or annotations. It does not catch an indirect call either,
 such as ``getattr(pm, "get_plugin")`` or the bound method under another

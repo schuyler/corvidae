@@ -4,7 +4,7 @@ Each path is driven through the real Agent, LLMPlugin and LLMClient (HTTP
 stubbed) with UsageLogPlugin registered, and the test asserts the
 ``lease_key`` of the usage_log row the path wrote, plus that no unleased
 warning was logged while it ran. The kernel paths are in
-tests/test_lease_scopes.py; they live apart because kernel tests must not
+tests/test_lease_scopes.py; they live apart because base-suite tests must not
 import corvidae_cognition (tests/test_kernel_boundary.py).
 
 ``lease_key`` does not exist before the change, so every test fails on the

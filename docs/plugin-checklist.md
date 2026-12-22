@@ -59,10 +59,10 @@ Wiring, all of it, or CI breaks or the plugin never loads:
 - Root `pyproject.toml`: an optional extra that names the package, and
   `<name> = { workspace = true }` under `[tool.uv.sources]`. Then run `uv lock`
   and commit `uv.lock` (CI syncs with `--locked`).
-- `.github/workflows/tests.yml`: the `kernel` job runs
+- `.github/workflows/tests.yml`: the `base` job runs
   `pytest --ignore=tests/cognition`; add `--ignore=tests/<package>`. The `full`
-  job installs every extra. The kernel must install, boot and
-  pass its tests **without** your plugin.
+  job installs every extra. The base install must install and boot, and
+  the base suite pass, **without** your plugin.
 - `corvidae scaffold <name>` generates a standalone project: the step 3
   skeleton, its test, and a pytest timeout. Use it as the starting point,
   then adapt it to the layout above.
@@ -283,7 +283,7 @@ For an in-repo plugin (step 2) the same code goes in
 ```bash
 uv sync --all-extras
 uv run pytest tests/<package>                               # your tests, red then green
-uv run pytest --ignore=tests/cognition --ignore=tests/<package>  # the kernel suite, without you
+uv run pytest --ignore=tests/cognition --ignore=tests/<package>  # the base suite, without you
 uv run pytest                                               # everything, with every extra
 uv run ruff check . ; uv run ruff format --check .          # advisory today; do not add new findings
 ```
@@ -291,7 +291,7 @@ uv run ruff check . ; uv run ruff format --check .          # advisory today; do
 Done means:
 
 - [ ] The owner approved each change that "Who decides" in `docs/kernel-contract.md` sends to the owner.
-- [ ] The kernel suite passes with your plugin **absent** (only `--extra dev --extra acp`).
+- [ ] The base suite passes with your plugin **absent** (only `--extra dev --extra acp`).
 - [ ] `plugins.disabled: [<name>]` removes your tools and changes nothing else.
 - [ ] The `"plugins loaded"` log line lists your plugin when it is enabled.
 - [ ] `uv.lock` is committed and `uv sync --locked` succeeds.

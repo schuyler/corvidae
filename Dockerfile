@@ -3,7 +3,7 @@
 #
 #   docker build -t corvidae .
 #   docker build -t corvidae --build-arg EXTRAS="discord" .   # just these extras
-#   docker build -t corvidae --build-arg EXTRAS="" .          # the bare kernel
+#   docker build -t corvidae --build-arg EXTRAS="" .          # the base install
 #
 # `/data` is the working directory: bind-mount a directory holding agent.yaml
 # there and sessions.db and state/ land beside it (plus a log file, if you set
@@ -32,7 +32,7 @@ ENV UV_PROJECT_ENVIRONMENT=/app/.venv \
 
 # Extras to install, space separated. The default is every extra in
 # pyproject.toml except `dev`; tests/test_dockerfile.py fails if this list and
-# pyproject.toml drift apart. "" builds the bare kernel.
+# pyproject.toml drift apart. "" builds the base install.
 ARG EXTRAS="acp discord signal cognition cross-channel-send webhook-notify github-webhook context-panel restart timepiece inotify vision rss outbound-cap goals-notify core-periphery planning alignment whatsapp"
 
 WORKDIR /build

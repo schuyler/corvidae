@@ -240,7 +240,7 @@ async def _load_sqlite_vec_if_needed(db: aiosqlite.Connection) -> None:
     memory_vec is a vec0 virtual table; without the extension any statement
     against it fails, and the cascade would crash after message_log was
     already committed. So load it up front, or refuse before writing
-    anything. The import is lazy: kernel-only installs have no sqlite-vec,
+    anything. The import is lazy: base installs have no sqlite-vec,
     and databases without memory_vec never need it.
     """
     if "memory_vec" not in await _probe_tables(db):

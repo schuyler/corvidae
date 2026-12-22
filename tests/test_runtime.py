@@ -1660,7 +1660,7 @@ def test_cognition_entry_points_come_from_the_cognition_package() -> None:
     ]
 
     if importlib.util.find_spec("corvidae_cognition") is None:
-        # Kernel-only install: the extra's plugins are simply absent.
+        # Base install: the extra's plugins are simply absent.
         assert cognition == []
     else:
         # Each name registered exactly once, by the cognition package.

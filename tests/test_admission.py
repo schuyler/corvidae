@@ -1,6 +1,6 @@
 """Tests for the admission seam and waiting-work depth (issue #1050, phase 1).
 
-Kernel tests: nothing here imports corvidae_core_periphery.
+Base suite: nothing here imports corvidae_core_periphery.
 """
 
 import asyncio

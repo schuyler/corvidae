@@ -6,7 +6,7 @@ tool plugin whose tools declare ``reads_spill_files``, and a real Agent that
 is never started: its queues only collect what ``on_notify`` enqueues, and
 each item's header is rendered from the row the Agent would store.
 
-Kernel only: nothing here imports webhook_notify or ``corvidae_cognition``.
+Base suite only: nothing here imports webhook_notify or ``corvidae_cognition``.
 """
 
 from __future__ import annotations

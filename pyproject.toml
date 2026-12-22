@@ -41,7 +41,7 @@ vision = [
     "corvidae-vision",
 ]
 # The WhatsApp transport lives in packages/corvidae-whatsapp: the sidecar is a
-# separate process, so the plugin is an extra rather than a kernel transport.
+# separate process, so the plugin is an extra rather than part of the base install.
 whatsapp = [
     "corvidae-whatsapp",
 ]

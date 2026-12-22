@@ -5,9 +5,10 @@
 Dependencies are installed by `.claude/hooks/session-start.sh` in Claude Code on
 the web. If an import fails, run `uv sync --all-extras`: the full suite needs
 every extra, and the `dev` dependency group (pytest-timeout), which the pytest
-config needs. The kernel alone is `--extra dev --extra acp`, and a kernel module
-must never import `corvidae_cognition` (`tests/test_kernel_boundary.py`). The
-`cognition` extra includes `sqlite-vec` through the distribution's `vec`
+config needs. The base job installs `--extra dev --extra acp`, and no module
+under `corvidae/` may import `corvidae_cognition`
+(`tests/test_kernel_boundary.py`).
+The `cognition` extra includes `sqlite-vec` through the distribution's `vec`
 sub-extra; leave it out to exercise the FTS5-only path (`docs/cognition.md`).
 
 ```sh
@@ -21,9 +22,9 @@ uv run basedpyright              # type check
 uv run corvidae                  # run the daemon; reads ./agent.yaml
 ```
 
-The kernel suite is the `pytest` command of the `kernel` job in
+The base suite is the `pytest` command of the `base` job in
 `.github/workflows/tests.yml`: everything outside the directories it passes
-to `--ignore`. Without `vision` the vision tests skip, so the kernel suite
+to `--ignore`. Without `vision` the vision tests skip, so the base suite
 collects that directory rather than ignoring it, which keeps the skip tested.
 `docs/ci-triage.md` says what each CI job runs.
 

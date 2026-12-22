@@ -316,7 +316,7 @@ def _guarded_names(node: ast.With) -> set[str]:
 #: pre-existing debt from the same class as #1287, not exemptions: the scan
 #: enforces a ceiling, so a NEW unguarded import anywhere in the tree fails, and
 #: fixing one means lowering its ceiling in the same commit. Most of these
-#: directories are also passed as ``--ignore`` by the extra-free kernel job
+#: directories are also passed as ``--ignore`` by the base job
 #: (14 such entries in ``.github/workflows/tests.yml``), which is why CI has
 #: never shown them. A count is one import statement, however many names it
 #: binds. Measured by this scan at 06:12:30Z; the debt is tracked in #1313.
@@ -671,7 +671,7 @@ def test_render_smoke_skips_rather_than_errors_without_context_panel(tmp_path):
     collects the real module with the extra hidden and requires a clean exit.
     """
     # Without Playwright the module skips at its own importorskip and collection
-    # exits 5 for that reason instead: the kernel job would pass this test on
+    # exits 5 for that reason instead: the base job would pass this test on
     # the wrong skip. Require the environment the assertion is about.
     pytest.importorskip("playwright.async_api")
     (tmp_path / "hide_context_panel.py").write_text(_HIDE_PLUGIN)

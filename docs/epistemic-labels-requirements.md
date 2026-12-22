@@ -70,7 +70,7 @@ in `sessions.db`. A row holds one assertion, the id of the trace it was
 made in, its channel, and when. `memory` rows are not labelled and not
 changed. (R1, narrowed by D1.)
 
-Accept: disabling the plugin leaves memory, critique and the kernel suite
+Accept: disabling the plugin leaves memory, critique and the base suite
 unchanged.
 
 ### E2. Receipts are checked, not believed

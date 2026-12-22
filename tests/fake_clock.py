@@ -5,7 +5,7 @@ time, parks every ``sleep`` until ``advance`` passes its deadline, and
 records every task that sleeps on it so ``advance`` can wait for each one
 to park again (or finish) before time moves on.
 
-Kernel tests only. Nothing here imports ``corvidae_cognition``.
+Base suite only. Nothing here imports ``corvidae_cognition``.
 """
 
 from __future__ import annotations
