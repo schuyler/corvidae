@@ -1,4 +1,4 @@
-"""Tests for corvidae.channels.webhook (issue #488).
+"""Tests for corvidae_web.webhook (issue #488).
 
 A real WebhookPlugin on a real plugin manager (install_plugin_hookspecs,
 the real on_webhook_subscribe hook), listening on 127.0.0.1 and driven
@@ -26,8 +26,8 @@ from corvidae.channel import Channel
 from corvidae.hooks import create_plugin_manager, hookimpl, install_plugin_hookspecs
 
 # Absent until the green phase; this import failing is the red failure.
-from corvidae.channels import webhook as webhook_mod
-from corvidae.channels.webhook import WebhookPlugin
+from corvidae_web import webhook as webhook_mod
+from corvidae_web.webhook import WebhookPlugin
 
 SECRET = "gh-secret"
 TOKEN = "siri-token"
@@ -397,7 +397,7 @@ async def test_the_dedupe_window_holds_exactly_the_last_32_ids(start):
     would make the test agree with whatever the code says and pin nothing —
     which is the fault this test exists to fix.
     """
-    from corvidae.channels.webhook import DEDUPE_IDS
+    from corvidae_web.webhook import DEDUPE_IDS
 
     assert DEDUPE_IDS == 32, "the documented window width; change both if it moves"
 

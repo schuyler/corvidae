@@ -312,10 +312,10 @@ plugins that isn't loaded: that's expected, and is logged at DEBUG.
 
 ## Subscribing to webhooks
 
-The `webhook` plugin (`corvidae/channels/webhook.py`) owns `on_webhook_subscribe(subscriptions)`. Implement it to receive the JSON objects POSTed to `/hook/<endpoint>`; the listener, auth and endpoint names are the operator's `webhook:` config ([configuration.md](configuration.md#webhook--webhook-ingress)).
+The `webhook` plugin (`packages/corvidae-web`, module `corvidae_web.webhook`) owns `on_webhook_subscribe(subscriptions)`. Implement it to receive the JSON objects POSTed to `/hook/<endpoint>`; the listener, auth and endpoint names are the operator's `webhook:` config ([configuration.md](configuration.md#webhook--webhook-ingress)).
 
 ```python
-from corvidae.channels.webhook import WebhookDelivery
+from corvidae_web import WebhookDelivery
 from corvidae.hooks import CorvidaePlugin, hookimpl
 
 class GithubEvents(CorvidaePlugin):
@@ -338,7 +338,7 @@ Declare `optional_depends_on = frozenset({"webhook"})` so the impl is not report
 
 ## Adding a web console panel
 
-The `web` plugin (`corvidae/channels/web.py`) owns `on_web_console_init(panels)`. Implement it to add a read-only panel to the console: a section at the bottom of the chat page's sidebar, with its own script, styles and JSON endpoints. A panel has no page of its own; its script runs in the chat page. The hook fires at the end of `WebPlugin.on_init`, only when agent.yaml has a `web` block.
+The `web` plugin (`packages/corvidae-web`, module `corvidae_web.web`) owns `on_web_console_init(panels)`. Implement it to add a read-only panel to the console: a section at the bottom of the chat page's sidebar, with its own script, styles and JSON endpoints. A panel has no page of its own; its script runs in the chat page. The hook fires at the end of `WebPlugin.on_init`, only when agent.yaml has a `web` block.
 
 ```python
 from importlib.resources import files
@@ -347,7 +347,7 @@ from pathlib import Path
 from aiohttp import web
 
 from corvidae.channel import ChannelRegistry
-from corvidae.channels.web import Panel
+from corvidae_web import Panel
 from corvidae.hooks import CorvidaePlugin, get_dependency, hookimpl
 
 class ChannelsPanel(CorvidaePlugin):
@@ -1076,8 +1076,8 @@ plugin has no special standing (#1026).
 | `corvidae.attribution` | `get_attribution`, `set_attribution`, `reset_attribution`, `lease_scope` |
 | `corvidae.tuning` | `config_value`, `resolve_tunable` |
 | `corvidae.channel` | `ChannelRegistry`, `resolve_persisted_channel`, `ChannelNotReady` |
-| `corvidae.channels.webhook` | `WebhookDelivery`, `WebhookHandler` (for subscribers to the webhook ingress) |
-| `corvidae.channels.web` | `Panel` (see [Adding a web console panel](#adding-a-web-console-panel)) |
+| `corvidae_web` | `WebhookDelivery`, `WebhookHandler` (for subscribers to the webhook ingress) |
+| `corvidae_web` | `Panel` (see [Adding a web console panel](#adding-a-web-console-panel)) |
 | `corvidae.context` | `MessageType`, `ContextWindow`, `count_tokens`, `message_tokens` |
 | `corvidae.task` | `Task` |
 | `corvidae.tool` | `Tool`, `ToolContext`, `tool_to_schema` |

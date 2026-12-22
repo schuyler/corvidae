@@ -4898,13 +4898,17 @@ The trace-to-topic map is keyed `(channel scope, trace id)`, so a send on one st
 
 **Known limits.** No attachments (an upload is the link Zulip put in the text), no edits or deletes, one organisation per block, no catch-up after a lost queue, and a plain split that can cut a Markdown code fence across two messages (`shortcut:` upgrade to a fence-aware split, as Discord has, if seen).
 
-### Web (`channels/web.py`)
+### Web (`packages/corvidae-web`)
 
 `WebPlugin` serves a browser chat UI over `aiohttp.web`: a chat page, one
 WebSocket per tab, JSON frames both ways, plus read-only panels that other
 plugins contribute as sections of the chat page's sidebar. Configuration and remote
-access are in [configuration.md](configuration.md#web); what an attacker
+access are in [configuration.md](configuration.md#web--browser-chat-ui); what an attacker
 can do with the listener is in [threat-model.md](threat-model.md).
+
+The Web and Webhook plugins are one distribution, `corvidae-web` (`corvidae_web/web.py`,
+`webhook.py`), which the root package depends on, so both are in the base install.
+Their requirements are in the package's `README.md`.
 
 With no `web:` block the plugin is inert: no listener, nothing logged above
 DEBUG. A malformed block raises in `on_init`, naming the field. A bind
@@ -5163,7 +5167,7 @@ app's classes or ids); links get `target="_blank" rel="noopener noreferrer"`.
 Everything else uses `textContent`. Thinking and dividers render in closed
 `<details>`. The page reconnects with backoff (1 s → 30 s) and, after
 three failed connects, checks `/` for a 401 to detect an expired session.
-`tests/test_web_render_smoke.py` checks the sanitising and the
+`tests/test_web/test_web_render_smoke.py` checks the sanitising and the
 unconfirmed-send restore in headless Chrome; it skips without Playwright,
 so the `web-smoke` CI job installs a pinned Playwright and Chromium and
 fails if the test is skipped. It downloads the browser only: `--with-deps`
@@ -5173,7 +5177,7 @@ system libraries are a one-time runner prerequisite, reinstalled by hand when
 the pinned Playwright version changes with
 `uvx --from playwright==1.64.0 playwright install-deps chromium`; a runner
 missing them fails the smoke step rather than skipping it. Run the test
-locally with `uv run --with playwright pytest tests/test_web_render_smoke.py`.
+locally with `uv run --with playwright pytest tests/test_web/test_web_render_smoke.py`.
 
 The page keeps a map of sends the server hasn't answered, keyed by `seq`,
 and clears the composer on send. `sent` removes the entry. An `error` for a
@@ -5204,7 +5208,7 @@ Known limitations:
 Out of scope for v1: paging back past 200 rows, token streaming, and views
 of other transports' channels.
 
-Behavior is pinned by `tests/test_web_plugin.py`, which drives a real
+Behavior is pinned by `tests/test_web/test_web_plugin.py`, which drives a real
 listener with aiohttp's client and raw sockets.
 
 ### Context panel (`context-panel` package)
@@ -5300,7 +5304,7 @@ A 401 on any panel request stops polling and shows "session expired;
 reload to log in" in the status line, since the chat banner is hidden while
 the view shows.
 
-### Webhook ingress (`channels/webhook.py`)
+### Webhook ingress (`packages/corvidae-web`)
 
 `WebhookPlugin` is a `CorvidaePlugin`, not a transport: it owns no channels and
 never writes to a conversation. It accepts `POST /hook/<endpoint>` over
@@ -5931,9 +5935,6 @@ corvidae/
 ├── mcp_client.py         # McpClientPlugin (MCP server bridge)
 ├── main.py               # daemon entry point
 ├── channels/
-│   ├── web.py            # WebPlugin (browser chat UI over aiohttp)
-│   ├── webhook.py        # WebhookPlugin (POST /hook/<endpoint> ingress)
-│   ├── web_static/       # its page, script, styles, vendored marked + DOMPurify
 │   └── split.py          # split_message() — shared outbound chunking
 ├── commands/
 │   └── redact.py         # corvidae redact CLI (operator-only)
@@ -5948,6 +5949,9 @@ corvidae/
 
 packages/corvidae-cli/         # in the base install: CLIPlugin and the corvidae cli command
 └── corvidae_cli/plugin.py
+packages/corvidae-web/         # in the base install: WebPlugin and WebhookPlugin
+├── pyproject.toml        # distribution corvidae-web; its entry points
+└── corvidae_web/         # web.py, webhook.py, web_static/ (page, script, styles, vendored marked + DOMPurify)
 
 packages/corvidae-discord/     # the discord extra: DiscordPlugin (discord.py gateway transport)
 └── corvidae_discord/plugin.py

@@ -879,7 +879,7 @@ has flipped (#320).
 
 ### 9. The web transport is a shell behind a bearer token
 
-`channels/web.py` puts the agent, with every tool, behind an HTTP listener.
+`packages/corvidae-web` puts the agent, with every tool, behind an HTTP listener.
 The token (or the session cookie derived from it) is shell-equivalent:
 whoever holds it can ask the agent to run commands as this user. What
 stands in the way:
@@ -1493,7 +1493,7 @@ separate locks.
 
 ### 16. The webhook ingress accepts events from the network
 
-`channels/webhook.py` listens for `POST /hook/<endpoint>` and gives each JSON
+`packages/corvidae-web`'s webhook ingress listens for `POST /hook/<endpoint>` and gives each JSON
 body to subscribing plugins. It reaches the model only through a subscriber's
 `on_notify`, as a fenced notification (PRD §3.3.11); the ingress itself writes
 to no conversation. What each auth mode gives:

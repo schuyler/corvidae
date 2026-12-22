@@ -17,7 +17,7 @@ from aiohttp import web
 
 from corvidae.agent import Agent
 from corvidae.channel import Channel, ChannelRegistry
-from corvidae.channels.web import Panel
+from corvidae_web import Panel
 from corvidae.context import ContextWindow, MessageType, count_tokens, message_tokens
 from corvidae.hooks import CorvidaePlugin, get_dependency, hookimpl
 from corvidae.outbound import (

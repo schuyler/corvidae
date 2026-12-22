@@ -7,13 +7,14 @@ name = "context-panel"
 version = "0.0.1"
 description = "Context panel for corvidae's web console: a live, read-only view of any loaded channel's context window"
 requires-python = ">=3.13"
-dependencies = ["corvidae"]
+dependencies = ["corvidae", "corvidae-web"]
 
 [project.entry-points.corvidae]
 context_panel = "context_panel:ContextPanelPlugin"
 
 [tool.uv.sources]
 corvidae = { workspace = true }
+corvidae-web = { workspace = true }
 
 # Explicit, so a later docs/ directory here can't break the build.
 [tool.setuptools.packages.find]

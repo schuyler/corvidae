@@ -17,13 +17,13 @@ with optional_extra("context_panel"):
 
 from corvidae.agent import Agent
 from corvidae.channel import ChannelRegistry, ReasoningHistory
-from corvidae.channels.web import WebPlugin
+from corvidae_web.web import WebPlugin
 from corvidae.context import ContextWindow, MessageType, count_tokens, message_tokens
 from corvidae.hooks import TransportPlugin, create_plugin_manager, install_plugin_hookspecs
 from corvidae.outbound import OutboundProgress, OutboundThinking, OutboundToolStatus
 from corvidae.thinking import apply_reasoning_history
 from corvidae.tool_policy import ToolView
-from tests.test_web_plugin import (  # noqa: F401
+from tests.test_web.test_web_plugin import (  # noqa: F401
     TOKEN,
     AgentStub,
     _no_env_token,

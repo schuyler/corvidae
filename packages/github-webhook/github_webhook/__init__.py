@@ -64,7 +64,7 @@ from corvidae.channel import (
     ChannelRegistry,
     resolve_persisted_channel,
 )
-from corvidae.channels.webhook import WebhookDelivery, WebhookHandler
+from corvidae_web import WebhookDelivery, WebhookHandler
 from corvidae.hooks import CorvidaePlugin, get_dependency, hookimpl
 from corvidae.spill import NotificationSpill
 from corvidae.tuning import config_value

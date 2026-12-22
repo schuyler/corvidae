@@ -18,7 +18,7 @@ with optional_extra("github_webhook"):
     from github_webhook import GithubWebhookPlugin
 
 from corvidae.channel import ChannelRegistry
-from corvidae.channels.webhook import WebhookDelivery, WebhookPlugin
+from corvidae_web.webhook import WebhookDelivery, WebhookPlugin
 from corvidae.hooks import create_plugin_manager, hookimpl, install_plugin_hookspecs
 from corvidae.spill import NotificationSpill
 

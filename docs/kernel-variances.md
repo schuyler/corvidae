@@ -11,8 +11,6 @@ No kernel or loop file imports these. Each loads by entry point, runs as a
 command (`commands/redact.py`, `scaffold.py`), or is a helper those import.
 They are plugins.
 
-- `channels/web.py`, `webhook.py`: the transports, with the `registers/` and
-  `web_static/` files beside them. `webhook.py` imports `web.py`.
 - `channels/split.py`, `channels/stale.py`, `channels/_registers.py`,
   `attachments.py`: helpers transports import. The cognition package's
   markdown recall also imports `channels/split.py`.

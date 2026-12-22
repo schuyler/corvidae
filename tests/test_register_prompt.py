@@ -28,7 +28,7 @@ from corvidae.channel import (
 from corvidae_acp.plugin import AcpPlugin
 from corvidae_cli.plugin import CLIPlugin
 from corvidae_signal import SignalPlugin
-from corvidae.channels.web import WebPlugin
+from corvidae_web.web import WebPlugin
 from corvidae.hooks import AgentSpec, hookimpl
 
 from helpers import build_plugin_and_channel, drain

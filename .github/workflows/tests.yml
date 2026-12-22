@@ -157,7 +157,7 @@ jobs:
       - name: Run cognition tests on the FTS5 path
         run: uv run --no-sync pytest -q tests/cognition
 
-  # The browser smoke test for the web console's DOMPurify options (#90, #254).  # tests/test_web_render_smoke.py skips itself without Playwright, so neither
+  # The browser smoke test for the web console's DOMPurify options (#90, #254).  # tests/test_web/test_web_render_smoke.py skips itself without Playwright, so neither
   # job above runs it; this one installs Playwright and Chromium and fails on a
   # skip. Playwright is pinned and supplied with `--with`, so it stays out of
   # pyproject.toml and uv.lock.
@@ -192,7 +192,7 @@ jobs:
         # erroring pytest fails the step instead of being masked by tee.
         shell: bash
         run: |
-          uv run --no-sync --with playwright==1.64.0 pytest -q -rs tests/test_web_render_smoke.py tests/test_context_panel/test_render_smoke.py | tee smoke.log
+          uv run --no-sync --with playwright==1.64.0 pytest -q -rs tests/test_web/test_web_render_smoke.py tests/test_context_panel/test_render_smoke.py | tee smoke.log
           if grep -q SKIPPED smoke.log; then
             echo "a web render smoke test was skipped; Playwright or its browser is unusable" >&2
             exit 1

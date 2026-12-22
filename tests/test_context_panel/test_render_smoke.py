@@ -6,7 +6,7 @@ DOM: untrusted text stays text, each category gets its class, carets open and
 close entries, the tail and resync paths reach the page, and the tabs, hash
 routing, scroll rules, colors and chat hand-off of the context section.
 
-Like tests/test_web_render_smoke.py it is skipped without Playwright, and the
+Like tests/test_web/test_web_render_smoke.py it is skipped without Playwright, and the
 ``web-smoke`` CI job fails if it is skipped. To run it locally::
 
     uv run --with playwright --extra context-panel \
@@ -42,8 +42,8 @@ from corvidae.outbound import (  # noqa: E402
 )
 from corvidae.tool_policy import ToolView  # noqa: E402
 from tests.test_context_panel.test_context_panel import log_row  # noqa: E402
-from tests.test_web_plugin import TOKEN, _no_env_token, _seed, make_env  # noqa: E402,F401
-from tests.test_web_render_smoke import HOSTILE, _launch, _wait_subscribed  # noqa: E402
+from tests.test_web.test_web_plugin import TOKEN, _no_env_token, _seed, make_env  # noqa: E402,F401
+from tests.test_web.test_web_render_smoke import HOSTILE, _launch, _wait_subscribed  # noqa: E402
 
 CID = "web:main"
 

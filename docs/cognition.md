@@ -2158,7 +2158,7 @@ held back for one revision. Nothing is withheld on a lens's say-so.
   `on_final` still runs on a vetoed final, which
   `test_r6_a_decline_on_the_revising_turn_sends_nothing_and_clears_the_span` pins.
   Wherever either half is missing — the transports that declare a
-  ``check_allowance`` without ``conversational`` (`channels/web.py`,
+  ``check_allowance`` without ``conversational`` (`corvidae_web/web.py`,
   `corvidae_cli/plugin.py`, `corvidae_acp/plugin.py`), a channel no loaded transport claims, or
   an operator who disabled `silence` — `REVISION_STUB_REVISE_ONLY` states the one
   outcome

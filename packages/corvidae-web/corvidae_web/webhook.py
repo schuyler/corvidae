@@ -33,11 +33,12 @@ from typing import Any
 
 from aiohttp import web
 
-from corvidae.channels.web import _ascii_equal, _strip_brackets
+from corvidae_web.web import _ascii_equal, _strip_brackets
 from corvidae.envref import EnvRefError, expand_env_refs
 from corvidae.hooks import CorvidaePlugin, hookimpl, hookspec
 
-logger = logging.getLogger(__name__)
+# The name stays under corvidae.* so logging.level applies to it.
+logger = logging.getLogger("corvidae.channels.webhook")
 
 # Per-subscriber queue length, per-endpoint dedupe window, and the headers
 # that carry a provider's delivery id (first match wins).

@@ -1,4 +1,4 @@
-"""Tests for corvidae.channels.web.WebPlugin (issue #87).
+"""Tests for corvidae_web.web.WebPlugin (issue #87).
 
 Drives a real WebPlugin listening on 127.0.0.1 with an ephemeral port,
 through aiohttp's client (and raw sockets where the client would refuse
@@ -9,7 +9,7 @@ flow (gate → reject-wins → rejected or admitted), so gate plugins drive
 the real hook interleavings.
 
 Interface the tests pin (private names the design names):
-  module corvidae.channels.web:
+  module corvidae_web.web:
     WebPlugin, _Client, _Unsent,
     _ascii_equal, _canonical_host, _normalise_origin, _compute_origins,
     _resolve_token
@@ -46,6 +46,7 @@ import pytest
 from helpers import CORRUPT_MESSAGES, insert_raw_message, skip_warnings
 from aiohttp import web
 
+from corvidae.agent import Agent
 from corvidae.channel import Channel, ChannelRegistry
 from corvidae.hooks import (
     CorvidaePlugin,
@@ -58,10 +59,8 @@ from corvidae.hooks import (
 from corvidae.outbound import OutboundMessage, OutboundProgress, OutboundThinking, OutboundToolStatus
 from corvidae.persistence import PersistencePlugin
 
-# The plugin under test does not exist until the green phase; this import
-# failing is the red phase's expected failure.
-from corvidae.channels import web as web_mod
-from corvidae.channels.web import (
+from corvidae_web import web as web_mod
+from corvidae_web.web import (
     Panel,
     WebPlugin,
     _compute_origins,
@@ -76,7 +75,8 @@ from corvidae.channels.web import (
 
 TOKEN = "test-token-abcdefghijklmnop"
 OTHER_TOKEN = "other-token-qrstuvwxyz0123"
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
+PACKAGE_ROOT = REPO_ROOT / "packages" / "corvidae-web"
 
 
 def session_for(token: str) -> str:
@@ -99,8 +99,14 @@ def free_port() -> int:
 # Agent stub and gate plugins
 # ---------------------------------------------------------------------------
 
-class AgentStub:
-    """Registered as "agent". on_message mirrors Agent.on_message's flow."""
+class AgentStub(Agent):
+    """Registered as "agent". on_message mirrors Agent.on_message's flow.
+
+    Agent.__init__ is not run, so no loop state is built; ``started`` shadows
+    Agent's read-only property so a test can set it.
+    """
+
+    started = True
 
     def __init__(self, pm) -> None:
         self.pm = pm
@@ -1851,13 +1857,12 @@ class TestReload:
 class TestPackaging:
 
     def test_package_data_covers_every_static_file(self):
-        base = Path(str(resources.files("corvidae.channels")))
-        pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())
-        patterns = pyproject["tool"]["setuptools"]["package-data"]["corvidae.channels"]
-        # Only web_static is checked here; the list also ships registers/*.md.
+        base = Path(str(resources.files("corvidae_web")))
+        pyproject = tomllib.loads((PACKAGE_ROOT / "pyproject.toml").read_text())
+        patterns = pyproject["tool"]["setuptools"]["package-data"]["corvidae_web"]
         covered = {
             p for p in set().union(*(glob.glob(pat, root_dir=base) for pat in patterns))
-            if (base / p).is_file() and p.startswith("web_static/")
+            if (base / p).is_file()
         }
         static = base / "web_static"
         actual = {str(p.relative_to(base)) for p in static.rglob("*") if p.is_file()}
@@ -1867,9 +1872,9 @@ class TestPackaging:
             assert (static / name).is_file(), name
 
     def test_entry_point_registered(self):
-        pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())
+        pyproject = tomllib.loads((PACKAGE_ROOT / "pyproject.toml").read_text())
         eps = pyproject["project"]["entry-points"]["corvidae"]
-        assert eps["web"] == "corvidae.channels.web:WebPlugin"
+        assert eps["web"] == "corvidae_web:WebPlugin"
 
     def test_hook_arg_binding(self):
         pm = create_plugin_manager()

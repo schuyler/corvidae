@@ -1,6 +1,6 @@
 """Corvidae plugin: deliver webhook events to channels as notifications.
 
-Subscribes to endpoints of the webhook ingress (``corvidae.channels.webhook``)
+Subscribes to endpoints of the webhook ingress (``corvidae_web``)
 and notifies each delivery's payload, as compact JSON, to the channels configured
 for its endpoint through the kernel's spill service. The kernel fences the
 text, renders the ``origin`` annotation in the header, and, for a payload cut
@@ -56,7 +56,7 @@ from corvidae.channel import (
     ChannelRegistry,
     resolve_persisted_channel,
 )
-from corvidae.channels.webhook import WebhookDelivery, WebhookHandler
+from corvidae_web import WebhookDelivery, WebhookHandler
 from corvidae.hooks import CorvidaePlugin, get_dependency, hookimpl
 from corvidae.spill import NotificationSpill
 from corvidae.tuning import config_value

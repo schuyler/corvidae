@@ -17,7 +17,7 @@ It needs Playwright and a browser, so the whole module is skipped when
 fails if this module is skipped, so CI guards the sanitize options in
 ``web_static/app.js``. To run it locally::
 
-    uv run --with playwright pytest tests/test_web_render_smoke.py
+    uv run --with playwright pytest tests/test_web/test_web_render_smoke.py
 
 It uses ``channel="chrome"`` (the system Google Chrome) and falls back to
 Playwright's own Chromium.
@@ -38,7 +38,7 @@ from playwright.async_api import async_playwright  # noqa: E402
 from corvidae.outbound import OutboundMessage  # noqa: E402
 
 # Reuse the web plugin test harness: the env factory and the token fixture.
-from tests.test_web_plugin import TOKEN, _no_env_token, make_env  # noqa: E402,F401
+from tests.test_web.test_web_plugin import TOKEN, _no_env_token, make_env  # noqa: E402,F401
 
 # Hostile reply: borrowed app classes, id shadowing, data attributes, plus
 # the older XSS vectors (style attr/tag, script, on* handler, link).

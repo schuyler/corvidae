@@ -549,7 +549,7 @@ class TestTransportDefaults:
 
     @pytest.mark.parametrize(
         "module, name",
-        [("corvidae.channels.web", "WebPlugin"),
+        [("corvidae_web.web", "WebPlugin"),
          ("corvidae_acp.plugin", "AcpPlugin"),
          ("corvidae_cli.plugin", "CLIPlugin")],
     )

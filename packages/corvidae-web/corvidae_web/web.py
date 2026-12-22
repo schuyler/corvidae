@@ -44,9 +44,11 @@ from urllib.parse import urlsplit
 import apluggy as pluggy
 from aiohttp import WSMsgType, web
 
+from corvidae.agent import Agent
 from corvidae.channel import Channel, ChannelRegistry
 from corvidae.context import MessageType, unsent_marker_emission
-from corvidae.persistence import decode_message_row, parse_message_type
+from corvidae.idle import IdleTracker
+from corvidae.persistence import PersistencePlugin, decode_message_row, parse_message_type
 from corvidae.trace import mint_trace_id
 from corvidae.hooks import TransportPlugin, get_dependency, hookimpl, hookspec
 from corvidae.outbound import (
@@ -62,9 +64,10 @@ from corvidae.shutdown import (
 )
 from corvidae.thinking import strip_thinking
 
-logger = logging.getLogger(__name__)
+# The name stays under corvidae.* so logging.level applies to it.
+logger = logging.getLogger("corvidae.channels.web")
 
-# Conversation names: lowercase slug, up to 64 characters (R13).
+# Conversation names: lowercase slug, up to 64 characters.
 _SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 # Provided tokens: RFC 3986 unreserved characters only, since the token is
 # pasted into a URL by hand.
@@ -94,7 +97,7 @@ _FORCE_STOP_BOUND = 0.25
 _HEARTBEAT = 30.0  # seconds; module-level so tests can shorten it
 _TOKEN_HINT = 'generate one with: python -c "import secrets; print(secrets.token_urlsafe(32))"'
 
-_STATIC_DIR = Path(str(resources.files("corvidae.channels") / "web_static"))
+_STATIC_DIR = Path(str(resources.files("corvidae_web") / "web_static"))
 
 # Markers in index.html: panel stylesheets and scripts in <head>, panel sections in the sidebar.
 _PANEL_ASSETS_MARKER = "<!--panel-assets-->"
@@ -401,6 +404,7 @@ class WebPlugin(TransportPlugin):
     # Veto checks may delay a reply this long (#1162): a person at an interactive client expects a quick reply.
     check_allowance = 10
     hookspecs = WebConsoleSpec
+    optional_depends_on = frozenset({"idle", "agent", "persistence"})
 
     def __init__(self, pm=None) -> None:
         if pm is not None:
@@ -442,7 +446,7 @@ class WebPlugin(TransportPlugin):
     @hookimpl
     async def on_init(self, pm, config: dict) -> None:
         await super().on_init(pm, config)
-        # No block → inert, and nothing above DEBUG (R2).
+        # No block → inert, and nothing above DEBUG.
         if "web" not in config:
             logger.debug("web: no web block; transport disabled")
             return
@@ -506,13 +510,13 @@ class WebPlugin(TransportPlugin):
         # Follow the idle tracker's settle signal for the working indicator.
         # shortcut: without a tracker (hand-built plugin managers) "working"
         # clears on the final reply only; Runtime always registers one.
-        idle = self.pm.get_plugin("idle")
-        if idle is None:
+        if not self.pm.has_plugin("idle"):
             logger.warning(
                 "web: no idle tracker registered; the working indicator will "
                 "clear on reply only, so it may clear before queued work ends"
             )
         else:
+            idle = get_dependency(self.pm, "idle", IdleTracker)
             # Period 0 fires at settle; the long repeat keeps a quiet channel
             # from re-firing (the callback is idempotent anyway).
             self._idle_watch = idle.watch_channels(
@@ -703,13 +707,15 @@ class WebPlugin(TransportPlugin):
 
     def _ready(self) -> bool:
         """True once Agent has started (which implies the DB is open)."""
-        agent = self.pm.get_plugin("agent")
-        return agent is not None and bool(getattr(agent, "started", False))
+        if not self.pm.has_plugin("agent"):
+            return False
+        return bool(get_dependency(self.pm, "agent", Agent).started)
 
     def _db(self):
         """The persistence plugin's connection, or None."""
-        persistence = self.pm.get_plugin("persistence")
-        return getattr(persistence, "db", None) if persistence is not None else None
+        if not self.pm.has_plugin("persistence"):
+            return None
+        return get_dependency(self.pm, "persistence", PersistencePlugin).db
 
     # -- HTTP ---------------------------------------------------------------
 

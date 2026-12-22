@@ -20,7 +20,7 @@ from fake_clock import install_kernel_clock
 
 from corvidae.agent import Agent
 from corvidae.channel import ChannelRegistry
-from corvidae.channels.webhook import WebhookDelivery, WebhookPlugin
+from corvidae_web.webhook import WebhookDelivery, WebhookPlugin
 from corvidae.hooks import create_plugin_manager, hookimpl, install_plugin_hookspecs
 from corvidae.provenance import frame
 from corvidae.spill import SPILL_NAME, NotificationSpill

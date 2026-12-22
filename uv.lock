@@ -23,6 +23,7 @@ members = [
     "corvidae-signal",
     "corvidae-timepiece",
     "corvidae-vision",
+    "corvidae-web",
     "corvidae-whatsapp",
     "corvidae-zulip",
     "cross-channel-send",
@@ -526,10 +527,14 @@ version = "0.0.1"
 source = { editable = "packages/context-panel" }
 dependencies = [
     { name = "corvidae" },
+    { name = "corvidae-web" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "corvidae", editable = "." }]
+requires-dist = [
+    { name = "corvidae", editable = "." },
+    { name = "corvidae-web", editable = "packages/corvidae-web" },
+]
 
 [[package]]
 name = "corvidae"
@@ -544,6 +549,7 @@ dependencies = [
     { name = "corvidae-cli" },
     { name = "corvidae-irc" },
     { name = "corvidae-signal" },
+    { name = "corvidae-web" },
     { name = "corvidae-zulip" },
     { name = "ddgs" },
     { name = "jsonschema" },
@@ -646,6 +652,7 @@ requires-dist = [
     { name = "corvidae-signal", editable = "packages/corvidae-signal" },
     { name = "corvidae-timepiece", marker = "extra == 'timepiece'", editable = "packages/corvidae-timepiece" },
     { name = "corvidae-vision", marker = "extra == 'vision'", editable = "packages/corvidae-vision" },
+    { name = "corvidae-web", editable = "packages/corvidae-web" },
     { name = "corvidae-whatsapp", marker = "extra == 'whatsapp'", editable = "packages/corvidae-whatsapp" },
     { name = "corvidae-zulip", editable = "packages/corvidae-zulip" },
     { name = "cross-channel-send", marker = "extra == 'cross-channel-send'", editable = "packages/cross-channel-send" },
@@ -844,6 +851,17 @@ requires-dist = [
 name = "corvidae-vision"
 version = "0.1.0"
 source = { editable = "packages/corvidae-vision" }
+dependencies = [
+    { name = "corvidae" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "corvidae", editable = "." }]
+
+[[package]]
+name = "corvidae-web"
+version = "0.1.0"
+source = { editable = "packages/corvidae-web" }
 dependencies = [
     { name = "corvidae" },
 ]
@@ -1062,10 +1080,14 @@ version = "0.0.1"
 source = { editable = "packages/github-webhook" }
 dependencies = [
     { name = "corvidae" },
+    { name = "corvidae-web" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "corvidae", editable = "." }]
+requires-dist = [
+    { name = "corvidae", editable = "." },
+    { name = "corvidae-web", editable = "packages/corvidae-web" },
+]
 
 [[package]]
 name = "goals-notify"
@@ -2381,10 +2403,14 @@ version = "0.0.1"
 source = { editable = "packages/webhook-notify" }
 dependencies = [
     { name = "corvidae" },
+    { name = "corvidae-web" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "corvidae", editable = "." }]
+requires-dist = [
+    { name = "corvidae", editable = "." },
+    { name = "corvidae-web", editable = "packages/corvidae-web" },
+]
 
 [[package]]
 name = "yarl"

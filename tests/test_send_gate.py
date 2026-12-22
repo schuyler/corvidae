@@ -589,7 +589,7 @@ class TestNoOpinion:
 
 class TestReplay:
     def test_web_history_skips_unsent_rows(self):
-        from corvidae.channels.web import WebPlugin
+        from corvidae_web.web import WebPlugin
 
         rows = [
             (1, json.dumps({"role": "user", "content": "hi"}), "message"),
@@ -600,7 +600,7 @@ class TestReplay:
         assert [f.get("text") for f in frames] == ["hi"]
 
     def test_web_history_holds_back_suppressed_progress_and_thinking(self):
-        from corvidae.channels.web import WebPlugin
+        from corvidae_web.web import WebPlugin
 
         call = {"id": "call-1", "function": {"name": "my_tool", "arguments": "{}"}}
         rows = [

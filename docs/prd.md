@@ -195,7 +195,7 @@ one is a bug even if its tests pass.
    are not a boundary (principle 14): what the agent knows, remembers and
    says crosses between them freely. Fixed floors protect the operator's
    own control surface rather than draw a trust boundary, and stay fixed:
-   web auth cannot be turned off (§3.2 Web), redaction is never a tool
+   web auth cannot be turned off (the `corvidae-web` README), redaction is never a tool
    (§3.7 Memory 8), the agent's settings tool can't lift a lock or change
    the lock list, the request-body keys the agent loop builds (`messages`,
    `tools`, `tool_choice`, `stream`) are never overridden, and transport
@@ -558,42 +558,8 @@ The contract every transport meets:
     reply bookkeeping tolerate a reply that answers no outstanding
     message.
 
-Per transport:
-
-- **Web**: one chat page that plugins extend with read-only panels in its
-  sidebar, not with pages of their own, served behind the same token,
-  cookie, `Host` and `Origin` checks and CSP, which no panel can loosen or
-  bypass; one WebSocket per tab, JSON frames
-  both ways, served in the daemon's own event loop, with no new
-  dependencies and no build step, and the vendored markdown renderer and
-  HTML sanitizer have recorded versions and hashes. Binds loopback by
-  default and warns at startup on anything else. The token comes from
-  config, then the environment, then a generated one logged once as a login
-  URL; a provided token shorter than 16 characters is rejected; there is no
-  setting that turns auth off; comparisons are constant-time. Login sets a
-  cookie that script cannot read and the browser does not send cross-site,
-  whose value is a keyed one-way hash of the token, so the cookie does not
-  reveal it, and sessions survive a restart with
-  the same token and die when it changes. Every route needs the cookie; the
-  WebSocket also needs an allowed `Origin`; every request needs an allowed
-  `Host`. A strict content-security policy confines the page to its own
-  origin, inline `data:` images, and WebSockets on allowed origins; responses forbid content
-  sniffing, referrers and caching; the access log is off; a 500 never logs
-  the URL. Model output reaches the DOM only as rendered markdown that has
-  then been sanitized, with `style`, `class`, `id` and `data-*` forbidden.
-  Scopes are operator-chosen slugs `[a-z0-9][a-z0-9_-]{0,63}`; the
-  conversation list merges the conversation log and the live registry.
-  Subscribe replays the newest rows (a bounded number) mapped to the same
-  item kinds live delivery produces (summary rows as dividers, context and
-  system rows skipped), favouring duplicates over losses. Every send is
-  acknowledged to the sending socket with its sequence number, and the page
-  keeps unacknowledged sends to restore when the socket closes, so a
-  half-open socket loses nothing. Fan-out is through a bounded per-client
-  queue; a client that falls behind is dropped. Each connection is owned by
-  its handler; shutdown closes the sockets, ends the handlers, and finishes
-  inside the runtime's shutdown budget, aborting transports a dead peer
-  will never drain. A token change on reload closes every socket; host,
-  port and origins changes log "restart to apply".
+Each transport's own requirements are in its package's README under
+`packages/`.
 
 ### 3.3 Context window, compaction, prompt construction
 
@@ -1908,7 +1874,6 @@ record that holds the reasoning.
 | No sandbox; the subagent/MCP seam is where one would attach | principle 9; §3.5.3, §3.5.5; diverges from the Persyn spec's sandboxed execution |
 | Nesting is bounded, not prohibited: background agents may spawn one another down to `tools.max_agent_depth` (default 2) | operator decision, 2026-11-13; #816 |
 | No distributed infrastructure | principle 8; diverges from the Persyn spec |
-| Web: loopback default, auth cannot be turned off, HMAC cookie, strict CSP, no CDNs; duplicates over losses in replay | #87; §3.2 Web |
 | Metering at `LLMClient`, not the turn loop | principle 11; §3.10 |
 | LLM settings are profiles the client applies, not roles that prescribe a purpose; the operator maps each stage to one profile, used on every path the stage takes, with no separate fork and standalone profiles (the split only let a standalone call render the prompt differently from a fork, and no stage needs that), so a stage's view calls and windowless calls share its forks' provider, and corvidae passes profile parameters through without interpreting them; plugins name no profiles, and an unmapped stage uses its kind's default, with no fallback chains; caps come from the profile on every path; a fork that misses its window's prefix is reported, not prevented | §3.6.1, 5; §3.8.4, 6; #439; operator, 2026-11-03 |
 | `resolve_compaction` keeps `firstresult`; the first non-None return is how a plugin replaces the compactor | #23 |

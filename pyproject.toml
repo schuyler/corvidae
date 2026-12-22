@@ -11,6 +11,7 @@ dependencies = [
     "corvidae-zulip",
     "corvidae-signal",
     "corvidae-acp",
+    "corvidae-web",
     "jsonschema>=4.0",
     "ddgs>=9.0",
     "mcp>=2.0",
@@ -123,8 +124,6 @@ jsonl_log = "corvidae.jsonl_log:JsonlLogPlugin"
 shell_tools = "corvidae.tools:ShellToolPlugin"
 file_tools = "corvidae.tools:FileToolsPlugin"
 web_tools = "corvidae.tools:WebToolsPlugin"
-web = "corvidae.channels.web:WebPlugin"
-webhook = "corvidae.channels.webhook:WebhookPlugin"
 task = "corvidae.task:TaskPlugin"
 subagent = "corvidae.tools.subagent:SubagentPlugin"
 fork = "corvidae.tools.fork_tool:ForkToolPlugin"
@@ -145,9 +144,8 @@ config_watcher = "corvidae.config_watcher:ConfigWatcherPlugin"
 [tool.setuptools.packages.find]
 include = ["corvidae*"]
 
-# The web transport's browser UI ships inside the package.
 [tool.setuptools.package-data]
-"corvidae.channels" = ["web_static/*", "web_static/vendor/*", "registers/*.md"]
+"corvidae.channels" = ["registers/*.md"]
 
 [build-system]
 requires = ["setuptools>=75"]
@@ -223,4 +221,5 @@ corvidae-zulip = { workspace = true }
 corvidae-irc = { workspace = true }
 corvidae-signal = { workspace = true }
 corvidae-acp = { workspace = true }
+corvidae-web = { workspace = true }
 corvidae-alignment = { workspace = true }
