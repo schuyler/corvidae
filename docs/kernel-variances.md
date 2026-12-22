@@ -133,9 +133,24 @@ meet. The list is not complete, and nothing depends on it being so.
 - Loop 7: a message coalesced into a later message's turn keeps its trace id
   through admission and `on_message_persisted`; the reply and every later hook
   carry the last message's id, and nothing closes the earlier ones.
-- Loop 8: `thinking` removes reasoning text from assistant messages already
-  in the window: from each one under `reasoning_history: drop`, and from those
-  of completed exchanges under `exchange`.
+- Loop 8, `reasoning_history: drop`: `thinking` removes the reasoning text
+  from each reply in `after_persist_assistant`, after the reply has entered
+  the window and been handed to the log. In `before_agent_turn` it removes it
+  from every assistant message in the window, which changes messages, for
+  instance, when the window was rebuilt from the log or the setting has just
+  become `drop` (a config reload, or the agent's `set_settings`).
+- Loop 8, `reasoning_history: exchange`: in `before_agent_turn`, `thinking`
+  removes the reasoning text from the assistant messages before the last
+  message with the `user` role. An inbound message that arrives mid-exchange
+  is such a message, so a reply whose tool calls are still running loses its
+  reasoning text too.
+- Loop 8, reload: a window rebuilt from the log can differ from the window it
+  replaces. The loop rebuilds one after a restart, and after an ACP
+  `session/close` followed by `session/load` or `session/resume`. Messages
+  dropped to fit since the newest summary come back at the head of the
+  window, after that summary if there is one; a message cut in memory to fit
+  is whole; a message whose log write failed is gone; and each assistant
+  message has the reasoning text it was logged with.
 - Queue 2: a `should_process_message` implementation that raises leaves the
   message neither admitted nor rejected. A message that arrives while the
   daemon is stopping, or before a start that then fails, is logged and
