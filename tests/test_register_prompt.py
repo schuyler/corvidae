@@ -25,7 +25,7 @@ from corvidae.channel import (
     parse_channel_config,
     validate_agent_config,
 )
-from corvidae.channels.acp import AcpPlugin
+from corvidae_acp.plugin import AcpPlugin
 from corvidae_cli.plugin import CLIPlugin
 from corvidae_signal import SignalPlugin
 from corvidae.channels.web import WebPlugin

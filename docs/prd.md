@@ -594,33 +594,6 @@ Per transport:
   inside the runtime's shutdown budget, aborting transports a dead peer
   will never drain. A token change on reload closes every socket; host,
   port and origins changes log "restart to apply".
-- **ACP**: Agent Client Protocol v1 over stdio, as a dedicated ACP-agent
-  subprocess that owns stdio (JSON-RPC only on stdout; logs to stderr or a
-  file). Inert under the daemon and the terminal client. Requires the
-  optional ACP client library install, which CI installs so the ACP tests
-  run. `authMethods: []`. Sessions are
-  `acp:<sessionId>`; `session/new` stores the client's working directory as
-  transport metadata, never merged into LLM request bodies. Advertises
-  `loadSession`, `list`, `resume`, `close`, not `delete`; load and resume
-  reattach the same channel id (no forked history); load replays user and
-  assistant text and summaries as update chunks; close cancels in-flight
-  work and leaves the conversation log intact; list reads a separate
-  session index. Tool calls on ACP channels go through a swappable tool
-  backend, local by default, so client-mediated `fs`/`terminal` and
-  `session/request_permission` can land without a rewrite. A second
-  `session/prompt` while one is unresolved is rejected with
-  `invalidRequest` and the first is left untouched, because
-  cancel-and-replace would drop a turn whose tool calls may already have
-  had side effects and queueing adds unbounded state the protocol does not
-  define; a client that wants to steer sends `session/cancel` first. This
-  changes to cancel-and-replace (the first prompt reporting `cancelled`)
-  only if bb or Zed are shown to steer with
-  a bare prompt. A turn whose final update cannot be delivered still
-  resolves with `end_turn`, logged at WARNING: the turn did finish, the
-  reply is in the conversation log, and a reconnecting client's
-  `session/load` replays it, whereas `cancelled` would misreport the
-  agent's state and invite a retry of tools that already ran. The stdio
-  loop starts reading only once the Agent has started.
 
 ### 3.3 Context window, compaction, prompt construction
 
@@ -1936,8 +1909,6 @@ record that holds the reasoning.
 | Nesting is bounded, not prohibited: background agents may spawn one another down to `tools.max_agent_depth` (default 2) | operator decision, 2026-11-13; #816 |
 | No distributed infrastructure | principle 8; diverges from the Persyn spec |
 | Web: loopback default, auth cannot be turned off, HMAC cookie, strict CSP, no CDNs; duplicates over losses in replay | #87; §3.2 Web |
-| ACP: client-spawned subprocess, official SDK, v1 only, no auth, swappable tool backend | §3.2 ACP |
-| ACP rejects a concurrent prompt; a failed final delivery still ends the turn | #92 initial values |
 | Metering at `LLMClient`, not the turn loop | principle 11; §3.10 |
 | LLM settings are profiles the client applies, not roles that prescribe a purpose; the operator maps each stage to one profile, used on every path the stage takes, with no separate fork and standalone profiles (the split only let a standalone call render the prompt differently from a fork, and no stage needs that), so a stage's view calls and windowless calls share its forks' provider, and corvidae passes profile parameters through without interpreting them; plugins name no profiles, and an unmapped stage uses its kind's default, with no fallback chains; caps come from the profile on every path; a fork that misses its window's prefix is reported, not prevented | §3.6.1, 5; §3.8.4, 6; #439; operator, 2026-11-03 |
 | `resolve_compaction` keeps `firstresult`; the first non-None return is how a plugin replaces the compactor | #23 |
@@ -1948,7 +1919,6 @@ record that holds the reasoning.
 | `thinking.py` is kernel | principle 1 |
 | A hook only one plugin calls is owned by that plugin, not `AgentSpec`; names are `<prefix><owner>_<name>`, one owner per hook, checked at startup; the admission criterion (§3.1.11) still applies | #229 |
 | Review findings gate on consequence for inputs a real source can deliver, not on likelihood; tests derive from acceptance criteria, not the design's test list; new capability goes through requirements | principle 12 |
-| ACP keeps rejecting a concurrent prompt unless a real client is shown to steer with a bare prompt; a failed final delivery is `end_turn` | #93, #99 |
 | Summary role: `assistant` from the agent's own view, `user` only when the retained tail has no user message, or for a neutral summary written without the view (evals), with data framing | §3.3.3; `threat-model.md` finding 3; #380; #388 |
 | The rendered view: a range that has left the window, and compaction's miss, are written from the agent's view (system prompt, window as held, instruction) under the stage's profile, never from a standalone prompt that tells a model about the conversation; judgment still never reconstructs (#164) | §3.8; #380; #388 |
 | No process separation until corvidae runs on a machine the operator does not own | §3.5.5; `threat-model.md`, Privilege separation |

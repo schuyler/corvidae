@@ -10,6 +10,7 @@ resolution-markers = [
 members = [
     "context-panel",
     "corvidae",
+    "corvidae-acp",
     "corvidae-alignment",
     "corvidae-cli",
     "corvidae-cognition",
@@ -539,6 +540,7 @@ dependencies = [
     { name = "aiosqlite" },
     { name = "apluggy" },
     { name = "click" },
+    { name = "corvidae-acp" },
     { name = "corvidae-cli" },
     { name = "corvidae-irc" },
     { name = "corvidae-signal" },
@@ -631,6 +633,7 @@ requires-dist = [
     { name = "apluggy", git = "https://github.com/schuyler/apluggy.git?rev=main" },
     { name = "click", specifier = ">=8.0" },
     { name = "context-panel", marker = "extra == 'context-panel'", editable = "packages/context-panel" },
+    { name = "corvidae-acp", editable = "packages/corvidae-acp" },
     { name = "corvidae-alignment", marker = "extra == 'alignment'", editable = "packages/corvidae-alignment" },
     { name = "corvidae-cli", editable = "packages/corvidae-cli" },
     { name = "corvidae-cognition", extras = ["vec"], marker = "extra == 'cognition'", editable = "packages/corvidae-cognition" },
@@ -671,6 +674,17 @@ dev = [
     { name = "pytest-timeout", specifier = ">=2.4.0" },
     { name = "ruff", specifier = ">=0.17" },
 ]
+
+[[package]]
+name = "corvidae-acp"
+version = "0.1.0"
+source = { editable = "packages/corvidae-acp" }
+dependencies = [
+    { name = "corvidae" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "corvidae", editable = "." }]
 
 [[package]]
 name = "corvidae-alignment"

@@ -34,7 +34,7 @@ async def test_gate_b_initialize_session_prompt_cancel(tmp_path) -> None:
     second in-flight prompt.
     """
     from acp import PROTOCOL_VERSION, text_block
-    from corvidae.channels.acp import AcpPlugin, CorvidaeAcpAgent
+    from corvidae_acp.plugin import AcpPlugin, CorvidaeAcpAgent
 
     pm = create_plugin_manager()
     registry = ChannelRegistry(AGENT_DEFAULTS)

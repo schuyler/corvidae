@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import importlib
 import sys
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -36,7 +36,7 @@ class TestAcpCommandHelp:
 class TestAcpMissingSdk:
     def test_acp_missing_sdk_exits_with_hint(self):
         """Invoking acp without agent-client-protocol exits non-zero with an install hint."""
-        from corvidae.channels.acp import acp_command
+        from corvidae_acp.plugin import acp_command
 
         runner = CliRunner()
         # Force the SDK import inside the command to fail even if the extra is installed.
@@ -99,7 +99,7 @@ class TestAcpConfigErrors:
         corvidae_logger.propagate = before[4]
 
     def _invoke(self, config_path):
-        from corvidae.channels.acp import acp_command
+        from corvidae_acp.plugin import acp_command
 
         runner = CliRunner()
         result = runner.invoke(acp_command, ["--config", str(config_path)])
@@ -161,20 +161,24 @@ class TestAcpRunFailure:
         cfg = tmp_path / "agent.yaml"
         cfg.write_text("agent:\n  system_prompt: hi\n  max_context_tokens: 8000\n")
 
-        plugin = type("_FakePlugin", (), {})()
+        from corvidae_acp.plugin import AcpPlugin
+
+        plugin = AcpPlugin()
         plugin._failed = failed
+
+        from corvidae.hooks import create_plugin_manager
 
         class _FakeRuntime:
             def __init__(self, *args, **kwargs):
-                self.pm = MagicMock()
-                self.pm.get_plugin.return_value = plugin
+                self.pm = create_plugin_manager()
+                self.pm.register(plugin, name="acp")
 
             async def run(self, **kwargs):
                 return
 
-        monkeypatch.setattr("corvidae.channels.acp.Runtime", _FakeRuntime)
+        monkeypatch.setattr("corvidae_acp.plugin.Runtime", _FakeRuntime)
 
-        from corvidae.channels.acp import acp_command
+        from corvidae_acp.plugin import acp_command
 
         result = CliRunner().invoke(acp_command, ["--config", str(cfg)])
         combined = (result.output or "") + (result.stderr or "")

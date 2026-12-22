@@ -9,12 +9,12 @@ walks through wiring it into two clients, Zed and bb.
 uv run --project /path/to/corvidae corvidae acp --config /path/to/agent.yaml
 ```
 
-The transport itself is documented in [design.md](design.md#acp-channelsacppy)
+The transport itself is documented in [design.md](design.md#acp-packagescorvidae-acp)
 and [plugin-guide.md](plugin-guide.md#acp-transport). This page is the
 how-to.
 
 **Status of this guide.** The corvidae side is covered by tests
-(`tests/test_acp_*.py`, including a real-subprocess stdio smoke test with a
+(`tests/test_acp/`, including a real-subprocess stdio smoke test with a
 mocked LLM). The client sides are not: nothing in the repo records a session
 against real Zed or bb. The bb config schema comes from
 [`plans/bb-provider-integration-research.md`](../plans/bb-provider-integration-research.md),

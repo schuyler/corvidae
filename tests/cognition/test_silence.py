@@ -115,7 +115,7 @@ async def _prompt_pm(config: dict | None = None):
     plugin's on_init."""
     from corvidae_cognition.silence import SilencePlugin
 
-    from corvidae.channels.acp import AcpPlugin
+    from corvidae_acp.plugin import AcpPlugin
     from corvidae_cli.plugin import CLIPlugin
     from corvidae_irc.plugin import IRCPlugin
     from corvidae_signal import SignalPlugin

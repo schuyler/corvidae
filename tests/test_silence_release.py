@@ -192,7 +192,7 @@ class TestSlotRelease:
 @requires_acp
 class TestAcpRelease:
     async def test_unsent_final_completes_the_prompt_with_end_turn(self):
-        from corvidae.channels.acp import AcpPlugin
+        from corvidae_acp.plugin import AcpPlugin
 
         plugin = AcpPlugin()
         channel = _channel_ending_in("acp", "sess1", MessageType.UNSENT)
@@ -205,7 +205,7 @@ class TestAcpRelease:
         assert future.result().stop_reason == "end_turn"
 
     async def test_sent_final_completes_only_at_send_message(self):
-        from corvidae.channels.acp import AcpPlugin
+        from corvidae_acp.plugin import AcpPlugin
 
         plugin = AcpPlugin()
         channel = _channel_ending_in("acp", "sess1", MessageType.MESSAGE)

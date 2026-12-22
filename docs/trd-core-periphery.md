@@ -1259,7 +1259,7 @@ is involved.
 
 **Editor sessions (open question 13; TRD decision A6).** Every plugin in the
 strategy's distribution except `limits` returns from `on_init` without acting when `config["_acp_mode"]`
-is set, which `corvidae acp` does (`corvidae/channels/acp.py`), and
+is set, which `corvidae acp` does (`packages/corvidae-acp`), and
 logs one info line saying so. An editor session runs the base topology,
 so there is one core and one idle actor per goal store. `corvidae
 serve` and `corvidae cli` both run the strategy.

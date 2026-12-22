@@ -33,7 +33,7 @@ def _make_pm_with_registry():
 
 async def _init_acp_plugin(*, acp_mode: bool = True):
     """Construct AcpPlugin with registry; return (plugin, registry, agent)."""
-    from corvidae.channels.acp import AcpPlugin, CorvidaeAcpAgent
+    from corvidae_acp.plugin import AcpPlugin, CorvidaeAcpAgent
 
     pm, registry = _make_pm_with_registry()
     plugin = AcpPlugin()
@@ -53,7 +53,7 @@ async def _init_acp_plugin(*, acp_mode: bool = True):
 class TestAcpPluginInert:
     async def test_on_start_without_acp_mode_starts_no_stdio_task(self):
         """Without ``_acp_mode``, on_start must not own stdio / start an ACP task."""
-        from corvidae.channels.acp import AcpPlugin
+        from corvidae_acp.plugin import AcpPlugin
 
         pm, _registry = _make_pm_with_registry()
         plugin = AcpPlugin()
@@ -69,7 +69,7 @@ class TestCorvidaeAcpAgentInitialize:
     async def test_initialize_handshake_in_process(self):
         """initialize returns protocol 1, agent_info, and empty auth methods."""
         from acp import PROTOCOL_VERSION
-        from corvidae.channels.acp import CorvidaeAcpAgent
+        from corvidae_acp.plugin import CorvidaeAcpAgent
 
         agent = CorvidaeAcpAgent(
             agent_info={"name": "corvidae", "title": "Corvidae", "version": "0.0.1"}
@@ -87,7 +87,7 @@ class TestCorvidaeAcpAgentInitialize:
 class TestAcpSendMessageFilter:
     async def test_send_message_ignores_non_acp_channel(self):
         """send_message on a non-acp channel must not emit ACP session updates."""
-        from corvidae.channels.acp import AcpPlugin
+        from corvidae_acp.plugin import AcpPlugin
 
         pm, registry = _make_pm_with_registry()
         plugin = AcpPlugin()
@@ -658,16 +658,15 @@ class TestAcpWaitsForAgent:
         """A prompt read before Agent finishes on_start would be dropped and
         its future never resolved, so the stdio loop starts only once the
         registered agent reports ``started``."""
-        import corvidae.channels.acp as acp_module
+        import corvidae_acp.plugin as acp_module
 
         plugin, _registry, agent = await _init_acp_plugin()
 
         # A registered agent that has not finished on_start yet.
-        class _FakeAgent:
-            started = False
+        from corvidae.agent import Agent
 
-        fake_agent = _FakeAgent()
-        plugin.pm.register(fake_agent, name="agent")
+        loop_agent = Agent()
+        plugin.pm.register(loop_agent, name="agent")
 
         entered = asyncio.Event()
 
@@ -685,7 +684,7 @@ class TestAcpWaitsForAgent:
             assert not entered.is_set()
 
             # Once it has started, the loop begins serving.
-            fake_agent.started = True
+            loop_agent._started = True
             await asyncio.wait_for(entered.wait(), timeout=2)
         finally:
             await plugin.on_stop()

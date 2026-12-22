@@ -28,7 +28,7 @@ AGENT_DEFAULTS = {
 
 async def _init_acp_with_persistence():
     """AcpPlugin + PersistencePlugin with in-memory sessions.db."""
-    from corvidae.channels.acp import AcpPlugin, CorvidaeAcpAgent
+    from corvidae_acp.plugin import AcpPlugin, CorvidaeAcpAgent
 
     pm = create_plugin_manager()
     registry = ChannelRegistry(AGENT_DEFAULTS)
@@ -85,7 +85,7 @@ class TestLoadSessionCapability:
     async def test_initialize_advertises_load_session(self):
         """initialize must set agentCapabilities.loadSession true (A16)."""
         from acp import PROTOCOL_VERSION
-        from corvidae.channels.acp import CorvidaeAcpAgent
+        from corvidae_acp.plugin import CorvidaeAcpAgent
 
         agent = CorvidaeAcpAgent(
             agent_info={"name": "corvidae", "title": "Corvidae", "version": "0.0.1"}
@@ -182,7 +182,7 @@ class TestResumeAndClose:
     async def test_initialize_advertises_resume_and_close(self):
         """initialize must advertise sessionCapabilities.resume and close."""
         from acp import PROTOCOL_VERSION
-        from corvidae.channels.acp import CorvidaeAcpAgent
+        from corvidae_acp.plugin import CorvidaeAcpAgent
 
         agent = CorvidaeAcpAgent(
             agent_info={"name": "corvidae", "title": "Corvidae", "version": "0.0.1"}
@@ -279,7 +279,7 @@ class TestListSessions:
     async def test_initialize_advertises_list(self):
         """initialize must advertise sessionCapabilities.list."""
         from acp import PROTOCOL_VERSION
-        from corvidae.channels.acp import CorvidaeAcpAgent
+        from corvidae_acp.plugin import CorvidaeAcpAgent
 
         agent = CorvidaeAcpAgent(
             agent_info={"name": "corvidae", "title": "Corvidae", "version": "0.0.1"}

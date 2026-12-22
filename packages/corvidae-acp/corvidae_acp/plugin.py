@@ -23,6 +23,7 @@ from typing import Any
 
 import click
 
+from corvidae.agent import Agent
 from corvidae.hooks import TransportPlugin, final_was_unsent, get_dependency, hookimpl
 from corvidae.outbound import (
     OutboundMessage,
@@ -31,10 +32,12 @@ from corvidae.outbound import (
     OutboundToolStatus,
 )
 from corvidae.session_writer import WriteCursor
+from corvidae.persistence import PersistencePlugin
 from corvidae.runtime import Runtime, run_daemon
 from corvidae.trace import mint_trace_id
 
-logger = logging.getLogger(__name__)
+# Under the `corvidae` logger so `logging.level` applies; `__name__` would not be.
+logger = logging.getLogger("corvidae.channels.acp")
 
 # How often the stdio loop re-checks whether Agent has finished on_start.
 AGENT_READY_POLL_SECONDS = 0.05
@@ -461,6 +464,7 @@ class AcpPlugin(TransportPlugin):
     transport = "acp"
     # Veto checks may delay a reply this long (#1162): a person at an interactive client expects a quick reply.
     check_allowance = 10
+    optional_depends_on = frozenset({"persistence", "agent"})
 
     def __init__(self) -> None:
         self._task: asyncio.Task | None = None
@@ -481,16 +485,15 @@ class AcpPlugin(TransportPlugin):
         """Return PersistencePlugin.db when available, else None."""
         if self.pm is None:
             return None
-        plugin = self.pm.get_plugin("persistence")
-        if plugin is None:
+        if not self.pm.has_plugin("persistence"):
             return None
-        return getattr(plugin, "db", None)
+        return get_dependency(self.pm, "persistence", PersistencePlugin).db
 
     async def index_session(self, session_id: str, cwd: str) -> None:
         """Upsert cwd into acp_session_index (fail-soft if no DB)."""
         if self._persistence_db() is None:
             return
-        persistence = self.pm.get_plugin("persistence")
+        persistence = get_dependency(self.pm, "persistence", PersistencePlugin)
         now = time.time()
 
         # One unit: the DDL and the upsert.
@@ -654,8 +657,9 @@ class AcpPlugin(TransportPlugin):
 
     def _agent_ready(self) -> bool:
         """True when no Agent is registered or it has finished on_start."""
-        agent = self.pm.get_plugin("agent")
-        return agent is None or bool(getattr(agent, "started", True))
+        if not self.pm.has_plugin("agent"):
+            return True
+        return bool(get_dependency(self.pm, "agent", Agent).started)
 
     async def _wait_for_agent(self) -> None:
         """Poll until the Agent can accept on_message (see Agent.started)."""
@@ -857,8 +861,11 @@ def acp_command(config: str) -> None:
 
     # A crashed ACP loop asked the runtime to stop; exit non-zero so the client
     # sees a failed provider instead of a process that still looks alive.
-    plugin = runtime.pm.get_plugin("acp") if runtime.pm is not None else None
-    if getattr(plugin, "_failed", False):
+    if (
+        runtime.pm is not None
+        and runtime.pm.has_plugin("acp")
+        and get_dependency(runtime.pm, "acp", AcpPlugin)._failed
+    ):
         click.echo(
             "Error: the ACP server exited unexpectedly; see corvidae-acp.log "
             "next to the config file.",

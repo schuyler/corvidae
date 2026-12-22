@@ -520,7 +520,7 @@ async def acp_agent_env(agent_defaults: dict):
     from unittest.mock import AsyncMock, MagicMock
 
     from corvidae.channel import ChannelRegistry
-    from corvidae.channels.acp import AcpPlugin, CorvidaeAcpAgent
+    from corvidae_acp.plugin import AcpPlugin, CorvidaeAcpAgent
     from corvidae.hooks import create_plugin_manager
     from corvidae.persistence import PersistencePlugin, init_db
 

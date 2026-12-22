@@ -5535,11 +5535,17 @@ receives every delivery, so such an endpoint would be notified twice.
 Configuration is in
 [configuration.md](configuration.md#github_webhook--github-events-as-terminal-outcomes).
 
-### ACP (`channels/acp.py`)
+### ACP (`packages/corvidae-acp`)
 
 `AcpPlugin` + `corvidae acp` — Agent Client Protocol **v1** over stdio for
-editors (bb `customAcpAgents`, Zed, …). Requires the optional
-`agent-client-protocol` extra (`--extra acp` on the `uv sync` line).
+editors (bb `customAcpAgents`, Zed, …). Its requirements are in the
+package's `README.md`.
+
+The transport is its own distribution, `corvidae-acp`
+(`corvidae_acp/plugin.py`), which every install includes. The
+`agent-client-protocol` SDK
+is the one optional part (`--extra acp` on the `uv sync` line); the plugin
+imports it lazily, so the daemon runs without it.
 
 **Process model.** ACP is a dedicated subprocess (`corvidae acp`), not
 attached to long-lived `corvidae serve`. The command sets
@@ -5592,8 +5598,8 @@ after the `on_start` broadcast, and a prompt read before then would be
 dropped with its response never sent.
 
 Design of record: `plans/acp-transport-design.md`. Gate B harness:
-`tests/test_acp_conformance.py`. Subprocess stdio smoke (mocked LLM, no
-live API): `tests/test_acp_stdio_smoke.py`.
+`tests/test_acp/test_acp_conformance.py`. Subprocess stdio smoke (mocked LLM, no
+live API): `tests/test_acp/test_acp_stdio_smoke.py`.
 
 ## Configuration
 
@@ -5928,7 +5934,6 @@ corvidae/
 │   ├── web.py            # WebPlugin (browser chat UI over aiohttp)
 │   ├── webhook.py        # WebhookPlugin (POST /hook/<endpoint> ingress)
 │   ├── web_static/       # its page, script, styles, vendored marked + DOMPurify
-│   ├── acp.py            # AcpPlugin + corvidae acp command
 │   └── split.py          # split_message() — shared outbound chunking
 ├── commands/
 │   └── redact.py         # corvidae redact CLI (operator-only)
@@ -5953,6 +5958,8 @@ packages/corvidae-irc/         # installed by the base install: IRCPlugin (pydle
 └── corvidae_irc/plugin.py
 packages/corvidae-signal/      # in the base install: SignalPlugin (signal-cli JSON-RPC transport)
 └── corvidae_signal/plugin.py
+packages/corvidae-acp/         # in every install: AcpPlugin + corvidae acp command
+└── corvidae_acp/plugin.py
 
 packages/corvidae-cognition/   # the cognition extra (docs/cognition.md)
 ├── pyproject.toml        # distribution corvidae-cognition; its entry points

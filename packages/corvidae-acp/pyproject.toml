@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "corvidae-acp"
+version = "0.1.0"
+description = "ACP (Agent Client Protocol) transport and `corvidae acp` command for corvidae"
+requires-python = ">=3.13"
+dependencies = [
+    "corvidae",
+]
+
+[tool.uv.sources]
+corvidae = { workspace = true }
+
+[project.entry-points.corvidae]
+acp = "corvidae_acp:AcpPlugin"
+
+[project.entry-points."corvidae.commands"]
+acp = "corvidae_acp:acp_command"

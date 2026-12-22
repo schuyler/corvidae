@@ -621,7 +621,7 @@ class TestReplay:
         assert [f.get("text") for f in frames if f["type"] in ("user", "message")] == ["hi", "Found it"]
 
     def test_acp_markers_after_reads_the_whole_context_run(self):
-        from corvidae.channels.acp import _markers_after
+        from corvidae_acp.plugin import _markers_after
 
         history = [
             {"role": "assistant", "content": "Let me look", "_message_type": MessageType.MESSAGE},

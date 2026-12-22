@@ -10,6 +10,7 @@ dependencies = [
     "corvidae-cli",
     "corvidae-zulip",
     "corvidae-signal",
+    "corvidae-acp",
     "jsonschema>=4.0",
     "ddgs>=9.0",
     "mcp>=2.0",
@@ -25,6 +26,8 @@ dev = [
     "pytest>=8",
     "pytest-asyncio>=0.23",
 ]
+# The ACP transport is packages/corvidae-acp, part of every install; the SDK it
+# imports is only here.
 acp = [
     "agent-client-protocol>=0.12.1,<0.13",
 ]
@@ -113,7 +116,6 @@ corvidae = "corvidae.main:corvidae"
 serve = "corvidae.commands.serve:serve_command"
 scaffold = "corvidae.scaffold:scaffold_command"
 redact = "corvidae.commands.redact:redact_command"
-acp = "corvidae.channels.acp:acp_command"
 
 [project.entry-points.corvidae]
 persistence = "corvidae.persistence:PersistencePlugin"
@@ -123,7 +125,6 @@ file_tools = "corvidae.tools:FileToolsPlugin"
 web_tools = "corvidae.tools:WebToolsPlugin"
 web = "corvidae.channels.web:WebPlugin"
 webhook = "corvidae.channels.webhook:WebhookPlugin"
-acp = "corvidae.channels.acp:AcpPlugin"
 task = "corvidae.task:TaskPlugin"
 subagent = "corvidae.tools.subagent:SubagentPlugin"
 fork = "corvidae.tools.fork_tool:ForkToolPlugin"
@@ -221,4 +222,5 @@ corvidae-cli = { workspace = true }
 corvidae-zulip = { workspace = true }
 corvidae-irc = { workspace = true }
 corvidae-signal = { workspace = true }
+corvidae-acp = { workspace = true }
 corvidae-alignment = { workspace = true }
