@@ -8,6 +8,7 @@ dependencies = [
     "apluggy @ git+https://github.com/schuyler/apluggy.git@main",
     "click>=8.0",
     "corvidae-cli",
+    "corvidae-zulip",
     "jsonschema>=4.0",
     "ddgs>=9.0",
     "mcp>=2.0",
@@ -120,7 +121,6 @@ file_tools = "corvidae.tools:FileToolsPlugin"
 web_tools = "corvidae.tools:WebToolsPlugin"
 irc = "corvidae.channels.irc:IRCPlugin"
 signal = "corvidae.channels.signal:SignalPlugin"
-zulip = "corvidae.channels.zulip:ZulipPlugin"
 web = "corvidae.channels.web:WebPlugin"
 webhook = "corvidae.channels.webhook:WebhookPlugin"
 acp = "corvidae.channels.acp:AcpPlugin"
@@ -218,4 +218,5 @@ corvidae-planning = { workspace = true }
 corvidae-whatsapp = { workspace = true }
 corvidae-discord = { workspace = true }
 corvidae-cli = { workspace = true }
+corvidae-zulip = { workspace = true }
 corvidae-alignment = { workspace = true }

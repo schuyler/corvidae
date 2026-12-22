@@ -13,7 +13,7 @@ import logging
 
 import pytest
 
-from corvidae.channels.zulip import CURSOR_FILE, ZulipPlugin
+from corvidae_zulip.plugin import CURSOR_FILE, ZulipPlugin
 
 
 @pytest.fixture

@@ -21,6 +21,7 @@ members = [
     "corvidae-timepiece",
     "corvidae-vision",
     "corvidae-whatsapp",
+    "corvidae-zulip",
     "cross-channel-send",
     "github-webhook",
     "goals-notify",
@@ -537,6 +538,7 @@ dependencies = [
     { name = "apluggy" },
     { name = "click" },
     { name = "corvidae-cli" },
+    { name = "corvidae-zulip" },
     { name = "ddgs" },
     { name = "jsonschema" },
     { name = "mcp" },
@@ -637,6 +639,7 @@ requires-dist = [
     { name = "corvidae-timepiece", marker = "extra == 'timepiece'", editable = "packages/corvidae-timepiece" },
     { name = "corvidae-vision", marker = "extra == 'vision'", editable = "packages/corvidae-vision" },
     { name = "corvidae-whatsapp", marker = "extra == 'whatsapp'", editable = "packages/corvidae-whatsapp" },
+    { name = "corvidae-zulip", editable = "packages/corvidae-zulip" },
     { name = "cross-channel-send", marker = "extra == 'cross-channel-send'", editable = "packages/cross-channel-send" },
     { name = "ddgs", specifier = ">=9.0" },
     { name = "emoji", marker = "extra == 'signal'", specifier = ">=2.14,<3" },
@@ -808,6 +811,17 @@ requires-dist = [{ name = "corvidae", editable = "." }]
 name = "corvidae-whatsapp"
 version = "0.1.0"
 source = { editable = "packages/corvidae-whatsapp" }
+dependencies = [
+    { name = "corvidae" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "corvidae", editable = "." }]
+
+[[package]]
+name = "corvidae-zulip"
+version = "0.1.0"
+source = { editable = "packages/corvidae-zulip" }
 dependencies = [
     { name = "corvidae" },
 ]

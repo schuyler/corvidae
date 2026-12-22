@@ -364,7 +364,7 @@ def _register_cases():
     """(id, plugin factory, transport, scope, shipped names) for every
     transport that ships a register."""
     from corvidae.channels.signal import SignalPlugin
-    from corvidae.channels.zulip import ZulipPlugin
+    from corvidae_zulip import ZulipPlugin
 
     return [
         pytest.param(_irc_plugin, "irc", "#lex", ("chat", "irc"), id="irc"),

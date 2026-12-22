@@ -1,7 +1,7 @@
 # Zulip transport requirements
 
-What must be true of `corvidae/channels/zulip.py`. This is the Zulip entry that
-`docs/prd.md` §3.2 would carry, kept here instead: by the owner's decision on
+What must be true of this package's transport (`corvidae_zulip/plugin.py`).
+This is the Zulip entry that `docs/prd.md` §3.2 would carry, kept here instead: by the owner's decision on
 #640, Zulip is exempt from PRD updates, and `docs/prd.md` is not edited for it.
 Everything in the PRD's §3.2 contract (items 1 to 10) still applies; this file
 adds what is specific to Zulip and says where each requirement comes from.

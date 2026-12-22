@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "corvidae-zulip"
+version = "0.1.0"
+description = "Zulip transport for corvidae, over Zulip's REST event-queue API"
+requires-python = ">=3.13"
+dependencies = [
+    "corvidae",
+]
+
+[tool.uv.sources]
+corvidae = { workspace = true }
+
+[project.entry-points.corvidae]
+zulip = "corvidae_zulip:ZulipPlugin"

@@ -4845,11 +4845,11 @@ can add and remove its own reaction on the triggering message, see
 scope in both directions — see **Attachments** above for the inbound rules and
 `send_attachment` for the outbound one.
 
-### Zulip (`channels/zulip.py`)
+### Zulip (`packages/corvidae-zulip`)
 
-`ZulipPlugin` — Zulip transport over Zulip's REST event-queue API. It logs in as a bot user and talks in 1:1 DMs, group DMs and channels. There is no SDK and no extra: five endpoints over aiohttp (`GET /users/me`, `POST /register`, `GET /events`, `POST /messages`, `POST /typing`). Creating the bot and finding ids are in [zulip-ops.md](zulip-ops.md); the keys are in [configuration.md](configuration.md#zulip--zulip-transport). It lives in the kernel next to the other transports, by the owner's decision on #640, not as a package.
+`ZulipPlugin` — Zulip transport over Zulip's REST event-queue API. It logs in as a bot user and talks in 1:1 DMs, group DMs and channels. There is no SDK and no extra: five endpoints over aiohttp (`GET /users/me`, `POST /register`, `GET /events`, `POST /messages`, `POST /typing`). Creating the bot and finding ids are in [zulip-ops.md](zulip-ops.md); the keys are in [configuration.md](configuration.md#zulip--zulip-transport). It is its own distribution, `corvidae-zulip` (`corvidae_zulip/plugin.py`), which the root `corvidae` package depends on, so a bare `uv sync` includes it. It imports the shared transport helpers from `corvidae/` (`corvidae.channels.split`, `corvidae.channels.stale`, `corvidae.channels._registers`), and its `zulip_group.md` register fragment ships with the other fragments in `corvidae/channels/registers/`.
 
-The requirements live in [`corvidae/channels/zulip-requirements.md`](../corvidae/channels/zulip-requirements.md), not in the PRD: Zulip is exempt from PRD updates by the owner's decision on #640.
+The requirements live in the package's [`README.md`](../packages/corvidae-zulip/README.md), not in the PRD: Zulip is exempt from PRD updates by the owner's decision on #640.
 
 With no `zulip:` block the plugin loads, resolves its registry dependency and does nothing else: no session, no tasks, nothing logged above DEBUG. A malformed block raises in `on_init` naming the field (`zulip.<key>`) and what is accepted. All validation runs before anything is stored, so a failed init leaves the plugin inert and not half-configured.
 
@@ -4878,7 +4878,7 @@ The trace-to-topic map is keyed `(channel scope, trace id)`, so a send on one st
 
 `send_thinking` and `send_tool_status` are not overridden, so reasoning and tool traffic never reach Zulip.
 
-**Testing.** There is no local Zulip server to run in `harness/`, so this transport has no end-to-end harness test (PRD §3.2 item 9). `tests/test_zulip_plugin.py` runs the real client against an aiohttp server on loopback that implements the five endpoints, with scripted failures, so request encoding, Basic auth, 429 and `BAD_EVENT_QUEUE_ID` are exercised for real. What it cannot show is a real server's behaviour. Everything taken from Zulip's API documentation and not observed is listed in [`zulip-requirements.md`](../corvidae/channels/zulip-requirements.md#taken-from-the-documentation-not-observed).
+**Testing.** There is no local Zulip server to run in `harness/`, so this transport has no end-to-end harness test (PRD §3.2 item 9). `tests/test_zulip/test_zulip_plugin.py` runs the real client against an aiohttp server on loopback that implements the five endpoints, with scripted failures, so request encoding, Basic auth, 429 and `BAD_EVENT_QUEUE_ID` are exercised for real. What it cannot show is a real server's behaviour. Everything taken from Zulip's API documentation and not observed is listed in [the package README](../packages/corvidae-zulip/README.md#taken-from-the-documentation-not-observed).
 
 **Known limits.** No attachments (an upload is the link Zulip put in the text), no edits or deletes, one organisation per block, no catch-up after a lost queue, and a plain split that can cut a Markdown code fence across two messages (`shortcut:` upgrade to a fence-aware split, as Discord has, if seen).
 
@@ -5932,6 +5932,9 @@ packages/corvidae-cli/         # in the base install: CLIPlugin and the corvidae
 
 packages/corvidae-discord/     # the discord extra: DiscordPlugin (discord.py gateway transport)
 └── corvidae_discord/plugin.py
+
+packages/corvidae-zulip/       # in the base install: ZulipPlugin (Zulip REST transport)
+└── corvidae_zulip/plugin.py
 
 packages/corvidae-cognition/   # the cognition extra (docs/cognition.md)
 ├── pyproject.toml        # distribution corvidae-cognition; its entry points

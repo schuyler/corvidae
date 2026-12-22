@@ -541,7 +541,7 @@ class TestTransportDefaults:
         [("corvidae.channels.irc", "IRCPlugin"),
          ("corvidae.channels.signal", "SignalPlugin"),
          ("corvidae_discord", "DiscordPlugin"),
-         ("corvidae.channels.zulip", "ZulipPlugin")],
+         ("corvidae_zulip", "ZulipPlugin")],
     )
     def test_messaging_transports(self, module, name):
         cls = getattr(pytest.importorskip(module), name)

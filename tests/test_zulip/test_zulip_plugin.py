@@ -1,4 +1,4 @@
-"""Tests for corvidae.channels.zulip.ZulipPlugin (#640).
+"""Tests for corvidae_zulip.ZulipPlugin (#640).
 
 No mocks of the HTTP client: the plugin talks to a real aiohttp server on
 loopback (``FakeZulip``) that speaks the slice of the Zulip REST API the
@@ -13,7 +13,7 @@ Decisions this file pins (see the ticket, #640):
 * scope is ``zulip:<stream_id>`` / ``zulip:dm:<user ids>``: ids, never names
   (PRD principle 10); the topic is a label and reply routing, not a key;
 * a lost event queue is re-registered and the gap is logged, not replayed;
-* the transport lives in the kernel (``corvidae/channels/zulip.py``).
+* the transport lives in ``packages/corvidae-zulip``.
 """
 
 from __future__ import annotations
@@ -31,10 +31,10 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-import corvidae.channels.zulip as zmod
+import corvidae_zulip.plugin as zmod
 from corvidae.channel import Channel, ChannelRegistry
 from corvidae.channels._registers import shipped_register
-from corvidae.channels.zulip import ZulipPlugin
+from corvidae_zulip.plugin import ZulipPlugin
 from corvidae.hooks import (
     TransportPlugin,
     _check_hook_arg_binding,
@@ -739,10 +739,12 @@ class TestConfig:
 
     def test_entry_point_is_registered(self):
         """Without the entry point the plugin is never loaded, silently."""
-        root = Path(__file__).resolve().parent.parent
-        data = tomllib.loads((root / "pyproject.toml").read_text())
+        root = Path(__file__).resolve().parent.parent.parent
+        data = tomllib.loads(
+            (root / "packages/corvidae-zulip/pyproject.toml").read_text()
+        )
         eps = data["project"]["entry-points"]["corvidae"]
-        assert eps["zulip"] == "corvidae.channels.zulip:ZulipPlugin"
+        assert eps["zulip"] == "corvidae_zulip:ZulipPlugin"
 
     async def test_hook_arg_binding(self):
         """No hookimpl gives a defaulted parameter to a required hook arg
@@ -2152,7 +2154,7 @@ class TestTopicRouting:
             channel = h.registry.get("zulip:7")
             # The agent loop's order: the response hook, then the send.
             with patch(
-                "corvidae.channels.zulip.final_was_unsent", return_value=False
+                "corvidae_zulip.plugin.final_was_unsent", return_value=False
             ):
                 await h.plugin.on_agent_response(
                     channel=channel,
@@ -2189,7 +2191,7 @@ class TestTopicRouting:
             alpha_trace = traces["first in alpha"]
             channel = h.registry.get("zulip:7")
             with patch(
-                "corvidae.channels.zulip.final_was_unsent", return_value=True
+                "corvidae_zulip.plugin.final_was_unsent", return_value=True
             ):
                 await h.plugin.on_agent_response(
                     channel=channel,
@@ -2261,7 +2263,7 @@ class TestTopicRouting:
 
     async def test_progress_text_goes_to_the_turns_topic(self, fast_typing):
         """OutboundProgress carries no trace, so the topic comes from the
-        attribution the kernel sets around the turn."""
+        attribution the loop sets around the turn."""
         from corvidae.attribution import reset_attribution, set_attribution
 
         h = await _start()
@@ -2312,7 +2314,7 @@ class TestTopicRouting:
             )
             stops = [t["topic"] for t in h.server.typing if t["op"] == "stop"]
             assert set(stops) == {"alpha", "beta"}, stops
-            # Both notices ran until the final (zulip-requirements 33): the
+            # Both notices ran until the final (README requirement 33): the
             # release is channel-wide, so beta's stop is not premature, it is
             # this turn's - and no reply will ever go to beta, because one
             # final answers the burst. Every stop comes after the send.

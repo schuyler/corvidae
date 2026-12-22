@@ -6,7 +6,7 @@ default only reacts when it is mentioned; a 1:1 DM always reaches it.
 Only allowlisted Zulip user ids may drive the agent.
 
 There is no SDK: the transport speaks five endpoints over aiohttp, which the
-kernel already depends on (``GET /users/me``, ``POST /register``,
+base install already has (``GET /users/me``, ``POST /register``,
 ``GET /events``, ``POST /messages``, ``POST /typing``), so there is no extra
 to install.
 
@@ -99,7 +99,7 @@ def _current_trace_id() -> Optional[str]:
     """The trace of the turn running now, or None outside one.
 
     ``OutboundProgress`` carries no trace id, so a progress line's topic comes
-    from the attribution the kernel sets around the turn. Anything unexpected in
+    from the attribution the loop sets around the turn. Anything unexpected in
     that dict is read as "no trace": a progress line is not worth raising over.
     """
     attribution = get_attribution()
@@ -1689,7 +1689,7 @@ class ZulipPlugin(TransportPlugin):
         outstanding slots (the final reply still owes them).
 
         ``OutboundProgress`` carries no trace id, so the turn's is read from the
-        attribution the kernel sets around it — the same source the Discord
+        attribution the loop sets around it — the same source the Discord
         reaction tools use. Without it the text still goes out, to the newest
         topic, which is what every reply used to do.
         """
