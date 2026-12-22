@@ -56,7 +56,8 @@ class ForkToolPlugin(CorvidaePlugin):
     (via ``Agent.channel_system_prompt``), not a generic subagent prompt. The
     fork runs the subagent's multi-turn loop with the full tool set (minus the
     fork tool itself; nesting is bounded by tools.max_agent_depth) and is enqueued as a background
-    Task, result delivered via TaskPlugin -> on_notify -> Agent.
+    Task; its result arrives as a notification on the calling channel
+    (TaskPlugin -> on_notify -> Agent).
 
     Depends on "llm" (shared client), "tools" (registry), and "agent"
     (the system prompt).
@@ -191,10 +192,12 @@ class ForkToolPlugin(CorvidaePlugin):
                 reset_attribution(attribution_token)
             return strip_thinking(result)
 
+        # The calling tool call is already answered by the confirmation this
+        # tool returns; a second result for one call id never reaches the
+        # model (#1498), so the result is delivered as a notification.
         fork_task = Task(
             work=work,
             channel=channel,
-            tool_call_id=ctx.tool_call_id,
             description=f"fork: {task[:80]}",
         )
         await task_queue.enqueue(fork_task)

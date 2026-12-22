@@ -894,7 +894,6 @@ class MyPlugin:
             task = Task(
                 work=work,
                 channel=_ctx.channel,
-                tool_call_id=_ctx.tool_call_id,
                 description=instructions[:80],
             )
             await _ctx.task_queue.enqueue(task)
@@ -907,6 +906,8 @@ class MyPlugin:
 - `channel: Channel | None` — the channel this tool call is executing on
 - `tool_call_id: str` — the LLM-assigned call ID for this invocation
 - `task_queue: TaskQueue | None` — the task queue (None if TaskPlugin is not registered)
+
+The example returns before its background work finishes, so it has already answered its call: the `Task` carries no call id, and its result arrives as a notification on the channel.
 
 ## Avoid blocking the event loop
 
@@ -2304,7 +2305,7 @@ Registered by `SubagentPlugin` (entry point name: `subagent`).
 
 | Tool | Parameters | What it does |
 |------|------------|--------------|
-| `subagent` | `instructions: str`, `description: str`, `_ctx: ToolContext` | Enqueues a background task that runs a full agent loop with `instructions` as its prompt. Returns immediately with the enqueued task ID. Results are delivered via `on_notify` when the task completes. |
+| `subagent` | `instructions: str`, `description: str`, `_ctx: ToolContext` | Enqueues a background task that runs a full agent loop with `instructions` as its prompt. Returns immediately with the enqueued task ID. The final report is delivered as a notification on the calling channel when the task completes. |
 
 `subagent` requires `ToolContext` (injected automatically — not an LLM parameter). It excludes itself from the subagent's tool registry; nesting through other tools is bounded by `tools.max_agent_depth`. The subagent calls the model as the `subagent` stage, a `chat` stage, so it uses `llm.stages.subagent`, else the default chat profile (`llm.profiles.main` by default).
 

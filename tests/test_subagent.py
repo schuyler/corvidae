@@ -246,24 +246,6 @@ class TestLaunchWithMockedDependencies:
         enqueued_task = task_queue.enqueue.call_args[0][0]
         assert enqueued_task.channel is channel
 
-    async def test_launch_enqueued_task_has_correct_tool_call_id(self):
-        """The enqueued Task carries the tool_call_id from ctx."""
-        plugin = await _make_started_plugin()
-
-        channel = _make_channel()
-        task_queue = MagicMock(spec=TaskQueue)
-        task_queue.enqueue = AsyncMock()
-
-        ctx = ToolContext(
-            channel=channel,
-            tool_call_id="call-007",
-            task_queue=task_queue,
-        )
-        await plugin._launch("do something", "desc", ctx)
-
-        enqueued_task = task_queue.enqueue.call_args[0][0]
-        assert enqueued_task.tool_call_id == "call-007"
-
 
 # ---------------------------------------------------------------------------
 # TestLLMClientLifecycle

@@ -2021,9 +2021,11 @@ takes the name and `untrusted` from the record, then the window's call row
 for `target`; with the call row gone it returns the record's name, `untrusted`
 and no target. The record is removed in `_process_queue_item` where the
 `_queued_tool_results` entry is discarded, after `on_notify` computed the
-metadata. A second delivery for the same id (a subagent's confirmation, then
-its result) processed after the first finds no record: its name comes from the window and it is not
-stamped, so the rule is one: declared at dispatch, or not fenced. Kernel error
+metadata. A repeat delivery enqueued after the first result for its id has
+been processed, or one for a call the previous process dispatched (the restart
+plugin's result after a restart), finds no record: its name comes from the
+window and it is not stamped, so the rule is one: declared at dispatch, or not
+fenced. Kernel error
 text for a declared tool (refusal, timeout, task unavailable) is stamped and
 fenced too.
 
@@ -2119,10 +2121,12 @@ the task's `[Task <id>] <result>`, so the prefix counts toward the cap and is
 in the file.
 
 A task that answers no tool call has no `tool_call_id`, so the Agent does not
-cut it. No task the tree enqueues is one: `subagent` and the Agent's own tool
-dispatch pass their call's id, `task_pipeline` runs inline inside its own
-call, and the cognition plugins' tasks are `deliver=False`. The path is for a
-plugin outside the tree that enqueues `Task(work, channel)` with the defaults.
+cut it. The background tasks of `subagent` and `fork` are such tasks: the
+call is answered by the confirmation the tool returns, so the final report
+is a result with no call to answer. The Agent's own tool dispatch passes its
+call's id, `task_pipeline` runs inline inside its own call, and the cognition
+plugins' tasks are `deliver=False`. A plugin outside the tree that enqueues
+`Task(work, channel)` with the defaults takes the same path.
 `TaskPlugin._on_task_complete` cuts such a result as the plugin that sends the
 notification (#744, PRD §3.3.11): it calls `spill.notify([channel],
 source="task", ..., limit=tools.max_result_chars)`, read from the tool
@@ -3724,10 +3728,14 @@ Declares `depends_on = {"llm", "tools"}`.
    `work` coroutine that calls `run_agent_loop` with `channel` and `task_queue`
    from `_ctx` (enabling the subagent to enqueue nested tasks), then strips
    thinking from the result.
-5. Wraps `work` in a `Task` with `tool_call_id` from `_ctx`, enqueues it on
-   `ctx.task_queue`.
-6. Returns immediately; result is delivered via `TaskPlugin → on_notify →
-   Agent` (same path as all other tasks).
+5. Wraps `work` in a `Task` with no `tool_call_id` and enqueues it on
+   `ctx.task_queue`. The confirmation the tool returns is the call's one
+   result.
+6. Returns the confirmation immediately. When the background task finishes,
+   `TaskPlugin` delivers its final report on the calling channel as a
+   notification (`[Task <task id>] <result>`, `role: system`), cut and spilled
+   at `tools.max_result_chars`, and the arrival starts a model turn. No second
+   `completed` status event is sent for the launching call.
 
 ### LLM configuration
 

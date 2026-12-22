@@ -630,10 +630,11 @@ result), so a result of a tool no plugin declares is unfenced unless it acts on
 another channel. Result rows stored before #557 carry no flag and stay
 unfenced on reload. Unfenced today:
 `search_memory` results, which are the agent's own record summaries but can
-paraphrase text that was untrusted when it first arrived; the results inside a
-subagent's own loop, which reach the subagent's model with no frame; and the
-subagent's final report to the main model, which can repeat what the
-subagent read. The header names the spill source for a read-back when the log
+paraphrase text that was untrusted when it first arrived; and the results
+inside a subagent's own loop, which reach the subagent's model with no frame.
+The final report of a `subagent` or `fork` reaches the main model as a
+notification, under the notification header and inside the payload fence. The
+header names the spill source for a read-back when the log
 still holds the row that cut it (#576), cleaned like any header value, and
 fenced rows are costed by the estimator at their rendered size — header and
 fence included — so a long run of them cannot undercount the window against

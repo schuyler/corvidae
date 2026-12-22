@@ -267,7 +267,8 @@ class SubagentPlugin(CorvidaePlugin):
         Retrieves ToolCollectionPlugin to read tool_registry and max_result_chars,
         excludes the subagent tool from the set, uses the shared subagent-stage client
         from LLMPlugin, and enqueues the task. Returns immediately; the result
-        is delivered via TaskPlugin -> on_notify -> Agent.
+        arrives as a notification on the calling channel
+        (TaskPlugin -> on_notify -> Agent).
 
         Args:
             instructions: The user-provided instructions for the subagent.
@@ -370,10 +371,12 @@ class SubagentPlugin(CorvidaePlugin):
                 reset_attribution(attribution_token)
             return strip_thinking(result)
 
+        # The calling tool call is already answered by the confirmation this
+        # tool returns; a second result for one call id never reaches the
+        # model (#1498), so the result is delivered as a notification.
         task = Task(
             work=work,
             channel=channel,
-            tool_call_id=ctx.tool_call_id,
             description=description,
         )
         await task_queue.enqueue(task)

@@ -54,8 +54,8 @@ class Task:
         channel: Channel to deliver results to.
         task_id: Unique identifier (auto-generated 12-char hex).
         created_at: Unix timestamp of creation.
-        tool_call_id: LLM tool call ID for deferred result delivery.
-            None if not triggered by a tool call.
+        tool_call_id: The tool call this task's result answers; None when it
+            answers none, and a delivered result then arrives as a notification.
         description: Human-readable label for status display.
         ctx: contextvars.Context captured at Task creation time (i.e. in
             the enqueuing caller's context). The worker runs the work
