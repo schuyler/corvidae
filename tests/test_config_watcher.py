@@ -803,10 +803,21 @@ async def test_reload_with_unknown_channel_key_changes_nothing(tmp_path, caplog)
                for m in errors), errors
 
 
-async def test_reload_with_removed_daemon_key_is_rejected(tmp_path, caplog):
-    """R12: _reload_config rejects a reload that carries a removed daemon
-    idle key: it logs the key, leaves agent_defaults alone and dispatches
-    nothing."""
+@pytest.mark.parametrize(
+    "daemon_yaml,expected",
+    [
+        ("idle_cooldown_seconds: 30", ["daemon.idle_cooldown_seconds", "delete the key"]),
+        ("idle_poll_interval: 30", ["daemon.idle_poll_interval", "delete the key"]),
+        ("idle_interval: soon", ["daemon.idle_interval", "'soon'", "positive number of seconds"]),
+        ("idle_interval: 0", ["daemon.idle_interval", "got 0", "positive number of seconds"]),
+    ],
+)
+async def test_reload_with_bad_daemon_idle_key_is_rejected(
+    tmp_path, caplog, daemon_yaml, expected
+):
+    """_reload_config rejects a reload that carries a removed daemon idle
+    key or a bad daemon.idle_interval: it logs the key and the remedy,
+    leaves agent_defaults alone and dispatches nothing."""
     from corvidae.channel import ChannelRegistry
     from corvidae.config_watcher import ConfigWatcherPlugin
 
@@ -814,7 +825,7 @@ async def test_reload_with_removed_daemon_key_is_rejected(tmp_path, caplog):
     config_file.write_text(
         "llm:\n  providers:\n    main: {base_url: http://localhost}\n  profiles:\n    main: {model: m}\n"
         "agent:\n  max_turns: 10\n"
-        "daemon:\n  idle_cooldown_seconds: 30\n"
+        f"daemon:\n  {daemon_yaml}\n"
     )
 
     registry = ChannelRegistry({"reasoning_history": "drop"})
@@ -849,7 +860,8 @@ async def test_reload_with_removed_daemon_key_is_rejected(tmp_path, caplog):
     assert registry.agent_defaults == {"reasoning_history": "drop"}
     # The log names the removed key so the operator can delete it.
     assert any(r.levelno >= logging.ERROR for r in caplog.records)
-    assert "idle_cooldown_seconds" in caplog.text
+    for text in expected:
+        assert text in caplog.text
 
 
 async def test_config_watcher_rejects_config_without_llm_main(tmp_path, caplog):

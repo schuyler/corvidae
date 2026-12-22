@@ -42,9 +42,6 @@ Features `agent.py` imports and calls on the dispatch path:
   a framed context row. The loop calls it before each model call except a
   retried turn's and an in-turn re-run's, at the end of each item, and for a
   held notification's text.
-- `idle`: tracks which channels are quiet and signals plugins. The loop reports
-  activity at admission and settling at the end of each item, and reads nothing
-  back.
 - `spill`: cuts an over-long tool result or notification and writes the full
   text to a file. The loop calls it for every tool result over the cap.
 - `provenance`: what the loop observed about an item, stored with its row and
@@ -104,8 +101,8 @@ Hooks slated to leave `hooks.py`, since only one component can answer each:
 Guarantees of the contract, and of PRD principle 1, that the code does not
 meet. The list is not complete, and nothing depends on it being so.
 
-- PRD principle 1: the runtime registers `registry`, `clock`, `idle` and
-  `spill` itself. None of them loads from an entry point, naming one in
+- PRD principle 1: the runtime registers `registry`, `clock` and `spill`
+  itself. None of them loads from an entry point, naming one in
   `plugins.disabled` leaves it loaded without a warning, and
   `plugins.replace` refuses them. The code calls them kernel objects; the
   contract names none of their files.

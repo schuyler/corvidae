@@ -482,6 +482,11 @@ class TestAgentMaxToolResultChars:
         tools_plugin.max_result_chars = 9999
         pm.register(tools_plugin, name="tools")
 
+        from fake_clock import install_kernel_clock
+
+
+        install_kernel_clock(pm)
+
         plugin = Agent(pm)
         pm.register(plugin, name="agent")
 

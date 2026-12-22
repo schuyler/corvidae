@@ -61,7 +61,7 @@ async def rig(tmp_path):
 
     async def build(*, spill: bool = True, limit: int = LIMIT, spill_dir: Path | None = None):
         pm = create_plugin_manager()
-        clock, _ = install_kernel_clock(pm, started=False)
+        clock = install_kernel_clock(pm)
         clocks.append(clock)
         directory = spill_dir or tmp_path / "spill"
         config = {"_base_dir": tmp_path, "tools": {"max_result_chars": limit},

@@ -105,9 +105,10 @@ covering it (45 s plus 120 s of LLM slack), and for `last_run` to advance
 (60 + 30 + 30 s). It then sends one line with `QUIET_TOKEN_B` and restarts
 the daemon at once, sending nothing afterwards, and waits for the watermark
 and a covering `memory` row for that tail. The verdict does not depend on
-how long the restart takes: consolidation falls due at the last message
-time plus 45 s whichever process is running, so the probe requires the
-restart to begin early enough (`t_stop + 3 + 10 < last_ts + 45`) that the
+how long the restart takes: consolidation runs at the first `on_idle` tick
+(every `daemon.idle_interval`, 30 s by default, while no channel has work)
+once the last message is 45 s old, whichever process is running, so the
+probe requires the restart to begin early enough (`t_stop + 3 + 10 < last_ts + 45`) that the
 old process cannot have consolidated; otherwise it fails as inconclusive.
 Last, `message_log` must hold no `user` or `assistant` rows during either
 silent stretch (system, CONTEXT and tool rows are ignored; a consolidation

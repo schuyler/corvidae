@@ -133,19 +133,16 @@ def pm():
 
 @pytest_asyncio.fixture
 async def kernel_clock(pm):
-    """A FakeClock registered as "clock" plus a started IdleTracker as "idle".
+    """A FakeClock registered as "clock".
 
-    Yields ``(clock, idle)``. Teardown stops the tracker and closes the
-    clock so no timer task outlives the test. The import is deferred so a
-    broken kernel clock fails the tests that use it, not collection of the
-    whole suite.
+    Teardown closes the clock so no timer task outlives the test. The import
+    is deferred so a broken kernel clock fails the tests that use it, not
+    collection of the whole suite.
     """
     from fake_clock import install_kernel_clock
 
-    clock, idle = install_kernel_clock(pm)
-    yield clock, idle
-    # Stop the tracker first, then cancel any timer still live.
-    idle.stop()
+    clock = install_kernel_clock(pm)
+    yield clock
     await clock.close()
 
 

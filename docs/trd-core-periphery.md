@@ -120,7 +120,7 @@ is written.
 
 | Entry-point name | Role | Depends on |
 |---|---|---|
-| `core` | A `TransportPlugin` that owns `core:*` channels. Registers the core's channel at startup, receives idle events, serves the observables, mints uids, and registers `hold_queue` and `resume_queue` (TRD §8.3). | `registry`, `idle`, `llm` |
+| `core` | A `TransportPlugin` that owns `core:*` channels. Registers the core's channel at startup, implements `on_idle`, serves the observables, mints uids, and registers `hold_queue` and `resume_queue` (TRD §8.3). | `registry`, `clock`, `llm`; optional `persistence` |
 | `periphery` | Supplies peripheral settings and prompt sections, the `escalate` tool, the pre-model checks, prompt revisions. | `core`, `registry` |
 | `forks` | Long-lived forks: fork channels, the fork record, joins, blocking, routing, pass-through. | `core`, `registry` |
 | `slots` | The slot-management plugin: lease order, paging, saved slot files. | `core`, `llm`; #366 |
@@ -408,9 +408,9 @@ Task completions and scheduler firings keep the origins they have.
 
 ### 5.3 Idle (§3.1.2, principle 20, open question 20)
 
-`core` registers `idle.watch_system(after, ...)` as the heartbeat does
-(`heartbeat.py`, `on_start`). On firing it enqueues one `idle`
-notification on the core's channel, made of:
+`core` implements `on_idle` as the heartbeat does (`heartbeat.py`): at a
+firing, once nothing has been logged and no idle beat sent for `after`
+seconds, it enqueues one `idle` notification on the core's channel, made of:
 
 1. new memories since the last beat from `core:` channels; the
    peripherals' come by the digest (TRD §10.5);
@@ -421,8 +421,8 @@ notification on the core's channel, made of:
 Open goals are not repeated; they are in the goal block (TRD §10.1). The
 diff state is the heartbeat's, moved to
 `corvidae_cognition/idle_beat.py` and imported by both plugins. The
-repeat while the system stays idle is the idle tracker's
-(`corvidae/idle.py`).
+repeat while the system stays idle comes from the loop firing `on_idle`
+on every tick of `daemon.idle_interval`.
 
 Base §3.7 Commitments routes dormant commitments and long-quiet
 relationships to the heartbeat as goal candidates. Nothing implements

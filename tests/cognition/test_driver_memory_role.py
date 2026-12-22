@@ -58,7 +58,7 @@ async def _start_daemon_plugins(state_dir: Path):
     config = _render("buster-memrole")
     config["_base_dir"] = state_dir
     pm = create_plugin_manager()
-    # Kernel clock and idle tracker MemoryPlugin.on_start resolves, and the
+    # Kernel clock MemoryPlugin.on_start resolves, and the
     # kernel's held-text store that admits what memory contributes (#1176).
     install_kernel_clock(pm)
     add_kernel_registry(pm)

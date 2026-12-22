@@ -227,6 +227,9 @@ async def test_agent_main_turn_client_is_the_default_chat_profile(monkeypatch):
     tools = ToolCollectionPlugin(pm)
     tools.registry = ToolRegistry()
     pm.register(tools, name="tools")
+    from fake_clock import install_kernel_clock
+
+    install_kernel_clock(pm)
     agent = Agent(pm)
     pm.register(agent, name="agent")
     plugin, posts = await start_llm_plugin(monkeypatch, llm, STAGES, pm=pm)

@@ -1703,7 +1703,7 @@ async def _spill_pm(tmp_path):
     from fake_clock import install_kernel_clock
 
     pm = create_plugin_manager()
-    clock, _ = install_kernel_clock(pm, started=False)
+    clock = install_kernel_clock(pm)
     spill = NotificationSpill()
     pm.register(spill, name="spill")
     await spill.on_init(pm=pm, config={"daemon": {"notification_spill_dir": str(tmp_path / "spill")}})

@@ -88,7 +88,7 @@ async def build(base, block, extra=()):
     ``base/state/notification-spill``.
     """
     pm, plugin, rec = create_plugin_manager(), WebhookNotifyPlugin(), Recorder()
-    install_kernel_clock(pm, started=False)
+    install_kernel_clock(pm)
     tools, agent = ToolCollectionPlugin(pm), inbox(pm)
     for name, p in [("webhook", WebhookPlugin()), ("registry", ChannelRegistry()),
                     ("tools", tools), ("readers", Readers()), ("spill", NotificationSpill()),

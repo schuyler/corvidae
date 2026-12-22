@@ -2254,8 +2254,8 @@ new reach for code, because the code was already installed and trusted
   the installed names.
 - **The target must subclass the bundled class,** which keeps a wrong-shaped
   object out of the slot but does not constrain what a subclass does.
-- **Kernel objects are not replaceable.** `registry`, `clock`, `idle` and
-  `spill` are registered by hand and a slot naming one stops startup.
+- **Kernel objects are not replaceable.** `registry`, `clock` and `spill`
+  are registered by hand and a slot naming one stops startup.
 - **A failed replacement falls back to the bundled plugin** at `ERROR`, so
   the daemon still boots; the `"plugins loaded"` line, the restart boot
   notice and the restart pre-flight all report it.

@@ -323,6 +323,9 @@ async def test_agent_start_copies_call_timeouts():
     tools.max_result_chars = 100_000
     tools.generation = 0
     tools.call_timeouts = ToolTimeouts(0.1)
+    from fake_clock import install_kernel_clock
+
+    install_kernel_clock(agent.pm)
     agent.pm.register(llm, name="llm")
     agent.pm.register(tools, name="tools")
     try:

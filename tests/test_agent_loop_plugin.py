@@ -95,6 +95,11 @@ class TestOnStart:
         tools_plugin.registry = ToolRegistry()
         pm.register(tools_plugin, name="tools")
 
+        from fake_clock import install_kernel_clock
+
+
+        install_kernel_clock(pm)
+
         plugin = Agent(pm)
         pm.register(plugin, name="agent")
 
@@ -143,6 +148,11 @@ class TestOnStart:
         pm.register(tools_plugin, name="tools")
         await tools_plugin.on_start(config=BASE_CONFIG)
 
+        from fake_clock import install_kernel_clock
+
+
+        install_kernel_clock(pm)
+
         plugin = Agent(pm)
         pm.register(plugin, name="agent")
 
@@ -181,6 +191,11 @@ class TestOnStart:
         tools_plugin = ToolCollectionPlugin(pm)
         tools_plugin.registry = ToolRegistry()
         pm.register(tools_plugin, name="tools")
+
+        from fake_clock import install_kernel_clock
+
+
+        install_kernel_clock(pm)
 
         plugin = Agent(pm)
         pm.register(plugin, name="agent")
@@ -221,6 +236,11 @@ class TestOnStart:
         tools_plugin = ToolCollectionPlugin(pm)
         tools_plugin.registry = ToolRegistry()
         pm.register(tools_plugin, name="tools")
+
+        from fake_clock import install_kernel_clock
+
+
+        install_kernel_clock(pm)
 
         plugin = Agent(pm)
         pm.register(plugin, name="agent")
@@ -268,6 +288,11 @@ class TestOnStart:
         tools_plugin = ToolCollectionPlugin(pm)
         tools_plugin.registry = ToolRegistry()
         pm.register(tools_plugin, name="tools")
+
+        from fake_clock import install_kernel_clock
+
+
+        install_kernel_clock(pm)
 
         plugin = Agent(pm)
         pm.register(plugin, name="agent")

@@ -1257,7 +1257,7 @@ def _servers(*names: str) -> dict:
 @pytest.fixture
 def sdk(kernel_clock):
     """Patch the MCP SDK entry points with a scripted _Sdk for the test."""
-    clock, _ = kernel_clock
+    clock = kernel_clock
     fake = _Sdk(clock)
     with (
         patch("mcp.client.stdio.stdio_client", side_effect=fake.stdio_client),
@@ -1566,7 +1566,7 @@ class TestRetryLoop:
         self, pm, kernel_clock, sdk
     ):
         """R1: with every server down, the loop reconnects past the first delay."""
-        clock, _ = kernel_clock
+        clock = kernel_clock
         plugin, tools = await _start_plugin(pm, _servers("a", "b"))
         try:
             assert plugin._servers == []
@@ -1602,7 +1602,7 @@ class TestRetryLoop:
 
     async def test_backoff_ladder(self, pm, kernel_clock, sdk):
         """R2: attempts land at 10, 30, 70, 150, 310, 610, 910 s."""
-        clock, _ = kernel_clock
+        clock = kernel_clock
         plugin, _ = await _start_plugin(pm, _servers("a"))
         try:
             start = clock.monotonic()
@@ -1615,7 +1615,7 @@ class TestRetryLoop:
 
     async def test_backoff_resets_after_a_reconnect(self, pm, kernel_clock, sdk):
         """R2: a round that reconnects something resets the delay to 10 s."""
-        clock, _ = kernel_clock
+        clock = kernel_clock
         plugin, _ = await _start_plugin(pm, _servers("a", "b"))
         try:
             await clock.advance(10)  # both fail; next delay 20
@@ -1632,7 +1632,7 @@ class TestRetryLoop:
         self, pm, kernel_clock, sdk, caplog
     ):
         """R3: the WARNING text names server, exception type and next delay."""
-        clock, _ = kernel_clock
+        clock = kernel_clock
         plugin, _ = await _start_plugin(pm, _servers("a"))
         try:
             caplog.clear()
@@ -1655,7 +1655,7 @@ class TestRetryLoop:
         self, pm, kernel_clock, sdk
     ):
         """R4: a tool call during an in-flight loop reconnect starts no second connect."""
-        clock, _ = kernel_clock
+        clock = kernel_clock
         sdk.up.add("good")
         plugin, _ = await _start_plugin(pm, _servers("good", "a"))
         try:
@@ -1690,7 +1690,7 @@ class TestRetryLoop:
 
     async def test_on_stop_while_loop_is_connecting(self, pm, kernel_clock, sdk):
         """R5: on_stop cancels a loop that is mid-connect, leaving no owner."""
-        clock, _ = kernel_clock
+        clock = kernel_clock
         plugin, _ = await _start_plugin(pm, _servers("a"))
         task = plugin._retry_task
         sdk.gate = asyncio.Event()  # never set: the connect hangs
@@ -1733,7 +1733,7 @@ class TestRetryLoop:
         self, pm, kernel_clock, sdk, caplog, monkeypatch
     ):
         """R6: config-error servers are skipped once, naming the key to fix."""
-        clock, _ = kernel_clock
+        clock = kernel_clock
         monkeypatch.delenv("NOPE_TOKEN", raising=False)
         config = {"mcp": {"servers": {
             "down": {"transport": "stdio", "command": "down"},
@@ -1984,7 +1984,7 @@ class TestRetryLoopSurvivesRebuildError:
     async def test_rebuild_registry_error_is_logged_and_loop_continues(
         self, pm, kernel_clock, sdk, caplog
     ):
-        clock, _ = kernel_clock
+        clock = kernel_clock
         plugin, tools = await _start_plugin(pm, _servers("a", "b"))
         try:
             async def boom() -> None:

@@ -1,10 +1,11 @@
-"""Memory's idle consolidation and retention run on the kernel clock (#165).
+"""Memory's idle consolidation and retention: on_idle and the kernel clock.
 
-Covers R1, R2, R4, R8 and R9a for the memory plugin. Every test drives a
-FakeClock and never sleeps real time (R7). After each ``advance`` the tests
-await ``memory.wait_for_background_tasks()`` before asserting, because
-``advance`` only waits for clock-recorded tasks and not for the tasks memory
-spawns through ``_spawn``. All times are whole seconds so sums are exact.
+The tests call ``memory.on_idle()`` as the loop's tick would and drive a
+FakeClock; nothing sleeps real time. Rows written through persist_message
+carry ``time.time()``, so tests that gate on a row's age stamp it relative
+to the fake clock with ``Env.stamp``. After each step the tests await
+``memory.wait_for_background_tasks()``, because ``advance`` only waits for
+clock-recorded tasks. All times are whole seconds so sums are exact.
 """
 
 import json
@@ -94,12 +95,11 @@ class StubClient:
 class Env:
     """Handles to the wired plugins a test needs."""
 
-    def __init__(self, memory, persistence, stub, clock, tracker, db, channel):
+    def __init__(self, memory, persistence, stub, clock, db, channel):
         self.memory = memory
         self.persistence = persistence
         self.stub = stub
         self.clock = clock
-        self.tracker = tracker
         self.db = db
         self.channel = channel
         self.t0 = clock.now()
@@ -115,6 +115,24 @@ class Env:
                 message_type=MessageType.MESSAGE,
             ))
         return rowids
+
+    async def stamp(self, age: float, channel_id: str | None = None) -> None:
+        """Make the channel's rows (all rows when None) ``age`` seconds old."""
+        if channel_id is None:
+            await self.db.execute(
+                "UPDATE message_log SET timestamp = ?", (self.clock.now() - age,)
+            )
+        else:
+            await self.db.execute(
+                "UPDATE message_log SET timestamp = ? WHERE channel_id = ?",
+                (self.clock.now() - age, channel_id),
+            )
+        await self.db.commit()
+
+    async def idle(self) -> None:
+        """Fire memory's on_idle as the loop's tick does, then let its tasks finish."""
+        await self.memory.on_idle()
+        await self.memory.wait_for_background_tasks()
 
     async def advance(self, seconds: float) -> None:
         """Advance the fake clock, then let memory's spawned tasks finish."""
@@ -177,9 +195,9 @@ async def make_env(retention_runs):
             pm.register(FakeForkAgent(set()), name="agent")
 
         # Kernel registry (consolidation resolves channels through it) and
-        # the fake clock with its idle tracker (#1180).
+        # the fake clock (#1180).
         add_kernel_registry(pm)
-        clock, tracker = install_kernel_clock(pm)
+        clock = install_kernel_clock(pm)
         cleanups.append(clock.close)
 
         memory = MemoryPlugin()
@@ -199,7 +217,7 @@ async def make_env(retention_runs):
         prior = MagicMock()
         prior.score = AsyncMock(return_value=0.7)
         memory.importance_prior = prior
-        return Env(memory, persistence, stub, clock, tracker, db, channel)
+        return Env(memory, persistence, stub, clock, db, channel)
 
     yield make
     for cleanup in reversed(cleanups):
@@ -207,79 +225,67 @@ async def make_env(retention_runs):
 
 
 # ---------------------------------------------------------------------------
-# Consolidation on per-channel idle (R1, R2)
+# Consolidation on on_idle
 # ---------------------------------------------------------------------------
 
 
-async def test_consolidates_tail_period_after_channel_settles(make_env):
-    """R1: a settled channel's tail is consolidated one period later, no traffic."""
+async def test_on_idle_consolidates_tail_once_period_old(make_env):
+    """A channel whose last logged message is a period old is consolidated
+    on on_idle; one second younger, it is not."""
     env = await make_env()
     cid = env.channel.id
-    env.tracker.note_activity(cid)
     rowids = await env.seed()
-    env.tracker.note_settled(cid)
 
-    await env.advance(PERIOD)
+    await env.stamp(PERIOD - 1)
+    await env.idle()
+    assert await env.memories() == []
 
+    await env.stamp(PERIOD)
+    await env.idle()
     assert await env.memories() == [(cid, rowids[-1])]
 
 
-async def test_no_consolidation_before_period(make_env):
-    """R1: nothing is consolidated until the full period has passed."""
+async def test_on_idle_reaches_history_only_channels_independently(make_env):
+    """Every channel in message_log is judged on its own last message: a
+    channel known only from history is reached, a recent one is not."""
+    env = await make_env()
+    old = Channel(transport="irc", scope="#history")
+    recent = Channel(transport="irc", scope="#recent")
+    old_rows = await env.seed(old)
+    await env.seed(recent)
+    await env.stamp(PERIOD, old.id)
+    await env.stamp(PERIOD - 1, recent.id)
+
+    await env.idle()
+
+    assert await env.memories() == [(old.id, old_rows[-1])]
+
+
+async def test_idle_consolidation_attempts_at_most_once_per_period(make_env):
+    """A quiet channel is tried once per period, not on every firing."""
     env = await make_env()
     cid = env.channel.id
-    env.tracker.note_activity(cid)
     await env.seed()
-    env.tracker.note_settled(cid)
+    await env.stamp(PERIOD)
+    calls = []
 
-    await env.advance(PERIOD - 1)
-    assert await env.memories() == []
+    async def record(channel_id):
+        calls.append(channel_id)
 
-    # One more second reaches the period, so the same setup does consolidate.
-    await env.advance(1)
-    assert len(await env.memories()) == 1
+    env.memory._on_channel_idle = record
 
+    await env.idle()
+    await env.clock.advance(PERIOD - 1)
+    await env.idle()
+    assert calls == [cid]
 
-async def test_traffic_elsewhere_does_not_delay_consolidation(make_env):
-    """R1: consolidation is keyed per channel; other channels' traffic is irrelevant."""
-    env = await make_env()
-    cid = env.channel.id
-    env.tracker.note_activity(cid)
-    rowids = await env.seed()
-    env.tracker.note_settled(cid)
-
-    # Another channel keeps the system busy right up to the period.
-    await env.advance(PERIOD // 2)
-    env.tracker.note_activity("irc:#other")
-    await env.advance(PERIOD // 2 - 1)
-    env.tracker.note_settled("irc:#other")
-    await env.advance(1)
-
-    assert await env.memories() == [(cid, rowids[-1])]
+    await env.clock.advance(1)
+    await env.idle()
+    assert calls == [cid, cid]
 
 
-async def test_restored_tail_consolidated_after_restart_without_traffic(make_env):
-    """R2: a tail seeded as quiet at boot is consolidated with no traffic at all."""
-    env = await make_env()
-    cid = env.channel.id
-    rowids = await env.seed()
-    # The last row is 30 s old; PersistencePlugin's start seeds the tracker from it.
-    await env.db.execute(
-        "UPDATE message_log SET timestamp = ?", (env.clock.now() - 30,)
-    )
-    await env.db.commit()
-    await env.persistence.on_init(pm=env.memory.pm, config=CONFIG)
-    await env.persistence.on_start(config=CONFIG)
-
-    await env.advance(PERIOD - 30 - 1)
-    assert await env.memories() == []
-
-    await env.advance(1)
-    assert await env.memories() == [(cid, rowids[-1])]
-
-
-async def test_restored_channel_at_watermark_spawns_nothing(make_env):
-    """R1: a quiet channel with nothing above the watermark spawns no consolidation."""
+async def test_quiet_channel_at_watermark_spawns_nothing(make_env):
+    """A quiet channel with nothing above the watermark spawns no consolidation."""
     env = await make_env()
     cid = env.channel.id
     rowids = await env.seed()
@@ -290,9 +296,8 @@ async def test_restored_channel_at_watermark_spawns_nothing(make_env):
 
     spawned = []
     env.memory._consolidate_range = lambda *a: spawned.append(a)
-    env.tracker.note_restored(cid, env.clock.now() - PERIOD)
-    await env.clock.advance(0)
-    await env.advance(PERIOD)
+    await env.stamp(PERIOD)
+    await env.idle()
 
     assert spawned == []
     assert len(env.stub.chat_calls) == chat_calls
@@ -300,11 +305,10 @@ async def test_restored_channel_at_watermark_spawns_nothing(make_env):
 
 
 async def test_repeat_does_not_double_spawn_inflight_consolidation(make_env):
-    """R1: a repeat firing while a consolidation runs spawns no second one."""
+    """A later firing while a consolidation runs spawns no second one."""
     import asyncio
 
     env = await make_env()
-    cid = env.channel.id
     await env.seed()
     gate = asyncio.Event()
     real = env.memory._consolidate_range
@@ -321,12 +325,13 @@ async def test_repeat_does_not_double_spawn_inflight_consolidation(make_env):
         return run()
 
     env.memory._consolidate_range = gated
-    env.tracker.note_restored(cid, env.clock.now() - PERIOD)
-    await env.clock.advance(0)
+    await env.stamp(PERIOD)
+    await env.memory.on_idle()
     assert len(spawned) == 1
 
-    # Two more repeats land while the first consolidation is still blocked.
+    # Two more periods pass while the first consolidation is still blocked.
     await env.clock.advance(PERIOD * 2)
+    await env.memory.on_idle()
     assert len(spawned) == 1
 
     gate.set()
@@ -341,7 +346,8 @@ async def test_repeat_does_not_double_spawn_inflight_consolidation(make_env):
 async def test_retention_runs_each_interval_without_traffic_or_scheduler(
     make_env, retention_runs,
 ):
-    """R4: retention runs every interval with no traffic and no scheduler loaded."""
+    """R4: retention runs every interval with no traffic and no scheduler
+    loaded, at the on_idle firing when it falls due."""
     env = await make_env()
     assert env.memory.pm.get_plugin("scheduler") is None
     # The startup check already ran the job once.
@@ -350,6 +356,7 @@ async def test_retention_runs_each_interval_without_traffic_or_scheduler(
 
     for k in range(1, 4):
         await env.advance(INTERVAL)
+        await env.idle()
         assert retention_runs == [env.t0 + j * INTERVAL for j in range(k + 1)]
 
 
@@ -359,41 +366,45 @@ async def test_retention_restart_within_interval_waits_for_due(make_env, retenti
     assert retention_runs == []
 
     await env.advance(INTERVAL - 1000 - 1)
+    await env.idle()
     assert retention_runs == []
 
     await env.advance(1)
+    await env.idle()
     assert retention_runs == [env.t0 + INTERVAL - 1000]
 
 
-async def test_retention_prefers_system_quiet(make_env, retention_runs):
-    """R9a: when due, retention waits for the system to be quiet RETENTION_QUIET_SECONDS."""
+async def test_retention_prefers_quiet_log(make_env, retention_runs):
+    """A due retention runs at the first on_idle once the newest logged
+    message is RETENTION_QUIET_SECONDS old, not before."""
     env = await make_env()
     retention_runs.clear()
-    # A busy channel keeps the system from being quiet at the due time.
-    env.tracker.note_activity("irc:#busy")
-    await env.advance(INTERVAL + 100)
+    await env.advance(INTERVAL)
     assert retention_runs == []
 
-    env.tracker.note_settled("irc:#busy")
-    await env.advance(59)
+    await env.seed()
+    await env.stamp(59)
+    await env.idle()
     assert retention_runs == []
 
-    await env.advance(1)
-    assert retention_runs == [env.t0 + INTERVAL + 160]
+    await env.stamp(60)
+    await env.idle()
+    assert retention_runs == [env.t0 + INTERVAL]
 
 
 async def test_retention_runs_by_max_delay_under_constant_traffic(
     make_env, retention_runs,
 ):
-    """R9a: activity every 5 s never quiets the system, yet retention runs by due + max_delay."""
+    """A message logged every 5 s never quiets the log, yet retention runs
+    by due + max_delay."""
     env = await make_env()
     retention_runs.clear()
     due = env.t0 + INTERVAL
+    await env.seed()
 
-    # Activity and settle every 5 s keep the system quiet time under 60 s.
     for _ in range((INTERVAL + MAX_DELAY) // 5 + 4):
-        env.tracker.note_activity("irc:#busy")
-        env.tracker.note_settled("irc:#busy")
+        await env.stamp(0)
+        await env.idle()
         await env.advance(5)
         if retention_runs:
             break
@@ -403,7 +414,7 @@ async def test_retention_runs_by_max_delay_under_constant_traffic(
 
 
 async def test_idle_upkeep_enqueues_no_turn(make_env, retention_runs):
-    """R8: consolidation and retention fire without queueing work or notifying.
+    """Consolidation and retention fire without queueing work or notifying.
 
     A fork is allowed, so this does not assert the LLM was never called.
     """
@@ -416,11 +427,10 @@ async def test_idle_upkeep_enqueues_no_turn(make_env, retention_runs):
     env = await make_env(pm=pm, db=db, persistence=persistence, channel=channel)
 
     try:
-        env.tracker.note_activity(channel.id)
         await env.seed()
-        env.tracker.note_settled(channel.id)
-        await env.advance(PERIOD)
-        await env.advance(INTERVAL - PERIOD)
+        await env.stamp(PERIOD)
+        await env.advance(INTERVAL)
+        await env.idle()
 
         # Both upkeep paths ran: one consolidation, and the startup plus due retention.
         assert len(await env.memories()) == 1
@@ -440,9 +450,8 @@ async def test_retention_write_failure_retries_at_bounded_rate(
 
     Guards the ``now + RETENTION_DB_RETRY_SECONDS`` floor: without it a
     ``last_run`` that never advances arms in the past and loops at zero delay.
-    The tracker starts at t0, so the system is not quiet (60 s) at first and
-    retention would not re-arm; the test first advances 60 s so the system is
-    already quiet, resets the counters, then counts over a clean window.
+    The log is empty, so every on_idle finds it quiet and runs a pending
+    retention at once; the test fires on_idle at every step.
     """
     attempts = []
 
@@ -471,15 +480,16 @@ async def test_retention_write_failure_retries_at_bounded_rate(
         channel=Channel(transport="irc", scope="#test"),
     )
 
-    # Get past the quiet period so retention is eligible to re-arm at once.
     await env.advance(60)
-    # Count only attempts and warnings from the now-quiet window.
+    await env.idle()
+    # Count only attempts and warnings from a clean window.
     attempts.clear()
     caplog.clear()
 
     # One second at a time, so a zero-delay retry loop would show as one attempt per step.
     for _ in range(60):
         await env.advance(1)
+        await env.idle()
 
     limit = 60 // int(memory_module.RETENTION_DB_RETRY_SECONDS) + 1
     warnings = [
@@ -565,8 +575,8 @@ async def test_retention_meta_read_failure_keeps_traceback(make_env, caplog):
 @pytest.mark.parametrize("bad", [0, -5, float("nan"), float("inf")])
 async def test_idle_consolidate_after_must_be_positive(bad):
     """#248 R3: a non-positive or non-finite idle_consolidate_after fails at
-    startup naming the config key and the rejected value, rather than later
-    inside the idle tracker."""
+    startup naming the config key and the rejected value, rather than at the
+    first on_idle."""
     with pytest.raises(ValueError) as exc:
         await MemoryPlugin().on_init(
             pm=create_plugin_manager(),

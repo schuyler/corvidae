@@ -77,7 +77,7 @@ async def build_benchmark_env(config=None):
     await init_db(db)
 
     pm = create_plugin_manager()
-    # Kernel clock and idle tracker MemoryPlugin.on_start resolves.
+    # Kernel clock MemoryPlugin.on_start resolves.
     install_kernel_clock(pm)
     persistence = PersistencePlugin()
     persistence.db = db

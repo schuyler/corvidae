@@ -29,6 +29,7 @@ import asyncio
 import dataclasses
 import itertools
 import json
+import math
 import os
 import logging
 import time
@@ -92,7 +93,6 @@ from corvidae.fork import (
     looks_like_tool_call,
     parse_forks_config,
 )
-from corvidae.idle import IdleTracker
 from corvidae.thinking import apply_reasoning_history
 from corvidae.checks import gather, resolve_check_allowance
 from corvidae.held import LATE_CHECK_SOURCE, STUB_ANNOTATION, Contribution, HeldContext
@@ -292,6 +292,44 @@ def _resolve_mid_conversation_system_role(agent_config: dict) -> str:
     return role
 
 
+#: Seconds between the loop's idle checks (``daemon.idle_interval``).
+DEFAULT_IDLE_INTERVAL = 30.0
+
+#: Daemon keys that no longer exist; rejected naming the key and the fix.
+_REMOVED_DAEMON_KEYS = ("idle_cooldown_seconds", "idle_poll_interval")
+
+
+def parse_idle_interval(daemon: dict | None) -> float:
+    """Return ``daemon.idle_interval`` in seconds, or raise ValueError.
+
+    ``daemon`` is the raw ``daemon:`` section, already known to be a mapping
+    or None. Also rejects the removed idle keys, naming the key and the fix.
+    """
+    if daemon is None:
+        return DEFAULT_IDLE_INTERVAL
+    for key in _REMOVED_DAEMON_KEYS:
+        if key in daemon:
+            raise ValueError(
+                f"daemon.{key} was removed (#165): the loop fires on_idle every "
+                "daemon.idle_interval seconds and each plugin sets its own "
+                "period (e.g. memory.idle_consolidate_after); delete the key"
+            )
+    if "idle_interval" not in daemon:
+        return DEFAULT_IDLE_INTERVAL
+    value = daemon["idle_interval"]
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        raise ValueError(
+            f"daemon.idle_interval: got {value!r}; expected a positive number "
+            f"of seconds (default {DEFAULT_IDLE_INTERVAL:g}) — check agent.yaml"
+        )
+    return float(value)
+
+
 #: The metric every failed turn emits, with ``channel`` and ``exception`` tags.
 #: Both the name and the tag keys are the contract core reads (#1060).
 AGENT_TURN_FAILED_METRIC = "agent.turn.failed"
@@ -313,16 +351,10 @@ class Agent(CorvidaePlugin):
         _tools: Dict mapping tool names to async callable functions (from ToolCollectionPlugin)
         _tool_schemas: List of tool schemas for LLM function calling (from ToolCollectionPlugin)
         queues: Per-channel serial queues (dict[channel_id, SerialQueue]).
-            Idle detection does not read them: Agent pushes activity and
-            settle events to the kernel IdleTracker.
         _registry: ChannelRegistry, resolved in on_start via get_dependency
     """
 
-    depends_on = frozenset({"registry", "task", "llm", "tools", "held"})
-
-    # Class-level default so an Agent built without __init__ (as some tests do)
-    # still reads as having no tracker.
-    _idle: IdleTracker | None = None
+    depends_on = frozenset({"registry", "task", "llm", "tools", "held", "clock"})
 
     def __init__(self, pm=None) -> None:
         if pm is not None:
@@ -360,9 +392,6 @@ class Agent(CorvidaePlugin):
         self._request_logprobs: bool = False
         self._mid_conversation_system_role: str = "system"
         self._forks: ForksConfig = ForksConfig()
-        # Kernel idle tracker (registered as "idle"), resolved in _start_plugin;
-        # None when the plugin manager was built without one.
-        self._idle: IdleTracker | None = None
         # True between a completed on_start and on_stop; see `started`.
         self._started: bool = False
         # Set when the Agent has started or has stopped; on_message awaits it
@@ -371,6 +400,9 @@ class Agent(CorvidaePlugin):
         self._stopping: bool = False
         # Channel id -> the pending retry of its unreachable-backend turn.
         self._turn_retries: dict[str, _TurnRetry] = {}
+        self._idle_interval: float = DEFAULT_IDLE_INTERVAL
+        # The armed idle tick; None before start and after stop.
+        self._idle_timer: Timer | None = None
 
     def waiting_work(self) -> dict[str, int]:
         """Accepted, unfinished work per channel id (zero entries omitted).
@@ -430,28 +462,22 @@ class Agent(CorvidaePlugin):
         """
         return self._started
 
-    def _note_activity(self, channel_id: str) -> None:
-        """Tell the idle tracker that ``channel_id`` has an inbound item."""
-        # No tracker means idle signals are off; nothing to report.
-        if self._idle is None:
-            return
-        self._idle.note_activity(channel_id)
+    def _has_work(self) -> bool:
+        """True while any channel has an item queued or in flight."""
+        return any(q.pending_items() for q in self.queues.values())
 
-    def _note_settled(self, channel: Channel) -> None:
-        """Tell the idle tracker ``channel`` is quiet, if no work remains on it."""
-        if self._idle is None:
-            return
-        # Another queued item means the channel still has work to do.
-        queue = self.queues.get(channel.id)
-        if queue is not None and not queue.is_empty:
-            return
-        # Outstanding tool calls (subagent tasks included) are in-flight work;
-        # their results arrive via on_notify and settle the channel again.
-        # Known edge: ACP's cancel_prompt clears pending_tool_call_ids without
-        # processing an item, so that channel stays busy until its next item.
-        if channel.pending_tool_call_ids:
-            return
-        self._idle.note_settled(channel.id)
+    def _arm_idle_tick(self, clock: Clock) -> None:
+        """Wait one interval, fire on_idle if nothing has work, repeat."""
+
+        async def tick() -> None:
+            if not self._started:
+                return
+            if not self._has_work():
+                await self.pm.ahook.on_idle()
+            if self._started:
+                self._arm_idle_tick(clock)
+
+        self._idle_timer = clock.call_later(self._idle_interval, tick, name="on_idle")
 
     async def _resolve_register(
         self, channel: Channel, configured: str | list[str] | None, base_dir: Path
@@ -496,6 +522,7 @@ class Agent(CorvidaePlugin):
         # agent.forks: static operator flags (validated at startup by
         # validate_agent_config, so a bad section never gets this far).
         self._forks = parse_forks_config(agent_config)
+        self._idle_interval = parse_idle_interval(config.get("daemon"))
 
     async def on_start(self, config: dict) -> None:
         await self._start_plugin(config)
@@ -569,8 +596,6 @@ class Agent(CorvidaePlugin):
                 addressed=channel.addressed,
             ),
         )
-        # The gate admitted the item: the channel is busy from here.
-        self._note_activity(channel.id)
         queue = self._get_or_create_queue(channel)
         await queue.enqueue(item)
 
@@ -613,8 +638,6 @@ class Agent(CorvidaePlugin):
                 "content_length": len(item.content),
             },
         )
-        # Notifications (scheduler, task completions) are inbound work too.
-        self._note_activity(channel.id)
         queue = self._get_or_create_queue(channel)
         await queue.enqueue(item)
         # Remember a queued tool result until it is processed. No await may
@@ -663,8 +686,6 @@ class Agent(CorvidaePlugin):
         queue = self._get_or_create_queue(channel)
         await queue.enqueue(item)
         self._queued_tool_results.add((channel.id, tool_call_id))
-        # The error result is inbound work like any notification.
-        self._note_activity(channel.id)
         return True
 
     async def _stamp_spill_source(
@@ -1124,7 +1145,6 @@ class Agent(CorvidaePlugin):
                 return
             # Enqueue (not call) to keep the channel's serial ordering.
             await self._get_or_create_queue(channel).enqueue(retry_item)
-            self._note_activity(channel.id)
 
         timer = clock.call_later(delay, fire, name=f"turn-retry:{channel.id}")
         self._turn_retries[channel.id] = _TurnRetry(retry_item, attempt, timer)
@@ -1621,8 +1641,6 @@ class Agent(CorvidaePlugin):
         for the entire tool-calling sequence.
         """
         channel = item.channel
-        # The whole body is guarded so a failed or early-returning item still
-        # reports the channel as settled.
         try:
             logger.debug(
                 "processing queue item",
@@ -1691,7 +1709,6 @@ class Agent(CorvidaePlugin):
             finally:
                 reset_attribution(attribution_token)
         finally:
-            self._note_settled(channel)
             # A turn that ends with no final leaves any transport-side
             # typing indicator owed forever; tell the hooks the turn is
             # over and nothing will answer it (#424).
@@ -2149,8 +2166,8 @@ class Agent(CorvidaePlugin):
             )
         finally:
             # The end of a tool cycle: let the held store re-fire a stub whose
-            # turn could not append. Before _note_settled, so the channel is
-            # not reported settled just before the stub is queued.
+            # turn could not append. Inside the item, so the channel has
+            # work until the stub is queued.
             if _started and self._can_append(channel):
                 try:
                     await get_dependency(self.pm, "held", HeldContext).turn_ended(channel)
@@ -2815,6 +2832,9 @@ class Agent(CorvidaePlugin):
         # Stop advertising readiness first, so producers stop injecting
         # notifications into queues that are about to be cancelled.
         self._started = False
+        if self._idle_timer is not None:
+            self._idle_timer.cancel()
+            self._idle_timer = None
         # Drop pending turn retries: a timer firing after this would run a
         # turn with no client (#281).
         for state in self._turn_retries.values():
@@ -2868,17 +2888,11 @@ class Agent(CorvidaePlugin):
         self._max_tool_result_chars = tools_plugin.max_result_chars
         self._tool_call_timeouts = tools_plugin.call_timeouts
 
-        # The idle tracker is optional: a hand-built plugin manager may lack it.
-        # shortcut: hand-built plugin managers omit the idle tracker; make it strict if a non-Runtime entry point appears
-        self._idle = self.pm.get_plugin("idle")
-        if self._idle is None:
-            logger.warning(
-                "no idle tracker registered (name 'idle'); idle signals are off — "
-                "Runtime registers one, so this plugin manager was built by hand"
-            )
+        clock = get_dependency(self.pm, "clock", Clock)
 
         # Everything _process_queue_item needs is in place.
         self._mark_started()
+        self._arm_idle_tick(clock)
 
         logger.info(
             "on_start complete",

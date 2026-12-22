@@ -21,7 +21,7 @@ from tests.plugin_loader_fixtures import ep
 FIX = "tests.plugin_loader_fixtures"
 
 # The kernel objects Runtime registers before loading entry points.
-KERNEL = frozenset({"registry", "clock", "idle", "spill", "_seed_hooks"})
+KERNEL = frozenset({"registry", "clock", "spill", "_seed_hooks"})
 
 
 # Entry points shared by most tests: a bundled "llm" slot and a good target.

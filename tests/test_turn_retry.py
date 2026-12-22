@@ -55,7 +55,7 @@ async def _setup(side_effect, *, clock: bool = True):
     exceptions and responses ``chat`` yields, in call order.
     """
     plugin, channel, db = await build_plugin_and_channel()
-    fake = install_kernel_clock(plugin.pm)[0] if clock else None
+    fake = install_kernel_clock(plugin.pm) if clock else None
     plugin._client = MagicMock()
     plugin._mark_started()
     plugin._client.chat = AsyncMock(side_effect=side_effect)

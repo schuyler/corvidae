@@ -67,7 +67,7 @@ def held_mod() -> Any:
 
 async def build_env(config: dict | None = None, *, with_spy_funnel: bool = False) -> SimpleNamespace:
     # Memory on a real plugin manager as Runtime builds it: persistence, kernel
-    # clock and idle tracker, the trace protocol plugin with a recorder, llm
+    # clock, the trace protocol plugin with a recorder, llm
     # with a stub embedder. No funnel: memory must not need one. With
     # ``with_spy_funnel`` an AsyncMock-backed plugin named "funnel" is
     # registered, to prove memory no longer calls it.

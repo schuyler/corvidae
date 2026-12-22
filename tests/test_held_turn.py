@@ -155,7 +155,7 @@ async def env(H, tmp_path):
     """(plugin, channel, db, clock): an Agent with a held store, a ``shell``
     stand-in and a scripted LLM, on a channel with the minimum allowance."""
     plugin, channel, db = await build_plugin_and_channel()
-    clock = install_kernel_clock(plugin.pm)[0]
+    clock = install_kernel_clock(plugin.pm)
 
     # Register spill and held the way Runtime does, unless the shared helper
     # already did.

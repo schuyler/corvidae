@@ -56,7 +56,7 @@ async def make(config: dict, root: Path, tmp_path: Path) -> SimpleNamespace:
     persistence = PersistencePlugin()
     persistence.db = db
     pm.register(persistence, name="persistence")
-    # Kernel clock and idle tracker MarkdownRecallPlugin.on_start resolves.
+    # Kernel clock MarkdownRecallPlugin.on_start resolves.
     install_kernel_clock(pm)
     source = MarkdownRecallPlugin()
     pm.register(source, name="markdown_recall")
@@ -129,7 +129,7 @@ async def test_reconcile_builds_the_index(build, tmp_path):
     }}
     env = await build(config, root)
     await env.source.on_start(config)
-    await env.source._startup_task
+    await env.source._reconcile_task
     db = env.source._index._db
     async with db.execute("SELECT count(*) AS n FROM manifest") as c:
         assert (await c.fetchone())["n"] == 1
@@ -144,7 +144,7 @@ async def test_missing_folder_is_fail_soft(build, tmp_path):
     }}
     env = await build(config, root)
     await env.source.on_start(config)
-    await env.source._startup_task  # must not raise
+    await env.source._reconcile_task  # must not raise
     user(env, "anything at all")
     assert await turn(env) is None  # no index, nothing contributed, no crash
 
@@ -202,7 +202,7 @@ async def test_unconfigured_source_is_inert_in_before_compose(tmp_path):
     persistence = PersistencePlugin()
     persistence.db = db
     pm.register(persistence, name="persistence")
-    # Kernel clock and idle tracker MarkdownRecallPlugin.on_start resolves.
+    # Kernel clock MarkdownRecallPlugin.on_start resolves.
     install_kernel_clock(pm)
     source = MarkdownRecallPlugin()
     pm.register(source, name="markdown_recall")
@@ -225,7 +225,7 @@ async def test_unconfigured_source_is_inert_in_before_compose(tmp_path):
     await db.close()
 
 
-async def test_on_stop_cancels_active_startup_task(build, tmp_path):
+async def test_on_stop_cancels_active_reconcile_task(build, tmp_path):
     """#738 review: on_stop must cancel AND await the startup task before
     closing the index. A cancel() without await leaves the task pending,
     and the reconcile can hit a closed connection."""
@@ -235,10 +235,10 @@ async def test_on_stop_cancels_active_startup_task(build, tmp_path):
     env = await build(config, root)
     # Start the plugin (creates the startup task).
     await env.source.on_start(config)
-    assert env.source._startup_task is not None, "startup task should exist"
+    assert env.source._reconcile_task is not None, "startup task should exist"
     # on_stop must cancel and await it.
     await env.source.on_stop()
-    assert env.source._startup_task.done(), "startup task should be done"
+    assert env.source._reconcile_task.done(), "startup task should be done"
     assert env.source._index._db is None, "connection should be closed"
 
 
@@ -311,7 +311,7 @@ async def test_a_failed_embedding_leaves_the_file_unsettled(build, tmp_path, mon
     await env.source.on_start(
         {"markdown_recall": {"root": str(root), "db_path": str(tmp_path / "index.db")}}
     )
-    await env.source._startup_task
+    await env.source._reconcile_task
     index = env.source._index
     db = index._db
 
@@ -355,7 +355,7 @@ async def test_a_healthy_reconcile_retries_a_file_whose_batch_failed(
     config = {"markdown_recall": {"root": str(root), "db_path": str(tmp_path / "index.db")}}
     env = await build(config, root)
     await env.source.on_start(config)
-    await env.source._startup_task
+    await env.source._reconcile_task
     index = env.source._index
     db = index._db
 
@@ -414,7 +414,7 @@ async def test_a_host_with_pre_existing_unembedded_chunks_heals(
     config = {"markdown_recall": {"root": str(root), "db_path": str(tmp_path / "index.db")}}
     env = await build(config, root)
     await env.source.on_start(config)
-    await env.source._startup_task
+    await env.source._reconcile_task
     index = env.source._index
     db = index._db
 
@@ -472,3 +472,34 @@ async def test_busy_timeout_config_reaches_the_index_connection(build, tmp_path)
     finally:
         await db.close()
         await source.on_stop()
+
+
+async def test_on_idle_reconciles_in_the_background_one_at_a_time(build, tmp_path):
+    """on_idle starts a reconcile and returns without waiting for it; a
+    firing while one runs starts no second one; the next firing after it
+    finishes starts another."""
+    import asyncio
+
+    root = tmp_path / "notes"
+    write_folder(root, {"a.md": "# A\n\nalpha"})
+    env = await build({"markdown_recall": {"root": str(root)}}, root)
+    gate = asyncio.Event()
+    calls = []
+
+    async def held_reconcile():
+        calls.append(1)
+        await gate.wait()
+
+    env.source._index.reconcile = held_reconcile
+    await env.source.on_idle()
+    await asyncio.sleep(0)
+    await env.source.on_idle()
+    await asyncio.sleep(0)
+    assert calls == [1]
+
+    gate.set()
+    await env.source._reconcile_task
+    await env.source.on_idle()
+    await env.source._reconcile_task
+    assert calls == [1, 1]
+    await env.source.on_stop()

@@ -72,7 +72,7 @@ async def make(config: dict | None = None) -> Env:
     # Runtime builds it, one channel and an empty window. No "held" plugin is
     # registered: the policy never calls the store (the kernel calls policy).
     pm = create_plugin_manager()
-    clock, _idle = install_kernel_clock(pm, started=False)
+    clock = install_kernel_clock(pm)
     funnel = FunnelPlugin()
     pm.register(funnel, name="funnel")
     install_plugin_hookspecs(pm)

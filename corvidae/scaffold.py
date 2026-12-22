@@ -57,7 +57,7 @@ def _to_entry_point_name(package_name: str) -> str:
 
 # Names the kernel registers itself: a plugin entry point with one of these is
 # shadowed or refused at load (#849). Keep in step with Runtime.start().
-_KERNEL_ENTRY_POINT_NAMES = frozenset({"registry", "clock", "idle", "spill"})
+_KERNEL_ENTRY_POINT_NAMES = frozenset({"registry", "clock", "spill"})
 
 # CorvidaePlugin sets these on every plugin in on_init; a plugin method or
 # attribute with one of them shadows the kernel's (#849).

@@ -1597,8 +1597,8 @@ async def probe_quiet_period(ctx: RunContext) -> ProbeResult:
     tail_a = channel_max_id(db, QUIET_JOB_CHANNEL)
     retention_before = retention_last_run(db) or 0.0
 
-    # 2. Silence: send nothing; the idle watch consolidates the tail and the
-    # retention timer runs, both on the clock.
+    # 2. Silence: send nothing; memory's on_idle consolidates the tail and
+    # the retention timer runs, both on the clock.
     consolidated_a = await poll_db(
         lambda: consolidation_watermark(db, QUIET_JOB_CHANNEL) >= tail_a
         and memory_covering(db, QUIET_JOB_CHANNEL, tail_a),

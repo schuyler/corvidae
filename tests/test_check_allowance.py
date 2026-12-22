@@ -103,7 +103,7 @@ async def env():
     """(plugin, channel, db, clock, metrics): an Agent on a channel whose
     transport declares no allowance, so it gets the minimum."""
     plugin, channel, db = await build_plugin_and_channel()
-    clock = install_kernel_clock(plugin.pm)[0]
+    clock = install_kernel_clock(plugin.pm)
     metrics = MetricsSpy()
     plugin.pm.register(metrics, name="metrics_spy")
     plugin._client = MagicMock()

@@ -34,18 +34,19 @@ This module owns the memory schema:
 
 Config:
     memory:
-      idle_consolidate_after: 1800   # seconds a channel must be quiet (no
-                                     # queued or in-flight work) before its
-                                     # tail is consolidated; repeats at this
-                                     # period while the quiet lasts
+      idle_consolidate_after: 1800   # seconds since a channel's last logged
+                                     # message before an on_idle firing
+                                     # consolidates its tail; at most one
+                                     # attempt per period while quiet
       consolidate_after_tokens: 4000 # window tokens of un-consolidated
                                      # conversation that start a turn
                                      # consolidation (forks only; positive int)
       retention:
         interval: 21600              # seconds between retention runs (clock
                                      # timer; last_run survives restarts)
-        max_delay: 3600              # longest a due run waits for the system
-                                     # to go quiet before running anyway
+        max_delay: 3600              # longest a due run waits for an on_idle
+                                     # firing with the log quiet 60 s
+                                     # before running anyway
       half_life_days: 30             # retrieval recency decay (e-folding days)
       retrieval:
         k: 8                         # KNN candidate count
@@ -67,8 +68,8 @@ Config:
                                      # (agent.forks, #51); static config
 
 Changes to ``idle_consolidate_after``, ``consolidate_after_tokens``,
-``entry_target_tokens`` and ``retention.*`` take effect at restart: the idle watch and retention timer
-are set when the plugin starts, and ``consolidate_after_tokens`` is read
+``entry_target_tokens`` and ``retention.*`` take effect at restart: they and the retention timer
+are read when the plugin starts, and ``consolidate_after_tokens`` is read
 once at startup.
 A channel that never goes quiet is consolidated at turn ends (forks on)
 and through compaction.
@@ -147,11 +148,9 @@ from corvidae.persistence import (
 from corvidae.session_writer import MAX_WRITE_DEADLINE_S, WriteCursor
 from corvidae.channel import ChannelRegistry
 from corvidae.clock import Clock
-from corvidae.idle import IdleTracker
 
 if TYPE_CHECKING:
     from corvidae.clock import Timer
-    from corvidae.idle import IdleWatch
 
 logger = logging.getLogger("corvidae.memory")
 
@@ -1975,7 +1974,7 @@ class MemoryPlugin(CorvidaePlugin):
     """
 
     # trace owns the hook the retrieval profile is reported on (#1179).
-    depends_on = frozenset({"persistence", "llm", "clock", "idle", "trace", "registry"})
+    depends_on = frozenset({"persistence", "llm", "clock", "trace", "registry"})
     # The heartbeat owns the hook spec memory's beat section implements; it
     # is optional so a config without a heartbeat starts quietly (#1079).
     optional_depends_on = frozenset({"heartbeat"})
@@ -2038,19 +2037,18 @@ class MemoryPlugin(CorvidaePlugin):
         # channel -> (watermark, range_end) of the last idle skip: a quiet
         # channel does not retry an unchanged range every idle period (#342).
         self._idle_skips: dict[str, tuple[int, int]] = {}
-        # Kernel clock and idle tracker; both set in on_start, or both None.
+        # channel -> wall time on_idle last tried to consolidate it, so a
+        # quiet channel is tried at most once per idle_consolidate_after.
+        self._idle_attempted: dict[str, float] = {}
+        # Kernel clock; set in on_start.
         self._clock: Clock | None = None
-        self._idle: IdleTracker | None = None
         self._retention_interval: float = DEFAULT_RETENTION_INTERVAL
         self._retention_max_delay: float = DEFAULT_RETENTION_MAX_DELAY
         # Days after which retention prunes retrieval logs; None is off (#654).
         self._retrieval_log_max_age_days: float | None = None
-        # Per-channel consolidation watch.
-        self._idle_watch: IdleWatch | None = None
         # Timer for the next retention due time (or the read-failure re-arm).
         self._retention_timer: Timer | None = None
-        # Quiet watch and max-delay deadline, live from due until the run.
-        self._retention_watch: IdleWatch | None = None
+        # Max-delay deadline, live from due until the run.
         self._retention_deadline: Timer | None = None
         # True from the due time until the run starts.
         self._retention_pending: bool = False
@@ -2107,7 +2105,7 @@ class MemoryPlugin(CorvidaePlugin):
             "idle_consolidate_after", DEFAULT_IDLE_CONSOLIDATE_AFTER
         )
         self._idle_consolidate_after = float(raw_after)
-        # Fail at startup, naming the key, rather than inside the idle tracker.
+        # Fail at startup, naming the key, rather than at the first on_idle.
         if (
             not math.isfinite(self._idle_consolidate_after)
             or self._idle_consolidate_after <= 0
@@ -2232,12 +2230,10 @@ class MemoryPlugin(CorvidaePlugin):
         Schema creation is deferred to first use when the persistence DB has
         not opened yet (hook-ordering dependent, same pattern as
         UsageLogPlugin). With the schema ready, spawns the message_fts
-        backfill and runs the retention check. Then registers the per-channel
-        consolidation watch and arms the retention timer on the kernel clock
-        and idle tracker.
+        backfill and runs the retention check. Then arms the retention timer
+        on the kernel clock.
         """
         self._clock = get_dependency(self.pm, "clock", Clock)
-        self._idle = get_dependency(self.pm, "idle", IdleTracker)
         try:
             db = await self._ensure_schema()
             if db is not None:
@@ -2248,12 +2244,6 @@ class MemoryPlugin(CorvidaePlugin):
                 await self._run_retention_if_due()
         except Exception:
             logger.warning("memory schema creation deferred", exc_info=True)
-        # Consolidate each channel's tail once it has been quiet a period.
-        self._idle_watch = self._idle.watch_channels(
-            self._idle_consolidate_after,
-            self._on_channel_idle,
-            name="memory.consolidation",
-        )
         # Arm even if the schema was not ready; the arm retries its read.
         await self._arm_retention()
 
@@ -2265,20 +2255,14 @@ class MemoryPlugin(CorvidaePlugin):
 
     @hookimpl
     async def on_stop(self) -> None:
-        """Cancel the watches and timers, then tracked background tasks."""
+        """Cancel the timers, then tracked background tasks."""
         # First, before any await: no trigger may spawn after this point.
         self._stopping = True
-        # Stop the idle watches so no new consolidation or retention starts.
-        for watch in (self._idle_watch, self._retention_watch):
-            if watch is not None:
-                watch.cancel()
         # Cancel the retention timer and its max_delay deadline.
         for timer in (self._retention_timer, self._retention_deadline):
             if timer is not None:
                 timer.cancel()
         # Drop the handles and the pending flag so nothing re-arms.
-        self._idle_watch = None
-        self._retention_watch = None
         self._retention_timer = None
         self._retention_deadline = None
         self._retention_pending = False
@@ -2501,12 +2485,41 @@ class MemoryPlugin(CorvidaePlugin):
             return
         self._spawn(self._consolidate_range(channel.id, max(compacted_ids), "compaction"))
 
+    @hookimpl
+    async def on_idle(self) -> None:
+        """Consolidate each quiet channel's tail; run a due retention once the
+        log has been quiet RETENTION_QUIET_SECONDS.
+
+        Reads every channel in ``message_log``, so a channel known only from
+        history (after a restart, with no traffic) is reached too.
+        """
+        if self._stopping:
+            return
+        db = await self._ensure_schema()
+        if db is None:
+            return
+        async with db.execute(
+            "SELECT channel_id, MAX(timestamp) FROM message_log GROUP BY channel_id"
+        ) as cursor:
+            rows = await cursor.fetchall()
+        now = self._now()
+        newest = max((ts for _, ts in rows), default=None)
+        if self._retention_pending and (
+            newest is None or now - newest >= RETENTION_QUIET_SECONDS
+        ):
+            await self._run_retention_now()
+        for channel_id, last_ts in rows:
+            since = max(last_ts, self._idle_attempted.get(channel_id, 0.0))
+            if now - since >= self._idle_consolidate_after:
+                self._idle_attempted[channel_id] = now
+                await self._on_channel_idle(channel_id)
+
     async def _on_channel_idle(self, channel_id: str) -> None:
         """Trigger B: consolidate a quiet channel's un-consolidated tail.
 
-        Called by the idle tracker once the channel has been quiet for
-        ``idle_consolidate_after`` seconds, and again each period while the
-        quiet lasts. Never enqueues anything: the work is a plugin-owned task.
+        Called from ``on_idle`` once the channel's last logged message is
+        ``idle_consolidate_after`` seconds old, and again each period while
+        the quiet lasts. Never enqueues anything: the work is a plugin-owned task.
         """
         # A consolidation (turn or idle) is already running or being set up.
         if channel_id in self._idle_inflight:
@@ -2886,16 +2899,12 @@ class MemoryPlugin(CorvidaePlugin):
         )
 
     async def _retention_due(self) -> None:
-        """Retention is due: run when the system is quiet, or at max_delay."""
-        if self._clock is None or self._idle is None:
+        """Retention is due: run at a quiet on_idle, or at max_delay."""
+        if self._clock is None:
             return
+        # on_idle runs it once the log has been quiet; the deadline bounds the
+        # wait under traffic.
         self._retention_pending = True
-        # Prefer a quiet moment; the deadline bounds the wait under traffic.
-        self._retention_watch = self._idle.watch_system(
-            RETENTION_QUIET_SECONDS,
-            self._run_retention_now,
-            name="memory.retention.quiet",
-        )
         self._retention_deadline = self._clock.call_later(
             self._retention_max_delay,
             self._run_retention_now,
@@ -2907,11 +2916,7 @@ class MemoryPlugin(CorvidaePlugin):
         if not self._retention_pending:
             return
         self._retention_pending = False
-        # Cancelling the watch sets its flag, so it cannot re-arm even when
-        # this runs inside its own callback; a started Timer's cancel is a no-op.
-        if self._retention_watch is not None:
-            self._retention_watch.cancel()
-            self._retention_watch = None
+        # A started Timer's cancel is a no-op, so this is safe inside it.
         if self._retention_deadline is not None:
             self._retention_deadline.cancel()
             self._retention_deadline = None

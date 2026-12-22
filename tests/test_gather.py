@@ -125,7 +125,7 @@ class ClockSource:
 def _gather_env():
     """(pm, clock, channel, metrics) for a gather driven without an Agent."""
     pm = create_plugin_manager()
-    clock = install_kernel_clock(pm)[0]
+    clock = install_kernel_clock(pm)
     metrics = MetricsSpy()
     pm.register(metrics, name="metrics_spy")
     return pm, clock, Channel(transport="test", scope="gather"), metrics
@@ -149,7 +149,7 @@ async def env(tmp_path):
     """(plugin, channel, db, clock, metrics): an Agent with a held store and a
     ``shell`` stand-in, on a channel that gets the minimum allowance."""
     plugin, channel, db = await build_plugin_and_channel()
-    clock = install_kernel_clock(plugin.pm)[0]
+    clock = install_kernel_clock(plugin.pm)
     metrics = MetricsSpy()
     plugin.pm.register(metrics, name="metrics_spy")
 

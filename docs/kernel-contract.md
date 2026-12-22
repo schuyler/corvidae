@@ -175,3 +175,4 @@ does not.
 | `should_send_response` | Allow or refuse an outbound emission; a refused reply stays in the log, marked unsent. |
 | `on_agent_response` | A turn produced a final reply, sent or not; fires before the send. |
 | `on_turn_ended` | A queue item finished. Carries the outcome: `replied` (a final reply was produced, sent or not), `continues` (tool calls were dispatched and a reply is still owed) or `nothing`. |
+| `on_idle` | No channel has work; fires once each tick while that holds. |

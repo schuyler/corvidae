@@ -97,7 +97,7 @@ async def env():
     stand-in that records each run, on a channel that gets the minimum
     allowance."""
     plugin, channel, db = await build_plugin_and_channel()
-    clock = install_kernel_clock(plugin.pm)[0]
+    clock = install_kernel_clock(plugin.pm)
     metrics = MetricsSpy()
     plugin.pm.register(metrics, name="metrics_spy")
     calls: list[str] = []

@@ -268,9 +268,9 @@ with this document as their provenance. Two items need the owner.
    after the whole system has been quiet for `heartbeat.after` seconds, and
    the plugin is asleep unless configured. If that is too sparse for E9's
    re-runs or E10's audit sampling, the question for the owner is which
-   cadence stage 2 should use — a beat, an idle watch on the kernel's
-   `IdleTracker` (`corvidae/idle.py:1`, which fires after quiet but never
-   starts a turn), or the funnel.
+   cadence stage 2 should use — a beat, an `on_idle` implementation (the
+   loop fires it every `daemon.idle_interval` seconds while no channel has
+   work; it never starts a turn), or the funnel.
 
 ## Open questions
 

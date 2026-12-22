@@ -1,7 +1,7 @@
 """HeartbeatPlugin — a turn the agent starts on system idle (#134).
 
-When no channel has had inbound or in-flight work for ``heartbeat.after``
-seconds, the plugin sends one notification to ``internal:heartbeat``, a
+When nothing has been logged for ``heartbeat.after`` seconds and the loop
+reports that no channel has work, the plugin sends one notification to ``internal:heartbeat``, a
 channel no transport owns. The notification is the sections plugins add
 through ``on_heartbeat_collect_prompts`` (#1084, #1094) -- the memory plugin's
 recent memories and, when goals is loaded, its goals sections and pick rule --
@@ -10,10 +10,13 @@ the ordinary notification pipeline with the agent's normal tools, and acts only 
 (PRD §3.7 Heartbeat). Nothing it writes reaches a person: that needs a
 cross-channel send (PRD §3.5.9), which goes through its own gate.
 
-The trigger is the kernel idle tracker's system watch, not a timer. A beat
-is itself inbound work, so the system is busy until the beat's turn
-settles and the next beat is due ``after`` seconds later: at most one beat
-per ``after`` seconds of quiet, and none during traffic.
+The trigger is the loop's ``on_idle`` hook, not a timer of its own. The
+quiet is measured from the newest logged message (summary rows aside),
+from the last beat, and from start, whichever is latest, so a restart waits
+a full ``after``: at most one beat per ``after`` seconds of quiet, and none
+during traffic. The beat's turn logs rows of its own, which restart the
+quiet. Without the persistence plugin there is no log to read: the plugin
+logs an ERROR at start and never beats.
 
 Config:
     heartbeat:
@@ -33,6 +36,7 @@ compaction, like any other channel's.
 
 Logging:
     - INFO: asleep at start, each beat sent
+    - ERROR: awake but no persistence plugin loaded (no beats)
     - WARNING: a contributor raised (logged by the fail-soft hook dispatch;
       its section is skipped and the beat still goes out)
 """
@@ -42,7 +46,10 @@ from __future__ import annotations
 import logging
 import math
 
+from corvidae.agent import Agent
 from corvidae.channel import ChannelRegistry
+from corvidae.clock import Clock
+from corvidae.persistence import PersistencePlugin
 from corvidae.prompts import resolve_prompt
 from corvidae.hooks import (
     CorvidaePlugin,
@@ -50,7 +57,8 @@ from corvidae.hooks import (
     hookimpl,
     hookspec,
 )
-from corvidae.idle import IdleTracker, IdleWatch
+
+from corvidae_cognition.quiet import last_logged_at
 
 logger = logging.getLogger("corvidae.heartbeat")
 
@@ -137,21 +145,26 @@ class HeartbeatPlugin(CorvidaePlugin):
 
     Attributes:
         _after: Seconds of quiet before a beat; None while asleep.
-        _watch: The system idle watch, live from on_start to on_stop.
+        _last_beat_at: Wall time of the last beat, or of start before the first.
     """
 
     hookspecs = HeartbeatSpec
-    depends_on = frozenset({"idle", "registry"})
+    depends_on = frozenset({"registry", "clock", "agent"})
+    # The log the quiet is measured from; without it the plugin stays inert.
+    optional_depends_on = frozenset({"persistence"})
     model_visible_annotations = frozenset({"origin"})
 
     def __init__(self, pm=None) -> None:
         if pm is not None:
             self.pm = pm
         self._after: float | None = None
-        self._idle: IdleTracker | None = None
         # The kernel ChannelRegistry, resolved in on_start.
         self._registry: ChannelRegistry | None = None
-        self._watch: IdleWatch | None = None
+        self._clock: Clock | None = None
+        self._agent: Agent | None = None
+        # None while asleep, or with no persistence plugin: never beats.
+        self._persistence: PersistencePlugin | None = None
+        self._last_beat_at: float = 0.0
 
     @hookimpl
     async def on_init(self, pm, config: dict) -> None:
@@ -166,28 +179,39 @@ class HeartbeatPlugin(CorvidaePlugin):
 
     @hookimpl
     async def on_start(self, config: dict) -> None:
-        """Register the system idle watch, unless asleep."""
+        """Resolve what a beat needs, unless asleep."""
         if self._after is None:
             logger.info("heartbeat: asleep (no heartbeat.after in config)")
             return
-        self._idle = get_dependency(self.pm, "idle", IdleTracker)
         self._registry = get_dependency(self.pm, "registry", ChannelRegistry)
-        self._watch = self._idle.watch_system(self._after, self._beat, name="heartbeat")
+        self._clock = get_dependency(self.pm, "clock", Clock)
+        self._agent = get_dependency(self.pm, "agent", Agent)
+        if not self.pm.has_plugin("persistence"):
+            logger.error(
+                "heartbeat: heartbeat.after is set but the persistence plugin is "
+                "not loaded, so the quiet can't be measured; the heartbeat will "
+                "not beat — enable persistence or remove heartbeat.after"
+            )
+            return
+        self._persistence = get_dependency(self.pm, "persistence", PersistencePlugin)
+        # Start counts as a beat, so a restart waits a full period.
+        self._last_beat_at = self._clock.now()
 
     @hookimpl
-    async def on_stop(self) -> None:
-        """Cancel the watch; a beat already enqueued drains with its queue."""
-        if self._watch is not None:
-            self._watch.cancel()
-            self._watch = None
+    async def on_idle(self) -> None:
+        """Beat once nothing has been logged, and no beat sent, for ``after``."""
+        if self._persistence is None:
+            return
+        last = await last_logged_at(self._persistence.db, None)
+        quiet_since = max(self._last_beat_at, last or 0.0)
+        if self._clock.now() - quiet_since >= self._after:
+            await self._beat()
 
     async def _beat(self) -> None:
-        """The system watch callback: gather the beat's sections, re-check
-        quiet, notify.
+        """Gather the beat's sections, re-check for work, notify.
 
         Never raises for a failed contributor: the fail-soft dispatch logs
-        and skips it, and an exception escaping the callback would stop the
-        tracker re-arming the watch.
+        and skips it.
         """
         transport, _, scope = HEARTBEAT_CHANNEL.partition(":")
         channel = self._registry.get_or_create(transport, scope)
@@ -195,9 +219,11 @@ class HeartbeatPlugin(CorvidaePlugin):
         # sections followed by the prompt, so the instruction comes last.
         contributions = await self.pm.ahook.on_heartbeat_collect_prompts(channel=channel)
         sections = [s for s in contributions if s is not None]
-        # The gather awaited; a message may have arrived. Never beat while busy.
-        if not self._idle.system_quiet():
+        # The gather awaited; a message may have arrived. Never beat while
+        # busy; a skipped beat is retried at the next on_idle.
+        if self._agent.waiting_work():
             return
+        self._last_beat_at = self._clock.now()
         logger.info(
             "heartbeat: beat", extra={"channel": channel.id, "sections": len(sections)}
         )

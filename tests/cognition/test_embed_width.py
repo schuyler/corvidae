@@ -115,7 +115,7 @@ async def build_env():
     await init_db(db)
 
     pm = create_plugin_manager()
-    # Kernel clock and idle tracker MemoryPlugin.on_start resolves.
+    # Kernel clock MemoryPlugin.on_start resolves.
     install_kernel_clock(pm)
     # Kernel registry consolidation resolves when it commits a range.
     add_kernel_registry(pm)

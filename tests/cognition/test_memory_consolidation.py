@@ -328,8 +328,8 @@ class TestIdleTrigger:
         rowids = await seed_dialog(persistence, channel, [
             ("user", "old talk"), ("assistant", "old reply"),
         ])
-        # The kernel idle tracker decides when a channel is quiet; the
-        # callback it fires is what the trigger exercises (R1).
+        # on_idle decides when a channel is quiet; the step it calls is what
+        # the trigger exercises (R1).
         await memory._on_channel_idle(channel.id)
         await memory.wait_for_background_tasks()
 
@@ -596,7 +596,7 @@ async def drive_compaction_consolidation(memory, persistence, channel):
 
 
 async def drive_idle_consolidation(memory, persistence, channel, db):
-    """Seed dialog and run the idle trigger as the tracker's callback does."""
+    """Seed dialog and run the idle trigger as on_idle does."""
     await seed_dialog(persistence, channel, [
         ("user", "old talk"),
         ("assistant", "old reply"),

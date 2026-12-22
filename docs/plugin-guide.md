@@ -1086,7 +1086,6 @@ plugin has no special standing (#1026).
 | `corvidae.llm_plugin` | `LLMPlugin` |
 | `corvidae.prompts` | `resolve_prompt` |
 | `corvidae.clock` | `Clock`, `Timer` (see [Acting on time and quiet](#acting-on-time-and-quiet)) |
-| `corvidae.idle` | `IdleTracker`, `IdleWatch` |
 | `corvidae.held` | `HeldContext`, `Contribution`, `HeldBatch`, `BatchPlan`, `STUB_ANNOTATION`, `FRAME_HEADER`, `frame` (see [Contributing text for the next turn](#contributing-text-for-the-next-turn)) |
 | `corvidae.checks` | `gather`, `Gathered`, `resolve_check_allowance` (see [Say which phase a plugin acts in](#say-which-phase-a-plugin-acts-in)) |
 | `corvidae.spill` | `NotificationSpill` (see [Spilling a long notification](#spilling-a-long-notification)) |
@@ -1100,58 +1099,72 @@ it reaches any other plugin through hooks ([Plugin boundaries](#plugin-boundarie
 
 ## Acting on time and quiet
 
-To run something later, or when a channel or the system has been quiet,
-use the kernel clock and idle tracker. They are not hooks. Declare both
-dependencies and resolve them in `on_init`:
+To run something later, use the kernel clock. To do something when the
+agent has nothing to do, implement `on_idle`. The agent loop fires it once
+every `daemon.idle_interval` seconds (default 30) while no channel has an
+item queued or in flight; tool calls may still be running, so check `Agent.waiting_work()` if you must not act while they do. It carries nothing:
+your plugin decides whether to act, from its own state and, when it waits
+for a period of quiet, from the time of the last logged message.
 
 ```python
 from corvidae.clock import Clock
 from corvidae.hooks import CorvidaePlugin, get_dependency, hookimpl
-from corvidae.idle import IdleTracker
+from corvidae.persistence import PersistencePlugin
 
 
 class Tidy(CorvidaePlugin):
-    depends_on = frozenset({"clock", "idle"})
-
-    @hookimpl
-    async def on_init(self, pm, config):
-        self.pm = pm
-        self.clock = get_dependency(pm, "clock", Clock)
-        self.idle = get_dependency(pm, "idle", IdleTracker)
+    depends_on = frozenset({"clock", "persistence"})
 
     @hookimpl
     async def on_start(self, config):
-        self.watch = self.idle.watch_channels(600, self.on_quiet, name="tidy")
+        self.clock = get_dependency(self.pm, "clock", Clock)
+        self.persistence = get_dependency(self.pm, "persistence", PersistencePlugin)
+        self.last_tidy = self.clock.now()
         self.timer = self.clock.call_later(3600, self.hourly, name="tidy.hourly")
 
     @hookimpl
     async def on_stop(self):
-        self.watch.cancel()
         self.timer.cancel()
 
-    async def on_quiet(self, channel_id: str) -> None: ...
+    @hookimpl
+    async def on_idle(self):
+        async with self.persistence.db.execute(
+            "SELECT MAX(timestamp) FROM message_log"
+        ) as cursor:
+            (last,) = await cursor.fetchone()
+        now = self.clock.now()
+        # Ten minutes with nothing logged, and not already done this spell.
+        if now - max(last or 0.0, self.last_tidy) >= 600:
+            self.last_tidy = now
+            await self.tidy()
+
+    async def tidy(self) -> None: ...
     async def hourly(self) -> None: ...
 ```
 
+The cognition package has a helper for that read,
+`corvidae_cognition.quiet.last_logged_at(db, channel_id)` (all channels when
+`channel_id` is None, leaving out the compaction summary rows, which are
+written backdated).
+
+The loop awaits every `on_idle` implementation before it starts the next
+interval, so a slow one delays everyone's: start long work in a task of
+your own and return. Work can arrive as soon as the hook is dispatched; if
+you act after an `await` and must not act while work waits, re-check with
+`Agent.waiting_work()`. `on_idle` is upkeep (consolidation, a cache warm,
+an index reconcile): it does plugin-owned work and must never start a turn
+or enqueue work on a channel (principle 13), so it never calls `on_notify`.
+The heartbeat is the one agency exception. Starting a turn on time is the
+scheduler's job: its firings go through `on_notify` and run a full turn.
+
 `call_later` and `call_at` are one-shot; re-arm from the callback for a
 periodic job. `call_soon(cb, name=...)` runs once on the next loop step.
-`watch_channels` repeats every `repeat` seconds (default: the period) while
-the channel stays quiet, and `watch_system` does the same for the whole
-system. `repeat` must be a positive finite number, so `watch_channels(0, cb,
-name=...)` without `repeat=` (or a negative period) raises `ValueError`. To
-learn that a channel just drained, as a transport does for a working
-indicator, watch with `watch_channels(0, cb, name=..., repeat=3600)`: a zero
-period fires at settle, and the callback sees every channel, so filter on
-the id. A zero-period callback that awaits something outside the clock
-blocks `FakeClock.settle()` in tests until it finishes. Cancel watches and
-timers in `on_stop`; the Runtime cancels stragglers afterwards. Callbacks
-must let `asyncio.CancelledError` through. An idle or timer callback is
-upkeep: it does plugin-owned work and must never start a turn or enqueue work on a channel (principle 13), so it
-never calls `on_notify`. Starting a turn on time is agency, which is the
-scheduler's job: its firings go through `on_notify` and run a full turn. In
-tests, `tests/fake_clock.py`'s `install_kernel_clock(pm)` registers
-a fake clock and a real tracker, so time moves only when the test says so.
-Full semantics: [design.md](design.md#clock-and-idle-tracker-clockpy-idlepy).
+Cancel timers in `on_stop`; the Runtime cancels stragglers afterwards.
+Callbacks must let `asyncio.CancelledError` through. In tests,
+`tests/fake_clock.py`'s `install_kernel_clock(pm)` registers a fake clock,
+so time moves only when the test says so, and a test fires `on_idle` by
+calling the implementation. Full semantics:
+[design.md](design.md#the-idle-tick-on_idle).
 
 ## Spilling a long notification
 
@@ -1267,7 +1280,7 @@ another without declaring it. The short form:
 A plugin may hold a reference to another plugin only when all three hold:
 
 1. the target is a kernel plugin (one under `corvidae/`: `agent`,
-   `registry`, `persistence`, `clock`, `idle`, `task`, `llm`, `tools`,
+   `registry`, `persistence`, `clock`, `task`, `llm`, `tools`,
    `spill` and the rest);
 2. it is named in the holder's `depends_on`;
 3. it is resolved with `get_dependency(self.pm, name, Type)`.
@@ -1421,11 +1434,11 @@ else the plugin may do, and what it owes.
 |---|---|---|---|---|
 | Before composition | `before_compose` | in the turn being composed if it answers within the channel's check allowance, else at the channel's next turn | nothing more; there is no output yet to judge | answer within the allowance ([Contributing text for the next turn](#contributing-text-for-the-next-turn)) |
 | Before effect | `should_send_response`, `should_execute_tool` | with what is sent back to the model (a held reply's objections arrive as CONTEXT), or at the next turn if the verdict is late | refuse; an in-time refusal ends the wait for the others | answer within the channel's check allowance ([Output gating](#output-gating), [Refusing a tool call](#refusing-a-tool-call)) |
-| Idle | idle watchers, background work | at the channel's next turn (`held.hold`), or in a turn it wakes (`held.hold_and_wake`) | nothing more; nothing is pending to stop | yield when a message arrives |
+| Idle | `on_idle`, background work | at the channel's next turn (`held.hold`), or in a turn it wakes (`held.hold_and_wake`) | nothing more; nothing is pending to stop | yield when a message arrives |
 
 Admission gating (`should_process_message`) comes before any of these: no
-exchange exists yet, so it is outside the model and is not a phase. An idle
-or timer callback that is upkeep never wakes a channel
+exchange exists yet, so it is outside the model and is not a phase. An
+`on_idle` implementation or timer callback that is upkeep never wakes a channel
 ([Acting on time and quiet](#acting-on-time-and-quiet)); only an agency
 producer, such as the scheduler or the heartbeat, starts a turn. The two
 gathering phases are one kernel primitive, `corvidae.checks.gather`: it
@@ -2090,11 +2103,11 @@ config_watcher    (ConfigWatcherPlugin) — entry point
 
 **Startup order:** `Runtime.start()` broadcasts `on_init`, then `on_start`. `ToolCollectionPlugin.on_start` runs last (trylast) to collect tools. `Runtime.start()` then calls `agent.on_start(config=config)` explicitly after the broadcast completes. `Agent.on_start` does not have `@hookimpl` — it is called only by `Runtime.start()`. A transport may deliver inbound messages from its own `on_start`: `Agent.on_message` holds them until the Agent has started (the awaiting `on_message` call simply takes longer to return) rather than dropping them. If the Agent stops before starting, the held call returns without admission and a WARNING names the channel and trace id. Adding `@hookimpl` to `Agent.on_start` would cause double initialization.
 
-**Shutdown order:** `Runtime.stop()` calls `agent.on_stop()` first (drains queues), then `pm.ahook.on_stop()` to tear down all other plugins, then stops the idle tracker and closes the kernel clock, which cancels any timers left running.
+**Shutdown order:** `Runtime.stop()` calls `agent.on_stop()` first (drains queues), then `pm.ahook.on_stop()` to tear down all other plugins, then closes the kernel clock, which cancels any timers left running.
 
-**Failed startup:** if `Runtime.start()` raises an exception (a plugin's `on_init` or `on_start`, say; a config error exits with one `Config error:` line and no traceback, but goes through the same cleanup once plugins have loaded), `Runtime.run` runs the `on_stop` broadcast, stops the idle tracker and closes the clock, under the same bound as a normal shutdown (`daemon.shutdown_timeout`, 3 s by default), then re-raises so the process exits non-zero. `agent.on_stop()` is skipped. A plugin's `on_stop` must therefore cope with resources its `on_start` never opened.
+**Failed startup:** if `Runtime.start()` raises an exception (a plugin's `on_init` or `on_start`, say; a config error exits with one `Config error:` line and no traceback, but goes through the same cleanup once plugins have loaded), `Runtime.run` runs the `on_stop` broadcast and closes the clock, under the same bound as a normal shutdown (`daemon.shutdown_timeout`, 3 s by default), then re-raises so the process exits non-zero. `agent.on_stop()` is skipped. A plugin's `on_stop` must therefore cope with resources its `on_start` never opened.
 
-`ChannelRegistry`, the `Clock` (`"clock"`) and the `IdleTracker` (`"idle"`) are registered by `Runtime.start()` before the entry points load, so any plugin can depend on them. See [Acting on time and quiet](#acting-on-time-and-quiet).
+`ChannelRegistry` (`"registry"`), the `Clock` (`"clock"`) and the `NotificationSpill` (`"spill"`) are registered by `Runtime.start()` before the entry points load, so any plugin can depend on them. See [Acting on time and quiet](#acting-on-time-and-quiet).
 
 ## Replacing a bundled plugin
 

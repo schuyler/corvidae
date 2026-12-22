@@ -12,12 +12,13 @@ import json
 import math
 import re
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, NonCallableMagicMock
 
 import aiosqlite
 import pytest
 from _optional_extras import optional_extra
 
+from corvidae.agent import Agent
 from corvidae.channel import ChannelRegistry
 from corvidae.context import ContextWindow
 from corvidae.hooks import (
@@ -88,19 +89,16 @@ class AgentStub:
     """Records on_notify calls and, like the Agent (agent.py:896), runs
     before_agent_turn on the channel through the plugin manager."""
 
-    def __init__(self, pm, tracker) -> None:
+    def __init__(self, pm) -> None:
         self.pm = pm
-        self.tracker = tracker
         self.calls: list[dict] = []
 
     @hookimpl
     async def on_notify(self, channel, source, text, tool_call_id, annotations):
         self.calls.append({"channel": channel, "text": text})
-        self.tracker.note_activity(channel.id)
         if channel.conversation is None:
             channel.conversation = ContextWindow(channel.id)
         await self.pm.ahook.before_agent_turn(channel=channel, trace_id=None, annotations=annotations)
-        self.tracker.note_settled(channel.id)
 
 
 @pytest.fixture
@@ -119,12 +117,16 @@ async def make_env(tmp_path, monkeypatch):
         await llm.on_init(pm=pm, config=config)
         monkeypatch.setattr(llm, "_create_client", lambda cfg, profile="main": StubEncoder())
 
-        clock, tracker = install_kernel_clock(pm)
+        clock = install_kernel_clock(pm)
         cleanups.append(clock.close)
-        cleanups.append(tracker.stop)
 
-        agent = AgentStub(pm, tracker)
-        pm.register(agent, name="agent")
+        agent = AgentStub(pm)
+        pm.register(agent, name="notify_stub")
+        # What the heartbeat re-checks for work; not callable, or apluggy's
+        # register() would call it.
+        loop = NonCallableMagicMock(spec=Agent)
+        loop.waiting_work.return_value = {}
+        pm.register(loop, name="agent")
 
 
         # Memory reports on the trace protocol plugin's hook; Runtime's
@@ -159,13 +161,17 @@ async def make_env(tmp_path, monkeypatch):
         cleanups.append(persistence.db.close)
         cleanups.append(seed.close)
         cleanups.append(memory.on_stop)
-        cleanups.append(hb.on_stop)
 
         registry: list = []
         pm.hook.register_tools(tool_registry=registry)
         tools = {t.name: t.fn for t in registry}
+        async def advance(seconds: float) -> None:
+            # Time passes with no work, then the loop's tick fires on_idle.
+            await clock.advance(seconds)
+            await hb.on_idle()
+
         return SimpleNamespace(
-            pm=pm, clock=clock, agent=agent, tools=tools, db=seed,
+            pm=pm, clock=clock, agent=agent, tools=tools, db=seed, advance=advance,
         )
 
     yield make
@@ -204,7 +210,7 @@ async def test_beat_with_a_retired_goal_carries_the_instruction_but_not_the_reco
     await env.tools["add_goal"]("Water the ferns", _ctx=ctx)
     await env.tools["retire_goal"](1, "I concluded it is done, because cron runs.", _ctx=ctx)
 
-    await env.clock.advance(AFTER)
+    await env.advance(AFTER)
     assert len(env.agent.calls) == 1
     text = env.agent.calls[0]["text"]
     assert goals_mod.GOALS_INSTRUCTION in text
@@ -224,7 +230,7 @@ async def test_beat_turn_admits_no_goals_context_entry(make_env):
     env = await make_env(with_goals=True)
     await env.tools["add_goal"]("Watch the kestrel nest", _ctx=ctx_for("irc:#test"))
 
-    await env.clock.advance(AFTER)
+    await env.advance(AFTER)
     assert len(env.agent.calls) == 1
     channel = env.agent.calls[0]["channel"]
     assert channel.id == HEARTBEAT_CHANNEL
@@ -240,7 +246,7 @@ async def test_beat_without_goals_plugin_carries_no_goals_text(make_env):
     """AC 3: goals not registered; a beat is still sent, with no goals text."""
     env = await make_env(with_goals=False)
 
-    await env.clock.advance(AFTER)
+    await env.advance(AFTER)
     assert len(env.agent.calls) == 1
     text = env.agent.calls[0]["text"]
     assert heartbeat.DEFAULT_HEARTBEAT_PROMPT in text
@@ -264,7 +270,7 @@ async def test_beat_shows_only_pursuable_goals(make_env):
     await env.tools["set_goal_status"](3, "blocked", _ctx=ctx)
     await env.tools["set_goal_status"](4, "waiting", _ctx=ctx)
 
-    await env.clock.advance(AFTER)
+    await env.advance(AFTER)
     text = env.agent.calls[0]["text"]
     assert "#1 Alpha task" in text
     assert "#2 [in-progress] Beta task" in text
@@ -281,7 +287,7 @@ async def test_beat_lists_only_the_five_frontmost_pursuable(make_env):
     for name in ("one", "two", "three", "four", "five", "six", "seven"):
         await env.tools["add_goal"](f"Task {name}", _ctx=ctx)
 
-    await env.clock.advance(AFTER)
+    await env.advance(AFTER)
     text = env.agent.calls[0]["text"]
     prev = -1
     for name in ("one", "two", "three", "four", "five"):
@@ -309,7 +315,7 @@ async def test_blocked_and_retired_goals_do_not_inflate_the_hidden_count(make_en
     await env.tools["set_goal_status"](8, "blocked", _ctx=ctx)
     await env.tools["retire_goal"](9, "Done elsewhere.", _ctx=ctx)
 
-    await env.clock.advance(AFTER)
+    await env.advance(AFTER)
     text = env.agent.calls[0]["text"]
     idx = text.index("Open or in-progress goals as of")
     goals_block = text[idx:text.index(goals_mod.GOALS_INSTRUCTION)]
@@ -329,7 +335,7 @@ async def test_beat_honors_a_smaller_heartbeat_limit(make_env, monkeypatch):
     for name in ("one", "two", "three", "four"):
         await env.tools["add_goal"](f"Task {name}", _ctx=ctx)
 
-    await env.clock.advance(AFTER)
+    await env.advance(AFTER)
     text = env.agent.calls[0]["text"]
     assert "Task one" in text and "Task two" in text
     assert "Task three" not in text and "Task four" not in text
@@ -345,7 +351,7 @@ async def test_beat_with_limit_zero_shows_no_goals_but_names_them(make_env, monk
     await env.tools["add_goal"]("Task one", _ctx=ctx)
     await env.tools["add_goal"]("Task two", _ctx=ctx)
 
-    await env.clock.advance(AFTER)
+    await env.advance(AFTER)
     text = env.agent.calls[0]["text"]
     assert "Task one" not in text and "Task two" not in text
     idx = text.index("Open or in-progress goals as of")
@@ -382,7 +388,7 @@ async def test_blocked_goals_become_visible_as_the_board_frees_slots(make_env):
         await env.tools["add_goal"](f"Task {name}", _ctx=ctx)
     await env.tools["set_goal_status"](1, "blocked", _ctx=ctx)
 
-    await env.clock.advance(AFTER)
+    await env.advance(AFTER)
     text = env.agent.calls[0]["text"]
     assert "Task one" not in text
     for name in ("two", "three", "four", "five", "six"):
@@ -400,7 +406,7 @@ async def test_beat_with_only_blocked_goals_says_so_without_naming_them(make_env
     await env.tools["set_goal_status"](1, "blocked", _ctx=ctx)
     await env.tools["set_goal_status"](2, "waiting", _ctx=ctx)
 
-    await env.clock.advance(AFTER)
+    await env.advance(AFTER)
     text = env.agent.calls[0]["text"]
     # The beat does not count or name them either (owner ruling).
     assert "No open goals as of" in text
@@ -453,7 +459,7 @@ async def test_beat_is_memory_then_goals_sections_then_prompt(make_env):
     await add_message(env, "irc:#test", "talking about the wiki backup")
     await env.tools["add_goal"]("Get the wiki backup job running", _ctx=ctx)
 
-    await env.clock.advance(AFTER)
+    await env.advance(AFTER)
     text = env.agent.calls[0]["text"]
     assert text.endswith(heartbeat.DEFAULT_HEARTBEAT_PROMPT)
     positions = [
@@ -474,8 +480,8 @@ async def test_beat_lists_the_front_of_the_board_in_full_every_time(make_env):
     env = await make_env(with_goals=True)
     await env.tools["add_goal"]("Watch the kestrel nest", _ctx=ctx_for("irc:#test"))
 
-    await env.clock.advance(AFTER)
-    await env.clock.advance(AFTER)
+    await env.advance(AFTER)
+    await env.advance(AFTER)
     for call in env.agent.calls:
         text = call["text"]
         assert "#1 Watch the kestrel nest" in text
@@ -489,7 +495,7 @@ async def test_a_raising_contributor_is_skipped_and_the_others_kept(make_env, ca
     env.pm.register(RaisingContributor(), name="flaky")
 
     with caplog.at_level("WARNING"):
-        await env.clock.advance(AFTER)
+        await env.advance(AFTER)
     text = env.agent.calls[0]["text"]
     assert memory_mod.MEMORY_HEADER in text
     assert goals_mod.GOALS_INSTRUCTION in text
@@ -511,8 +517,8 @@ async def test_second_beat_repeats_the_list_and_never_a_retired_block(make_env):
     await env.tools["add_goal"]("Get the wiki backup job running", _ctx=ctx)
     await env.tools["retire_goal"](2, "I concluded it is done, because cron runs.", _ctx=ctx)
 
-    await env.clock.advance(AFTER)
-    await env.clock.advance(AFTER)
+    await env.advance(AFTER)
+    await env.advance(AFTER)
     first, second = (c["text"] for c in env.agent.calls)
     for text in (first, second):
         assert "#1 Durable task" in text
@@ -531,8 +537,8 @@ async def test_beat_with_no_sections_is_the_bare_prompt(make_env):
     back, so the beat is exactly heartbeat.prompt (no 'nothing new' text)."""
     env = await make_env(with_goals=False)
 
-    await env.clock.advance(AFTER)
-    await env.clock.advance(AFTER)
+    await env.advance(AFTER)
+    await env.advance(AFTER)
     assert env.agent.calls[1]["text"] == heartbeat.DEFAULT_HEARTBEAT_PROMPT
 
 
@@ -594,11 +600,11 @@ async def test_later_beat_sends_only_the_new_memory_not_a_retired_block(make_env
     await add_message(env, "irc:#test", "talking about the wiki backup")
     await env.tools["add_goal"]("Old job", _ctx=ctx)
     await env.tools["retire_goal"](1, "OLDCONCLUSION it ran nightly.", _ctx=ctx)
-    await env.clock.advance(AFTER)
+    await env.advance(AFTER)
     await env.tools["add_goal"]("Live job", _ctx=ctx)
     await env.tools["retire_goal"](2, "NEWCONCLUSION the schedule holds.", _ctx=ctx)
 
-    await env.clock.advance(AFTER)
+    await env.advance(AFTER)
     first, second = (c["text"] for c in env.agent.calls)
     assert "OLDCONCLUSION" in first
     # Beat two: the new conclusion appears once, in memory's section, which
@@ -633,7 +639,7 @@ async def test_beat_omits_a_goal_retired_before_the_status_fix(make_env):
     )
     await env.db.commit()
 
-    await env.clock.advance(AFTER)
+    await env.advance(AFTER)
     assert len(env.agent.calls) == 1
     text = env.agent.calls[0]["text"]
     assert "An old goal retired before the fix" not in text

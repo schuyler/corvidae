@@ -1,7 +1,7 @@
 """Kernel clock: wall and monotonic time, interruptible sleep, one-shot timers.
 
-Runtime builds one Clock and registers it as "clock". The scheduler, the idle
-tracker and memory's retention timer all run on it, so time passing is a
+Runtime builds one Clock and registers it as "clock". The scheduler, the
+Agent's idle tick and memory's retention timer all run on it, so time passing is a
 kernel input and tests can swap in a fake (tests/fake_clock.py).
 
 Callbacks must let ``asyncio.CancelledError`` through (catch ``Exception``,

@@ -222,7 +222,7 @@ class TestUnreachableServer:
         self, mcp_url, pm, kernel_clock
     ):
         # R2 (loop): the loop makes a second attempt after the first fails.
-        clock, _ = kernel_clock
+        clock = kernel_clock
         plugin = McpClientPlugin(None)
         config = {"mcp": {"servers": _two_servers(mcp_url, _closed_port_url())}}
         attempts: list[str] = []

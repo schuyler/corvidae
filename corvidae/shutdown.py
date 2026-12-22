@@ -39,7 +39,7 @@ DEFAULT_SHUTDOWN_TIMEOUTS = ShutdownTimeouts(graceful=3.0, exit=5.0)
 # Upper bound on how long a plugin's on_stop may take. Runtime gives the whole
 # stop broadcast daemon.shutdown_timeout (3 s by default), so each slow plugin
 # (MCP client, web transport) takes the graceful budget less a reserve for the
-# rest of the broadcast (other plugins' on_stop, idle.stop, clock.close) and,
+# rest of the broadcast (other plugins' on_stop, clock.close) and,
 # for MCP, the cancel grace spent after the bound (#760). At the default 3 s
 # that is the historical 2.5 s.
 STOP_RESERVE_SECONDS = 0.5

@@ -105,17 +105,18 @@ class TestRaisingNotifyDeliversError:
         # model still gets an error result for the call, and the id clears.
         plugin, channel, db = await build_plugin_and_channel()
         try:
-            original = plugin._note_activity
+            original = plugin._notification_metadata
             failures = {"left": 0}
 
-            # Fail the next _note_activity call made from on_notify.
-            def flaky_note_activity(channel_id):
+            # Fail the next _notification_metadata call, made from on_notify
+            # before the enqueue.
+            def flaky_metadata(channel, tool_call_id):
                 if failures["left"]:
                     failures["left"] -= 1
                     raise RuntimeError("notify enqueue explosion")
-                return original(channel_id)
+                return original(channel, tool_call_id)
 
-            plugin._note_activity = flaky_note_activity
+            plugin._notification_metadata = flaky_metadata
 
             with caplog.at_level(logging.WARNING, logger="corvidae"):
                 # Arm the failure from inside the tool, so it hits on_notify.

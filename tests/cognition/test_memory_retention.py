@@ -129,7 +129,7 @@ async def build_retention_env(config=None, fail_embed: bool = False):
     await init_db(db)
 
     pm = create_plugin_manager()
-    # Kernel clock and idle tracker, which memory resolves in on_start (#1180).
+    # Kernel clock, which memory resolves in on_start (#1180).
     install_kernel_clock(pm)
     persistence = PersistencePlugin()
     persistence.db, persistence.writer = await attach_store(db)

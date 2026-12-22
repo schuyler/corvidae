@@ -108,7 +108,7 @@ async def env(tmp_path, monkeypatch: pytest.MonkeyPatch):
     db_path = str(tmp_path / "sessions.db")
     plugin, channel, db = await build_plugin_and_channel(db_path=db_path)
     pm = plugin.pm
-    # memory's on_start resolves the kernel clock and idle tracker (#1180).
+    # memory's on_start resolves the kernel clock (#1180).
     install_kernel_clock(pm)
     config = {
         **EMBED_CONFIG,
@@ -244,20 +244,20 @@ async def test_compaction_consolidation_fork_is_keyed_by_channel(
     assert loud_unleased_records(caplog) == []
 
 
-@pytest.mark.parametrize("via_idle_watch", [False, True])
+@pytest.mark.parametrize("via_on_idle", [False, True])
 async def test_catchup_consolidation_view_is_keyed_by_upkeep(
-    env: Env, caplog: pytest.LogCaptureFixture, via_idle_watch: bool
+    env: Env, caplog: pytest.LogCaptureFixture, via_on_idle: bool
 ) -> None:
     """The catch-up view (a range out of the window) carries a per-run
-    memory:consolidation:<channel id>:<id> key, also when the idle watch triggers
-    it from an empty context."""
+    memory:consolidation:<channel id>:<id> key, also when on_idle triggers it
+    from an empty context."""
     caplog.set_level(logging.WARNING)
     persistence = env.plugin.pm.get_plugin("persistence")
     ids = await seed_dialog(persistence, env.channel, DIALOG)
     # No live window: the range has left it, so the view is rebuilt.
     env.channel.conversation = None
 
-    if via_idle_watch:
+    if via_on_idle:
         await env.memory._on_channel_idle(env.channel.id)
     else:
         await env.memory._consolidate_range(env.channel.id, ids[-1], "compaction")

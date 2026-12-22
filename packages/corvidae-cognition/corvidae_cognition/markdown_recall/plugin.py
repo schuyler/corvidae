@@ -3,8 +3,8 @@
 A recall source (``corvidae_cognition.recall.RecallSourceMixin``) that searches
 a folder of markdown files for the turn the agent is about to take and hands
 the hits to the turn's prompt as framed CONTEXT. The index is a cheap-to-rebuild cache
-over the folder; the files are the source of truth. Startup and idle reconcile
-keep it current (the inotify directory watcher is a follow-up — it needs the
+over the folder; the files are the source of truth. A reconcile at startup and
+at each ``on_idle`` keeps it current (the inotify directory watcher is a follow-up — it needs the
 #723 constant fix, extraction from the ping plugin, and recursion).
 
 The plugin owns the wiring (config, the embedding client + encoder identity,
@@ -31,8 +31,6 @@ logger = logging.getLogger("corvidae.markdown_recall")
 DEFAULT_ROOT = "state/markdown_recall"
 DEFAULT_DB_PATH = "state/markdown_recall/index.db"
 DEFAULT_MAX_HITS = 5
-# How quiet the system must be before the idle reconcile runs.
-IDLE_QUIET_SECONDS = 30.0
 
 
 class MarkdownRecallSpec:
@@ -56,8 +54,8 @@ class MarkdownRecallPlugin(RecallSourceMixin, CorvidaePlugin):
     principle 9); the store is the only route its content reaches the window.
     """
 
-    # Hard deps: the embedding client (llm) and the idle tracker (idle).
-    depends_on = frozenset({"llm", "idle"})
+    # Hard dep: the embedding client (llm).
+    depends_on = frozenset({"llm"})
     # The store's frame label and the funnel.budgets key.
     source_name = "markdown_recall"
     # The agent.yaml block: root, db_path, max_hits, and the mixin's
@@ -71,7 +69,8 @@ class MarkdownRecallPlugin(RecallSourceMixin, CorvidaePlugin):
         self._index: MarkdownIndex | None = None
         self._root: Path | None = None
         self._max_hits = DEFAULT_MAX_HITS
-        self._startup_task: asyncio.Task | None = None
+        # The running reconcile, startup's or an on_idle's; one at a time.
+        self._reconcile_task: asyncio.Task | None = None
 
     @hookimpl
     async def on_init(self, pm, config: dict) -> None:
@@ -122,27 +121,32 @@ class MarkdownRecallPlugin(RecallSourceMixin, CorvidaePlugin):
 
     @hookimpl
     async def on_start(self, config: dict) -> None:
-        """Build the index at startup and re-sync it when the system is quiet."""
+        """Build the index at startup."""
         if self._index is None:
             return
         # The first build embeds every chunk over HTTP, so run it in the
         # background; a search before it finishes resolves to None (the index
         # is empty), never a block.
-        import asyncio
-        self._startup_task = asyncio.ensure_future(self._reconcile())
-        # Pick up out-of-band edits whenever the system goes quiet.
-        from corvidae.idle import IdleTracker
+        self._reconcile_task = asyncio.ensure_future(self._reconcile())
 
-        get_dependency(self.pm, "idle", IdleTracker).watch_system(
-            IDLE_QUIET_SECONDS, self._reconcile, name="markdown_recall.reconcile"
-        )
+    @hookimpl
+    async def on_idle(self) -> None:
+        """Pick up out-of-band edits: start a reconcile unless one is running.
+
+        In a task of its own, so a long first build doesn't hold the tick.
+        """
+        if self._index is None:
+            return
+        if self._reconcile_task is not None and not self._reconcile_task.done():
+            return
+        self._reconcile_task = asyncio.ensure_future(self._reconcile())
 
     @hookimpl
     async def on_stop(self) -> None:
-        """Cancel the startup task and close the index connection so the
+        """Cancel the reconcile task and close the index connection so the
         aiosqlite worker thread can exit. Without this, threading._shutdown
         blocks at interpreter exit and the daemon hangs (#738)."""
-        task = self._startup_task
+        task = self._reconcile_task
         if task is not None and not task.done():
             task.cancel()
             with suppress(asyncio.CancelledError):

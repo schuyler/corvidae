@@ -99,7 +99,7 @@ async def env(tmp_path, monkeypatch):
     # LLMPlugin.on_start builds one client per profile; hand it the stub.
     monkeypatch.setattr(llm, "_create_client", lambda cfg, profile="main": encoder)
 
-    clock, idle = install_kernel_clock(pm)
+    clock = install_kernel_clock(pm)
 
 
     memory = MemoryPlugin()
@@ -154,7 +154,6 @@ async def env(tmp_path, monkeypatch):
     )
 
     await memory.on_stop()
-    idle.stop()
     await clock.close()
     await db.close()
     await persistence.db.close()

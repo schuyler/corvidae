@@ -59,7 +59,7 @@ async def make_full_db(path: str | None = None) -> aiosqlite.Connection:
 
     # Initialize memory schema via MemoryPlugin
     pm = create_plugin_manager()
-    # Kernel clock and idle tracker MemoryPlugin.on_start resolves.
+    # Kernel clock MemoryPlugin.on_start resolves.
     install_kernel_clock(pm)
     persistence = PersistencePlugin()
     persistence.db, persistence.writer = await attach_store(db)
@@ -533,7 +533,7 @@ class TestPrePhase1bDb:
 
         # 2. Simulate daemon startup: add memory schema including message_fts + backfill
         pm = create_plugin_manager()
-        # Kernel clock and idle tracker MemoryPlugin.on_start resolves.
+        # Kernel clock MemoryPlugin.on_start resolves.
         install_kernel_clock(pm)
         persistence = PersistencePlugin()
         persistence.db, persistence.writer = await attach_store(db)

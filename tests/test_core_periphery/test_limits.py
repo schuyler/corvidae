@@ -153,7 +153,7 @@ class TestDefaults:
     ):
         """Absent notice_interval defaults to 300 s: no second warning at
         299 s, one at 300 s."""
-        clock, _idle = kernel_clock
+        clock = kernel_clock
         plugin, counts = await _make(
             pm, monkeypatch, {"limits": {"inbound_per_channel": 1}}
         )
@@ -255,7 +255,7 @@ class TestInbound:
     ):
         """First rejection warns naming channel and key; a second within
         notice_interval does not; after the interval it warns again."""
-        clock, _idle = kernel_clock
+        clock = kernel_clock
         plugin, counts = await _make(
             pm,
             monkeypatch,

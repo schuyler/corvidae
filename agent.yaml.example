@@ -62,8 +62,9 @@ daemon:
   # max_task_workers: 4             # concurrent background task workers
   # completed_task_buffer: 100      # completed tasks retained in memory
   # task_results_path: task-results.jsonl  # persist results to JSONL (off by default; survives deque eviction + restart)
-  # idle_cooldown_seconds, idle_poll_interval: removed; either one is a config
-  # error. Idle work runs on the kernel clock, per plugin.
+  # idle_interval: 30       # seconds between the loop's on_idle checks (fires while no channel has work)
+  # idle_cooldown_seconds, idle_poll_interval: not accepted; either one is a
+  # config error. Use idle_interval; each plugin sets its own period.
   # notification_spill_dir: state/notification-spill   # full text of cut notifications and tool results, mode 0600
   # notification_spill_max_chars: 1000000   # most characters written to one file
   # notification_spill_max_age_days: 7      # files older than this are deleted; no size limit
@@ -495,14 +496,13 @@ agent:
 # Warm-on-idle cache prefill after compaction (optional; cognition extra)
 # When compaction rewrites a channel's window, the next turn pays a
 # full-window prefill before its first token. CacheWarmPlugin marks the
-# channel when the compactor applies its summary and, once the channel
-# has been quiet for `after` seconds, issues one prefill-only call — the
+# channel when the compactor applies its summary and, once nothing has been
+# logged on the channel for `after` seconds, issues one prefill-only call — the
 # prompt the next turn would build, tool schemas included, capped to one
 # generated token — so the server's KV cache is warm when the turn
 # arrives. A warm never fires without a compaction; a failing warm retries
 # up to `max_attempts`, then drops with a warning. `after: 0` disables
-# the plugin; changing the period needs a restart (the watch is armed at
-# startup). Invalid values warn and use the default; they never fail
+# the plugin; changing the period needs a restart. Invalid values warn and use the default; they never fail
 # startup. See docs/configuration.md.
 # cache_warm:
 #   after: 300

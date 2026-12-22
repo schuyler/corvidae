@@ -28,6 +28,7 @@ from pathlib import Path
 
 import yaml
 
+from corvidae.agent import parse_idle_interval
 from corvidae.channel import (
     ChannelRegistry,
     apply_channel_config,
@@ -35,7 +36,6 @@ from corvidae.channel import (
     validate_agent_config,
 )
 from corvidae.hooks import CorvidaePlugin, hookimpl
-from corvidae.idle import validate_daemon_config
 from corvidae.llm_plugin import parse_llm_config
 from corvidae.runtime import deep_merge
 from corvidae.shutdown import parse_shutdown_timeouts
@@ -292,16 +292,6 @@ class ConfigWatcherPlugin(CorvidaePlugin):
             logger.exception("config reload failed: invalid agent config in %s", self._config_path)
             return
 
-        # Step 3c: Reject removed daemon idle keys (#165), same as startup.
-        try:
-            validate_daemon_config(new_config.get("daemon"))
-        except ValueError as exc:
-            logger.error(
-                "config reload failed: %s in %s; reload skipped, running config unchanged",
-                exc, self._config_path, exc_info=True,
-            )
-            return
-
         # Step 3d: Validate the channels section without applying it, so a
         # rejected entry leaves agent_defaults and everything else untouched
         # ("a malformed reload changes nothing", #208).
@@ -316,13 +306,16 @@ class ConfigWatcherPlugin(CorvidaePlugin):
 
         # Step 3e: Validate tools.call_timeout, tools.timeouts,
         # tools.read_file_window_fraction, tools.max_agent_depth,
-        # daemon.shutdown_timeout and daemon.exit_timeout. The keys stay
-        # restart-only; a bad value refuses the whole reload (#758, #816).
+        # daemon.shutdown_timeout, daemon.exit_timeout and
+        # daemon.idle_interval, and reject the removed daemon idle keys. The
+        # keys stay restart-only; a bad value refuses the whole reload (#758,
+        # #816).
         try:
             parse_tool_timeouts(new_config.get("tools"))
             parse_read_file_window_fraction(new_config.get("tools"))
             parse_max_agent_depth(new_config.get("tools"))
             parse_shutdown_timeouts(new_config.get("daemon"))
+            parse_idle_interval(new_config.get("daemon"))
         except ValueError as exc:
             logger.error(
                 "config reload failed: %s in %s; reload skipped, running config unchanged",

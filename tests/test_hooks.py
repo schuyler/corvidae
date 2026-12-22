@@ -192,9 +192,8 @@ def test_agentspec_has_transform_tool_result():
 
 
 def test_idle_monitor_entry_point_is_gone():
-    """R12: the idle_monitor entry point is not registered in the corvidae group.
-    (The matching "on_idle is gone from AgentSpec" check was removed under #1238;
-    what remains is the distribution-level half.)"""
+    """R12: the idle_monitor entry point is not registered in the corvidae
+    group; the loop fires on_idle itself."""
     from importlib.metadata import entry_points
 
     # IdleMonitorPlugin is deleted, so its entry point must go too.

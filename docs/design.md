@@ -206,7 +206,7 @@ Text that reaches a channel without being a message or a tool result (a late che
 
 The cognition `funnel` plugin is the admission policy: it implements `transform_held_admission` and nothing else on the hold path. Per batch, in the order offered, it applies `funnel.ingest_ttl` (a batch with no origin older than the TTL on the kernel clock is dropped whole), dedupes against the window's CONTEXT (by key for a keyed batch, within rows framed for the same source; by whole text otherwise) and spends the per-source budget and window cap, dropping an entry that can never fit with a WARNING. Entries it admits from an earlier batch of the same source in the same call count as already in the window. A budget skip on a `once` batch is a drop and on a pushed batch it is left unlisted, so the entry stays held. See [cognition.md](cognition.md#funnelplugin-packagescorvidae-cognitioncorvidae_cognitionfunnelpy).
 
-The funnel also registers `ponder()`, a bounded wait (5 s) for recall already in flight. It adds no kernel code. A tool call is a Task whose result comes back through `on_notify` with a `tool_call_id`, and the agent loop already holds the next LLM call until the channel's `pending_tool_call_ids` empties, so a tool that simply waits delays the next assistant turn and keeps the channel busy (idle work stays off). What it waits on is `held.in_flight(channel.id)`: the `before_compose` implementations that had not answered when the turn's gather ended. The gather runs before the model call, so those are the recall in flight for the turn the agent is acting in (a message that arrives during the wait gets its own turn and gather; the tool does not follow it). It returns at once when none is running or one already landed with entries, and otherwise waits with `asyncio.wait` (which does not cancel the recalls) for the first to bring entries or for all to settle. Push arrivals (`hold`, `hold_and_wake`) are not waited on. It admits nothing: the next turn does.
+The funnel also registers `ponder()`, a bounded wait (5 s) for recall already in flight. It adds no kernel code. A tool call is a Task whose result comes back through `on_notify` with a `tool_call_id`, and the agent loop already holds the next LLM call until the channel's `pending_tool_call_ids` empties, so a tool that simply waits delays the next assistant turn (the channel has no queued item meanwhile, so `on_idle` still fires). What it waits on is `held.in_flight(channel.id)`: the `before_compose` implementations that had not answered when the turn's gather ended. The gather runs before the model call, so those are the recall in flight for the turn the agent is acting in (a message that arrives during the wait gets its own turn and gather; the tool does not follow it). It returns at once when none is running or one already landed with entries, and otherwise waits with `asyncio.wait` (which does not cancel the recalls) for the first to bring entries or for all to settle. Push arrivals (`hold`, `hold_and_wake`) are not waited on. It admits nothing: the next turn does.
 
 ### Broadcast dispatch and result resolution
 
@@ -270,6 +270,7 @@ owner's plugin name after the prefix.
 | `register_llm_stages` | broadcast (sync, imperative) | `LLMPlugin.on_start`, once, before it creates clients: plugins add `stages[name] = kind` (`chat` or `embedding`) for each model-calling stage they own |
 | `on_agent_response` | broadcast | after agent loop produces a text response, including a final the gate vetoed (or an empty one): the assistant row is already in the window, tagged `UNSENT` when not sent (`final_was_unsent`), and the transport send comes after. Discord, Signal, Zulip, ACP and CLI implement it to release per-turn state for an unsent final; `SilencePlugin` records declines; `MemoryPlugin` runs its turn consolidation trigger from it, awaiting nothing, since the send waits on the hook |
 | `on_notify` | broadcast | inject a notification into a channel queue |
+| `on_idle` | broadcast, awaited | the Agent's idle tick, once every `daemon.idle_interval` seconds while no channel has an item queued or in flight (tool calls may still be running); no arguments ([The idle tick](#the-idle-tick-on_idle)). `MemoryPlugin`, `HeartbeatPlugin`, `CacheWarmPlugin` and `MarkdownRecallPlugin` implement it |
 | `should_process_message` | broadcast / resolve_reject_wins | `on_message`, before enqueue, carrying the transport-minted `trace_id`; no kernel implementation (`LimitsPlugin`, `core-periphery` extra, rejects at `limits.inbound_per_channel`); None from empty broadcast allows all messages |
 | `should_send_response` | broadcast / resolve_reject_wins | the [output gate](#the-output-gate): before each outbound emission, with `emission` in `final`, `progress`, `thinking`, `error` and the item's `trace_id` and `annotations`; a veto of `final` stores the row as `UNSENT`; the `final` firing runs under the channel's [check allowance](#the-check-allowance), so a raising implementation there is no opinion and its siblings' verdicts stand; `CritiquePlugin` vetoes a critique-origin `final` that is exactly `NO_REPLY` and, with no appraisal plugin loaded, runs one random before-send lens on `critique.fallback_rate` of finals (on objections it refuses the draft, as below); `AppraisalPlugin` scores a final draft's lenses in one fork and, on objections, refuses the draft too. Either refusal holds the draft for one revision, and neither checks while a hold is outstanding on the channel; and `SilencePlugin` vetoes any `final` of any origin that contains `NO_REPLY` (a containment check, not an exact match) (cognition extra); a raising implementation fails open (logged, sent); `OutboundCapPlugin` vetoes every emission on a channel once the agent has sent `outbound_cap.max_messages` there since the last admitted human message, and likewise once it has sent `outbound_cap.max_messages_per_window` in the last `outbound_cap.window_seconds` — a sliding window a human message does not reset, shipped unset (`outbound-cap` extra, #791, #821, threat-model finding 19); no kernel implementation, so with none registered everything is sent |
 | `should_start_work` | veto, called by hand / first `WorkRefusal` wins | the [admission seam](#the-admission-seam-should_start_work) (K1, #1050): `subagent` (kind `task`), `fork` (kind `fork`) and `notify_other_channel` (kind `note`) call `offer_work` before they enqueue anything; `channel` is the queue the work would land on, `source_channel` the channel it comes from; a raising implementation is logged and treated as no opinion; `LimitsPlugin` refuses past `limits.max_waiting` (`core-periphery` extra); no kernel implementation, so with none registered everything starts |
@@ -1417,9 +1418,9 @@ only when the consumer asks for its next item.
 peek and its take. It removes each item with `get_nowait()` and calls
 `task_done()` for it at once. The consumer's own item is not marked done
 until the turn ends, so `SerialQueue.drain()` (`Queue.join`) still waits for
-the whole burst's turn, and `_note_settled` runs once, at the end of the
-turn, after which the queue holds none of the burst's items; no idle signal
-fires between the dequeue and the end of the turn. Peeking reads
+the whole burst's turn. The absorbed items stay in `pending_items()` until
+the turn ends, so the channel has work, and `on_idle` cannot fire, between
+the dequeue and the end of the turn. Peeking reads
 `asyncio.Queue._queue`, the deque that asyncio's own `LifoQueue` and
 `PriorityQueue` override. `shortcut: relies on a CPython-private
 attribute; replace the asyncio.Queue with an owned deque plus an Event if
@@ -1573,15 +1574,7 @@ last — its call+results block always ends on a `tool` message, real or
 placeholder. This matters because llama.cpp reads a trailing assistant
 message as a prefill and rejects it under `enable_thinking`.
 
-The Agent also feeds the kernel idle tracker (see [Clock and idle
-tracker](#clock-and-idle-tracker-clockpy-idlepy)). It calls
-`IdleTracker.note_activity(channel_id)` when an item is enqueued, and
-`note_settled(channel.id)` when an item finishes and nothing remains on the
-channel: its queue is empty and it has no pending tool calls (subagent
-tasks included; their results arrive as notifications that settle the
-channel again). The Agent only pushes; the tracker never reads the
-queues. Without an `"idle"` plugin the Agent logs a warning and idle
-signals are off.
+The Agent also fires `on_idle` (see [The idle tick](#the-idle-tick-on_idle)).
 
 **`_resolve_display_text`** calls `transform_display_text`
 (`firstresult=True` wrapper chain). If the hook returns a value,
@@ -1721,8 +1714,9 @@ those four transports implement it, guard it with `owns()`, and release the
 same state when `final_was_unsent(channel)` (newest assistant row is
 `UNSENT`) is true. A sent final releases only in `send_message`, so each
 final releases once. This runs whether or not any plugin vetoed, so an empty
-final ends the turn too. Web needs nothing: it clears "working" on the idle
-tracker's settle signal. The rule for plugin authors is in
+final ends the turn too. Web clears its "working" indicator the same way,
+in `send_message`, `on_agent_response` and `on_turn_ended_without_final`,
+unless a reply is still owed. The rule for plugin authors is in
 [plugin-guide.md](plugin-guide.md#transports-with-per-turn-state).
 
 The max-turns branch strips `tool_calls` from both the persisted row and
@@ -2066,7 +2060,7 @@ A notification or tool result too long to show inline is cut, and its full
 text is written once to a file the agent reads on demand. Despite its name,
 the service and its `daemon.notification_spill_*` keys cover both. `NotificationSpill` is a kernel
 service, not an entry-point plugin: `Runtime.start()` registers it as
-`"spill"` beside `"registry"`, `"clock"` and `"idle"`, and listing it in
+`"spill"` beside `"registry"` and `"clock"`, and listing it in
 `plugins.disabled` fails dependency validation. It depends on `"clock"` and
 `"tools"`.
 
@@ -2482,15 +2476,14 @@ stay shifted. `parse_rotation` validates
 the two keys in `on_init`; a bad value is a config error. Nothing reads a
 rotated segment; `message_log` is the durable record (principle 4).
 
-## Clock and idle tracker (`clock.py`, `idle.py`)
+## Clock (`clock.py`)
 
-Time passing and the system going quiet are kernel inputs. `Runtime.start()`
-builds one `Clock` and one `IdleTracker` and registers them with the plugin
-manager as `"clock"` and `"idle"` before the entry points load. They are
-not entry-point plugins. Listing either in `plugins.disabled` unregisters
-it, and startup then fails dependency validation. Plugins declare
-`depends_on = frozenset({"clock"})` or `{"clock", "idle"}` and resolve them
-with `get_dependency`.
+Time passing is a kernel input. `Runtime.start()` builds one `Clock` and
+registers it with the plugin manager as `"clock"` before the entry points
+load. It is not an entry-point plugin. Listing it in `plugins.disabled`
+unregisters it, and startup then fails dependency validation. Plugins
+declare `depends_on = frozenset({"clock"})` and resolve it with
+`get_dependency`.
 
 **Clock.** `now()` is wall time, `monotonic()` is monotonic time, and
 `sleep(delay, wake=None)` sleeps on the monotonic clock until `delay`
@@ -2508,55 +2501,44 @@ running callbacks that way.
 
 The Agent uses the clock for turn retries: it schedules a
 `turn-retry:<channel id>` timer after a backend-unreachable failure (see
-Message processing). The notification spill service uses it for its hourly
+Message processing). It also runs its idle tick on it (below). The notification spill service uses it for its hourly
 cleanup of aged spill files, and for the wall time those files age against
 ([Notification spill](#notification-spill-spillpy)).
 
-**IdleTracker.** It answers "has this channel been quiet for N seconds?" and
-"has the whole system?". A channel is busy from `note_activity` until
-`note_settled`, and quiet from then on. The system is quiet when no
-channel is busy, counted from the last settle (or from `start()`).
+**Lifecycle.** Shutdown runs `agent.on_stop`, the `on_stop` broadcast and
+then `clock.close()`, which cancels any timers plugins left behind. Plugins
+should still cancel their own timers in `on_stop`.
 
-A plugin registers a watch:
+### The idle tick (`on_idle`)
 
-```python
-self._watch = idle.watch_channels(1800, self._on_quiet, name="my.plugin")
-self._sys = idle.watch_system(60, self._on_system_quiet, name="my.plugin.sys")
-```
+The Agent keeps one timer on the clock, named `on_idle`. It waits
+`daemon.idle_interval` seconds (default 30), and if no channel has work it
+awaits the observe hook `on_idle()`; then it re-arms. A channel has work
+while its `SerialQueue` holds an item, queued or in flight
+(`pending_items()`, which counts the items a coalesced turn absorbed). A
+tool call or any other task still running is not work; its result is, once
+it is queued. A pending turn retry is not work until its timer queues it.
 
-`watch_channels(period, cb)` calls `cb(channel_id)` once a channel has been
-quiet `period` seconds. `watch_system(period, cb)` calls `cb()` once the
-whole system has been. Both return an `IdleWatch` with `cancel()`. A watch
-repeats every `repeat` seconds (default `period`) while the quiet lasts, and
-only if nothing became active while the callback ran. `repeat` must be a
-positive finite number, and a negative `period` is rejected: both raise
-`ValueError` naming the watch. A zero period therefore needs an explicit
-`repeat`. A due zero-period watch runs through `Clock.call_soon`, so
-`clock.close()` cancels it like any other timer. Activity cancels the
-waiting timers. An upkeep callback (consolidation, retention) never starts
-a turn or enqueues anything; it does plugin-owned work. The one agency
-watcher, cognition's `HeartbeatPlugin`, starts a turn from its system
-watch through `on_notify` (principle 13; [cognition.md](cognition.md#heartbeatplugin)).
-A callback that awaits before acting can call `system_quiet()` to re-check
-that no channel went busy in the meantime.
+The tick starts at the end of `Agent.on_start`, so nothing fires before the
+Agent can take work, and `Agent.on_stop` cancels it. A firing in progress
+when `on_stop` runs finishes and does not re-arm. Because the tick awaits
+the hook before re-arming, two firings never overlap and the loop keeps no
+flag, cooldown or per-plugin state.
 
-This is a registration API, not a hook. A hook cannot carry per-plugin
-periods, and a broadcast with a global cooldown starves any plugin whose
-period is longer than the cooldown.
+The hook carries nothing. Each implementation decides for itself whether to
+act, from its own records and the time of the last logged message
+(`message_log`). Work can arrive as soon as the hook is dispatched, so an
+implementation that acts after an `await` and must not act while work waits
+re-checks with `Agent.waiting_work()`. A slow implementation delays the next
+tick for every plugin, so long work runs in a task of the plugin's own.
+Upkeep (consolidation, retention, cache warming, index reconcile) never
+starts a turn or enqueues anything. The one agency implementation,
+cognition's `HeartbeatPlugin`, starts a turn through `on_notify`
+(principle 13; [cognition.md](cognition.md#heartbeatplugin)).
 
-**Restart seed.** A freshly booted daemon has seen no traffic, but its
-channels have history. `PersistencePlugin.on_start` calls
-`note_restored(channel_id, last_activity)` for every channel in
-`message_log`, so each is quiet since its last message (wall-time age,
-converted to monotonic). A channel with history that has not spoken since
-before the restart therefore reaches its idle period on schedule instead
-of never. `note_restored` ignores channels the tracker already knows.
-
-**Lifecycle.** The tracker does not fire until `Runtime.start()` calls
-`idle.start()`, after the Agent can take work. Shutdown runs
-`agent.on_stop`, the `on_stop` broadcast, `idle.stop()` and then
-`clock.close()`, which cancels any timers plugins left behind. Plugins
-should still cancel their own watches and timers in `on_stop`.
+A restart needs nothing special: the first tick after start finds no work,
+and a plugin measuring quiet from `message_log` sees the history the
+previous process wrote.
 
 **Shutdown bounds and the exit watchdog (#746).** Two bounds, both
 `daemon:` keys parsed by `corvidae/shutdown.py` as the first step of
@@ -2624,11 +2606,11 @@ watchdog is exercised where it belongs, in subprocesses.
 included (a `CancelledError` leaked from a plugin's `on_start`, #282; a
 config error's `SystemExit` before any plugin loads finds nothing to close),
 `Runtime.run` runs `_cleanup_failed_start()` before re-raising: the
-`on_stop` broadcast, `idle.stop()` and `clock.close()`, under the same
+`on_stop` broadcast and `clock.close()`, under the same
 bound as `stop()`, `daemon.shutdown_timeout` (3 s by default). As there, an
 `on_stop` that raises an `Exception` is logged and skipped (observe hooks
-fail soft), so the last two still run; a `BaseException` or the timeout
-skips them;
+fail soft), so the clock is still closed; a `BaseException` or the timeout
+skips it;
 `asyncio.run` cancels leftover timers on exit. `agent.on_stop` is skipped, since the Agent may not
 have started. Without this, persistence's open aiosqlite connection (a
 non-daemon worker thread) kept the interpreter from exiting, so a daemon
@@ -2637,14 +2619,16 @@ failure or timeout is logged at WARNING and the start exception is the one
 that propagates, so the process exits non-zero. A plugin's `on_stop`
 therefore has to tolerate running without its `on_start` having finished.
 
-**Config.** None. Each plugin sets its own period (for instance
-`memory.idle_consolidate_after`). The former `daemon.idle_cooldown_seconds`
-and `daemon.idle_poll_interval` keys are removed, and a config that
-carries either fails at startup (a reload carrying one is rejected).
+**Config.** `daemon.idle_interval` sets the tick (restart to apply). Each
+plugin sets its own period (for instance `memory.idle_consolidate_after`).
+`daemon.idle_cooldown_seconds` and `daemon.idle_poll_interval` are not
+accepted: a config that carries either fails at startup, and a reload
+carrying one is rejected, naming the key and telling the operator to
+delete it.
 
 **Tests.** `tests/fake_clock.py` provides a fake clock and
-`install_kernel_clock(pm)`, which registers a fake clock and a real
-tracker on a plugin manager; tests advance time without sleeping.
+`install_kernel_clock(pm)`, which registers it on a plugin manager; tests
+advance time without sleeping.
 
 ## ThinkingPlugin
 
@@ -3577,7 +3561,7 @@ recurring jobs and operator-declared periodic jobs (#59; design rationale in
 **Rows.** One `schedule` table in `sessions.db`, written through the write route. A row is a
 due time, an optional interval, a target channel id, the text, and an
 origin (`reminder`; `heartbeat` is still accepted so old configs load, but
-the heartbeat is now cognition's `HeartbeatPlugin`, started on system idle).
+the heartbeat is cognition's `HeartbeatPlugin`, started from `on_idle`).
 Reminders come from the `remind_me`
 tool and the agent's recurring jobs from `add_job`; both are pinned to the
 calling channel and always carry origin `reminder` (#814). Operator jobs
@@ -4996,13 +4980,14 @@ null id). Admission and rejection fire before `on_message` returns, so the
 send handler's `finally` removes any entry still un-admitted: dropped,
 raised or cancelled. Removal is idempotent.
 
-**Working indicator.** On at admission. Off when the idle tracker reports
-the channel settled (a `watch_channels(0, ...)` watch, filtered to web's
-channels), unless a reply is still owed: an admitted-but-unpersisted entry
-or pending tool calls; the next settle re-checks. Web never reads the
-Agent's queues. A zero-period watch fires at settle, on the next loop step.
-Without an idle tracker (hand-built plugin managers) web logs a warning and
-clears on the final `send_message` instead.
+**Working indicator.** On at admission. Off when a turn on the channel ends
+with nothing more owed: after the final's `send_message` frame, on
+`on_agent_response` for a final a gate kept from sending, and on
+`on_turn_ended_without_final`. A reply is still owed while an admitted
+message is not yet persisted (a later turn answers it) or tool calls are
+pending; the turn that answers them re-checks. Web never reads the Agent's
+queues, so a queued notification that is not a tool result (a scheduler
+firing) does not hold the indicator.
 
 **Replay.** `subscribe` sets the subscription, starts buffering live
 frames and snapshots the unsent entries, all before its first `await`;
@@ -5135,7 +5120,7 @@ it still holds unsent bytes. `on_stop`:
 
 The three stages together are bounded by this transport's share of
 `daemon.shutdown_timeout`: that value less 0.5 s, kept for the rest of the
-graceful phase (the other plugins' `on_stop`, `idle.stop()`, `clock.close()`).
+graceful phase (the other plugins' `on_stop`, `clock.close()`).
 At the default 3 s that is 2.5 s, which is exactly what the stages need; an
 operator who lowers the key shortens the budget instead of pushing the daemon
 past it, and a stage still running at the bound is cancelled and logged at
@@ -5736,9 +5721,9 @@ Relative paths resolve against the directory containing `agent.yaml`.
 `Runtime.start()` (`runtime.py`) registers plugins in two stages, not a
 fixed hand-written order:
 
-1. Four kernel objects are registered by hand: `ChannelRegistry` as
-   `"registry"`, the `Clock` as `"clock"`, the `IdleTracker` as `"idle"` and
-   the `NotificationSpill` as `"spill"`
+1. Three kernel objects are registered by hand: `ChannelRegistry` as
+   `"registry"`, the `Clock` as `"clock"` and the `NotificationSpill` as
+   `"spill"`
    (`self.pm.register(..., name=...)` in `Runtime.start()`).
 2. Every other plugin loads from the `corvidae` setuptools entry-point
    group through `corvidae/plugin_loader.py`, reading
@@ -5861,7 +5846,7 @@ WARNING for an impl of a hook owned by an absent optional dependency.
 ### Current dependency graph
 
 ```
-Agent               → "registry", "task", "llm", "tools", "held"
+Agent               → "registry", "task", "llm", "tools", "held", "clock"
 HeldContext         → "registry", "spill", "clock"
 NotificationSpill   → "clock", "tools"  (kernel object, registered as "spill")
 ShellToolPlugin     → (none)
@@ -5876,14 +5861,15 @@ SubagentPlugin      → "llm", "tools"
 McpClientPlugin     → "clock"       (background reconnect loop)
 CompactionPlugin    → "llm"         (LLMPlugin); soft-uses "agent" for forks
 ThinkingPlugin      → "registry"    (ChannelRegistry)
-MemoryPlugin        → "persistence", "llm", "clock", "idle", "trace"; soft-uses "agent", "registry" for forks  (cognition extra)
+MemoryPlugin        → "persistence", "llm", "clock", "trace", "registry"; soft-uses "agent" for forks  (cognition extra)
 MemoryToolsPlugin   → "memory"      (MemoryPlugin)                                (cognition extra)
 CritiquePlugin      → "task", "llm", "trace", "held", "persistence"; soft-uses "agent" for forks                  (cognition extra)
 TracePlugin         → none; optional "outcome_log" (startup warning only)          (cognition extra)
 OutcomeLogPlugin    → "persistence", "trace"                                      (cognition extra)
 AppraisalPlugin     → "persistence", "trace"; soft-uses "agent" for forks                  (cognition extra)
 SilencePlugin       → "trace"; declines are reported through it                  (cognition extra)
-HeartbeatPlugin     → "idle", "registry"; no hard dependency on "memory"            (cognition extra)
+HeartbeatPlugin     → "registry", "clock", "agent"; optional "persistence" (without it: ERROR, never beats); no hard dependency on "memory"  (cognition extra)
+CacheWarmPlugin     → "clock", "llm", "tools", "agent"; optional "persistence" (without it: ERROR, inert)  (cognition extra)
 UsageLogPlugin      → "persistence"
 SchedulerPlugin     → "registry", "persistence", "clock"
 ```
@@ -5926,7 +5912,6 @@ corvidae/
 ├── agent.py              # Agent (single-turn dispatch)
 ├── persistence.py        # PersistencePlugin (DB lifecycle, conversation init)
 ├── clock.py              # Clock, Timer (kernel clock: now, sleep, call_later, call_at, call_soon)
-├── idle.py               # IdleTracker, IdleWatch (per-channel and system quiet)
 ├── spill.py              # NotificationSpill (cut notifications spilled to files), Cut, current_cut
 ├── thinking.py           # ThinkingPlugin, strip_thinking(), strip_reasoning_content()
 ├── compaction.py         # CompactionPlugin

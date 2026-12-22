@@ -43,7 +43,7 @@ class Recorder:
 async def build(base, block=None, extra=()):
     """The plugin on a real pm, initialised and subscribed."""
     pm, plugin, rec = create_plugin_manager(), GithubWebhookPlugin(), Recorder()
-    install_kernel_clock(pm, started=False)
+    install_kernel_clock(pm)
     for name, p in [
         ("webhook", WebhookPlugin()),
         ("registry", ChannelRegistry()),
@@ -320,7 +320,7 @@ async def test_an_endpoint_shared_with_webhook_notify_warns_once(tmp_path, caplo
     # webhook_notify's own block is read out of the same config, so build the
     # plugin manager by hand to get both sections in front of on_init.
     pm, rec = create_plugin_manager(), Recorder()
-    install_kernel_clock(pm, started=False)
+    install_kernel_clock(pm)
     plugin = GithubWebhookPlugin()
     for name, p in [
         ("registry", ChannelRegistry()),

@@ -1939,6 +1939,29 @@ class AgentSpec:
             trace_id: The turn's trace id, or None when it never resolved one.
         """
 
+    @hookspec
+    async def on_idle(self) -> None:
+        """No channel has work; fires once each tick while that holds.
+
+        Grammar class: observe (broadcast; return value ignored).
+
+        The loop checks every ``daemon.idle_interval`` seconds (default 30).
+        When no channel has an item queued or in flight, it fires this hook
+        and awaits every implementation before it starts waiting for the
+        next tick. Tool calls and subagent tasks may still be running when
+        it fires: an implementation that must not act while they run checks
+        for itself (``Agent.waiting_work()`` counts running tasks). Work can
+        arrive as soon as the hook is dispatched, so an implementation that
+        acts after an ``await`` and must not act while work waits re-checks
+        the same way.
+
+        The hook carries no duration. A plugin that acts after a period of
+        quiet works it out from its own records or from the newest
+        ``message_log`` row, and keeps its own state. Return promptly: a slow
+        implementation delays the next tick for every plugin. Run long work
+        in a task of your own.
+        """
+
     @hookspec(firstresult=True)
     async def transform_display_text(
         self, channel: "Channel", text: str, result_message: dict

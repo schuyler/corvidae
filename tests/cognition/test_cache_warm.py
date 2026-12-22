@@ -2,8 +2,9 @@
 
 The compaction fixture applies the kernel's real ``replace_with_summary``
 and then fires the plugin's ``on_compaction`` handler, in the compactor's
-own order. The chat double records kwargs, and the idle harness drives the
-real ``IdleTracker`` on a fake clock.
+own order. The chat double records kwargs. The harness logs a message on
+the channel to start its quiet and fires ``on_idle`` after advancing a fake
+clock, as the loop's tick does.
 """
 
 import asyncio
@@ -12,12 +13,14 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, NonCallableMagicMock
 
+import aiosqlite
 from _optional_extras import optional_extra
 
 from corvidae.agent import Agent
 from corvidae.attribution import get_attribution
 from corvidae.context import ContextWindow
 from corvidae.llm_plugin import LLMPlugin
+from corvidae.persistence import PersistencePlugin, init_db
 from corvidae.tool_collection import ToolCollectionPlugin
 
 with optional_extra("corvidae_cognition"):
@@ -54,6 +57,9 @@ class _FakePM:
 
     def get_plugin(self, name):
         return self._plugins.get(name)
+
+    def has_plugin(self, name):
+        return name in self._plugins
 
 
 class _FakeChannel:
@@ -95,7 +101,7 @@ async def _warm_env(
     capture=None,
     chat_side_effect=None,
 ):
-    """CacheWarmPlugin on a _FakePM with the real tracker + FakeClock.
+    """CacheWarmPlugin on a _FakePM with a FakeClock and a session DB.
 
     ``after``/``max_attempts`` go into the cache_warm config section; ABSENT
     leaves the key out. ``warm_fails`` makes every chat call raise;
@@ -111,7 +117,12 @@ async def _warm_env(
             "_warm_env: chat_side_effect and warm_fails are mutually exclusive"
         )
     pm = _FakePM()
-    clock, tracker = install_kernel_clock(pm)
+    clock = install_kernel_clock(pm)
+    db = await aiosqlite.connect(":memory:")
+    await init_db(db)
+    persistence = PersistencePlugin()
+    persistence.db = db
+    pm.register(persistence, name="persistence")
 
     async def _chat(messages, **kwargs):
         if capture is not None:
@@ -152,29 +163,34 @@ async def _warm_env(
         await plugin.on_start(config)
 
     env = {
-        "plugin": plugin, "pm": pm, "clock": clock, "tracker": tracker,
+        "plugin": plugin, "pm": pm, "clock": clock, "db": db,
         "client": client, "llm": llm, "config": config, "channel": channel,
     }
     try:
         yield env
     finally:
-        # on_stop raising must not skip the tracker/clock teardown: a leaked
-        # tracker across tests turns a real failure into a confusing one.
+        # on_stop raising must not skip the clock and DB teardown.
         try:
             await plugin.on_stop()
         finally:
-            tracker.stop()
             await clock.close()
+            await db.close()
 
 
-def _settle(env):
-    """Make CHANNEL tracked and quiet, arming the watch at settle + period.
+async def _settle(env):
+    """Log a message on CHANNEL now, so its quiet starts here."""
+    await env["db"].execute(
+        "INSERT INTO message_log (channel_id, message, timestamp) VALUES (?, ?, ?)",
+        (CHANNEL, "{}", env["clock"].now()),
+    )
+    await env["db"].commit()
 
-    The kernel normally feeds these from the agent's turn; a plugin-local
-    harness pushes them by hand (note_activity/note_settled).
-    """
-    env["tracker"].note_activity(CHANNEL)
-    env["tracker"].note_settled(CHANNEL)
+
+async def _tick(env, seconds):
+    """Let ``seconds`` pass, then fire on_idle as the loop's tick does."""
+    await env["clock"].advance(seconds)
+    await env["plugin"].on_idle()
+    await asyncio.gather(*env["plugin"]._warms.values(), return_exceptions=True)
 
 
 async def _compact(env, conv, retain_count=1):
@@ -206,7 +222,7 @@ async def _drive_to_quiescence(env, max_rounds=20):
     prev = -1
     stagnant = 0
     for _ in range(max_rounds):
-        await env["clock"].advance(WATCH_PERIOD + 5)
+        await _tick(env, WATCH_PERIOD + 5)
         now = env["client"].chat.await_count
         stagnant = stagnant + 1 if now == prev else 0
         if stagnant >= 2:
@@ -217,8 +233,6 @@ async def _drive_to_quiescence(env, max_rounds=20):
         f"(last count {prev})"
     )
 
-
-# ---------------------------------------------------------------- behavior
 
 # ---------------------------------------------------------------- behavior
 
@@ -242,9 +256,9 @@ async def test_warm_fires_once_after_compaction():
             return orig_build(*args, **kwargs)
 
         conv.build_prompt = spy
-        _settle(env)
+        await _settle(env)
         await _compact(env, conv)
-        await env["clock"].advance(WATCH_PERIOD + 5)
+        await _tick(env, WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 1
         call = env["client"].chat.await_args
         assert seen == [
@@ -258,16 +272,16 @@ async def test_warm_fires_once_after_compaction():
             {"stage": "cache_warm", "channel_id": CHANNEL, "lease_key": CHANNEL}
         ]
         assert get_attribution() == {}
-        await env["clock"].advance(WATCH_PERIOD + 5)
+        await _tick(env, WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 1
 
 
 async def test_empty_tool_view_sends_no_tools():
     async with _warm_env() as env:
         conv = _window(env["channel"])
-        _settle(env)
+        await _settle(env)
         await _compact(env, conv)
-        await env["clock"].advance(WATCH_PERIOD + 5)
+        await _tick(env, WATCH_PERIOD + 5)
         assert env["client"].chat.await_args.kwargs["tools"] is None
 
 
@@ -285,9 +299,9 @@ async def test_warm_uses_the_agents_current_mid_role():
 
         conv.build_prompt = spy
         env["pm"].get_plugin("agent").mid_conversation_system_role = "user"
-        _settle(env)
+        await _settle(env)
         await _compact(env, conv)
-        await env["clock"].advance(WATCH_PERIOD + 5)
+        await _tick(env, WATCH_PERIOD + 5)
         assert seen == [{"mid_conversation_system_role": "user"}]
 
 
@@ -297,17 +311,17 @@ async def test_uncompacted_turn_warms_nothing():
         conv = _window(env["channel"])
         conv.append({"role": "user", "content": "hi"})
         conv.append({"role": "assistant", "content": "reply"})
-        _settle(env)
-        await env["clock"].advance(2 * (WATCH_PERIOD + 5))
+        await _settle(env)
+        await _tick(env, 2 * (WATCH_PERIOD + 5))
         assert env["client"].chat.await_count == 0
 
 
 async def test_zero_after_disables():
     async with _warm_env(after=0) as env:
         conv = _window(env["channel"])
-        _settle(env)
+        await _settle(env)
         await _compact(env, conv)
-        await env["clock"].advance(DEFAULT_PERIOD + 5)
+        await _tick(env, DEFAULT_PERIOD + 5)
         assert env["client"].chat.await_count == 0
 
 
@@ -315,9 +329,9 @@ async def test_no_client_stays_inert(caplog):
     with caplog.at_level(logging.WARNING, logger="corvidae.cache_warm"):
         async with _warm_env(client_none=True) as env:
             conv = _window(env["channel"])
-            _settle(env)
+            await _settle(env)
             await _compact(env, conv)
-            await env["clock"].advance(WATCH_PERIOD + 5)
+            await _tick(env, WATCH_PERIOD + 5)
             assert env["client"].chat.await_count == 0
     assert "no LLM client" in caplog.text
 
@@ -325,7 +339,7 @@ async def test_no_client_stays_inert(caplog):
 async def test_failed_warm_retries_then_drops_at_cap(caplog):
     async with _warm_env(warm_fails=True, max_attempts=2) as env:
         conv = _window(env["channel"])
-        _settle(env)
+        await _settle(env)
         await _compact(env, conv)
         assert await _drive_to_quiescence(env) == 2
         assert CHANNEL not in env["plugin"]._pending
@@ -361,48 +375,70 @@ async def test_compaction_during_inflight_warm_keeps_newer_mark():
 
     async with _warm_env(chat_side_effect=slow_chat) as env:
         conv = _window(env["channel"])
-        _settle(env)
+        await _settle(env)
         await _compact(env, conv)
-        fire1 = asyncio.create_task(env["clock"].advance(WATCH_PERIOD + 5))
+        fire1 = asyncio.create_task(_tick(env, WATCH_PERIOD + 5))
         await asyncio.wait_for(parked.wait(), PARK_TIMEOUT)
         await _compact(env, conv)
         gate.set()
         await fire1
         assert env["plugin"]._pending[CHANNEL][1] == 0
-        await env["clock"].advance(WATCH_PERIOD + 5)
+        await _tick(env, WATCH_PERIOD + 5)
         assert calls == 2
 
 
-async def test_stop_during_inflight_warm_drops_retry():
+async def test_on_idle_returns_while_warm_runs_and_starts_no_second_warm():
     gate = asyncio.Event()
     parked = asyncio.Event()
 
     async def slow_chat(messages, **kwargs):
         parked.set()
         await gate.wait()
-        raise RuntimeError("warm boom")
 
     async with _warm_env(chat_side_effect=slow_chat) as env:
         conv = _window(env["channel"])
-        _settle(env)
+        await _settle(env)
         await _compact(env, conv)
-        fire = asyncio.create_task(env["clock"].advance(WATCH_PERIOD + 5))
+        await env["clock"].advance(WATCH_PERIOD + 5)
+        await asyncio.wait_for(env["plugin"].on_idle(), PARK_TIMEOUT)
         await asyncio.wait_for(parked.wait(), PARK_TIMEOUT)
-        old_pending = env["plugin"]._pending
-        await env["plugin"].on_stop()
+        await _compact(env, conv)
+        await asyncio.wait_for(env["plugin"].on_idle(), PARK_TIMEOUT)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert env["client"].chat.await_count == 1
         gate.set()
-        await fire
-        assert old_pending == {}
+        await asyncio.gather(*env["plugin"]._warms.values())
+
+
+async def test_stop_cancels_inflight_warm():
+    gate = asyncio.Event()
+    parked = asyncio.Event()
+
+    async def slow_chat(messages, **kwargs):
+        parked.set()
+        await gate.wait()
+
+    async with _warm_env(chat_side_effect=slow_chat) as env:
+        conv = _window(env["channel"])
+        await _settle(env)
+        await _compact(env, conv)
+        await env["clock"].advance(WATCH_PERIOD + 5)
+        await env["plugin"].on_idle()
+        await asyncio.wait_for(parked.wait(), PARK_TIMEOUT)
+        task = env["plugin"]._warms[CHANNEL]
+        await env["plugin"].on_stop()
+        assert task.cancelled()
+        assert not env["plugin"]._warms
 
 
 async def test_torn_down_channel_drops_mark():
     async with _warm_env() as env:
         conv = _window(env["channel"])
-        _settle(env)
+        await _settle(env)
         await _compact(env, conv)
         env["channel"].conversation = None
-        # Direct call: the tracker would swallow a raise from the callback.
-        await env["plugin"]._warm_if_pending(CHANNEL)
+        await _tick(env, WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 0
         assert env["plugin"]._pending == {}
 
@@ -411,9 +447,9 @@ async def test_warm_skips_when_tool_view_absent():
     async with _warm_env() as env:
         conv = _window(env["channel"])
         conv.tool_view = None
-        _settle(env)
+        await _settle(env)
         await _compact(env, conv)
-        await env["clock"].advance(WATCH_PERIOD + 5)
+        await _tick(env, WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 0
 
 
@@ -422,9 +458,9 @@ async def test_warm_skips_when_tool_view_stale():
         conv = _window(env["channel"])
         conv.tool_view = SimpleNamespace(schemas=[{"name": "old_tool"}], generation=7)
         env["pm"].get_plugin("tools").generation = 8
-        _settle(env)
+        await _settle(env)
         await _compact(env, conv)
-        await env["clock"].advance(WATCH_PERIOD + 5)
+        await _tick(env, WATCH_PERIOD + 5)
         assert env["client"].chat.await_count == 0
 
 
@@ -432,3 +468,42 @@ async def test_max_attempts_reloads_live():
     async with _warm_env() as env:
         await env["plugin"].on_config_reload({"cache_warm": {"max_attempts": 7}})
         assert env["plugin"]._max_attempts == 7
+
+
+async def test_no_warm_until_the_channels_last_message_is_after_old():
+    """The warm waits ``after`` seconds from the channel's last logged message."""
+    async with _warm_env() as env:
+        conv = _window(env["channel"])
+        await _compact(env, conv)
+        await _settle(env)
+        await _tick(env, WATCH_PERIOD - 1)
+        assert env["client"].chat.await_count == 0
+        await _tick(env, 1)
+        assert env["client"].chat.await_count == 1
+
+
+async def test_no_persistence_logs_error_and_stays_inert(caplog):
+    """Without the persistence plugin there is no log to measure quiet from:
+    one ERROR naming persistence and the remedy, and no warm."""
+    pm = _FakePM()
+    clock = install_kernel_clock(pm)
+    llm = NonCallableMagicMock(spec=LLMPlugin)
+    llm.get_client.return_value = MagicMock()
+    pm.register(llm, name="llm")
+    pm.register(NonCallableMagicMock(spec=ToolCollectionPlugin), name="tools")
+    pm.register(NonCallableMagicMock(spec=Agent), name="agent")
+    plugin = CacheWarmPlugin()
+    try:
+        with caplog.at_level(logging.ERROR, logger="corvidae.cache_warm"):
+            await plugin.on_init(pm, {})
+            await plugin.on_start({})
+        errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+        assert len(errors) == 1
+        assert "persistence" in errors[0] and "cache_warm.after" in errors[0]
+        await plugin.on_compaction(
+            channel=_FakeChannel(), summary_msg={}, retain_count=0, compacted_ids=[]
+        )
+        await plugin.on_idle()
+        llm.get_client.return_value.chat.assert_not_called()
+    finally:
+        await clock.close()

@@ -26,6 +26,7 @@ from pathlib import Path
 
 import yaml
 
+from corvidae.agent import parse_idle_interval
 from corvidae.channel import ChannelRegistry, load_channel_config, validate_agent_config
 from corvidae.clock import Clock
 from corvidae.hooks import (
@@ -37,7 +38,6 @@ from corvidae.hooks import (
     report_orphan_hookimpls,
     validate_dependencies,
 )
-from corvidae.idle import IdleTracker, validate_daemon_config
 from corvidae.llm_plugin import parse_llm_config
 from corvidae.logging import configure_logging
 from corvidae.plugin_loader import (
@@ -146,7 +146,6 @@ class Runtime:
         self.pm = None
         self.registry = None
         self.clock = None
-        self.idle = None
         # Shutdown bounds; replaced by the parsed daemon section at startup.
         self.shutdown_timeouts = DEFAULT_SHUTDOWN_TIMEOUTS
 
@@ -231,14 +230,12 @@ class Runtime:
         # 5. Create plugin manager
         self.pm = create_plugin_manager()
 
-        # 6. Create ChannelRegistry, Clock, IdleTracker and NotificationSpill and register them.
+        # 6. Create ChannelRegistry, Clock and NotificationSpill and register them.
         # Kernel objects: not loaded from entry points, not disableable.
         self.registry = ChannelRegistry()
         self.pm.register(self.registry, name="registry")
         self.clock = Clock()
-        self.idle = IdleTracker(self.clock)
         self.pm.register(self.clock, name="clock")
-        self.pm.register(self.idle, name="idle")
         self.spill = NotificationSpill()
         self.pm.register(self.spill, name="spill")
 
@@ -250,7 +247,7 @@ class Runtime:
             # failure here still cleans up under the configured bound.
             self.shutdown_timeouts = parse_shutdown_timeouts(config.get("daemon"))
             validate_agent_config(config.get("agent", {}))
-            validate_daemon_config(config.get("daemon"))
+            parse_idle_interval(config.get("daemon"))
             # The llm profiles, defaults and stage map: a bad block exits
             # here, before any plugin loads.
             parse_llm_config(config.get("llm"))
@@ -372,9 +369,8 @@ class Runtime:
         3.  Set config["_base_dir"] from config_path (after merge; cannot be overridden).
         4.  Configure logging (MUST be first operational step after config load).
         5.  Create plugin manager.
-        6.  Create ChannelRegistry, Clock, IdleTracker and NotificationSpill and
-            register them with the plugin manager as "registry", "clock",
-            "idle" and "spill".
+        6.  Create ChannelRegistry, Clock and NotificationSpill and register
+            them with the plugin manager as "registry", "clock" and "spill".
         7.  Validate the agent, daemon and llm sections and tools.call_timeout /
             tools.timeouts; load channel config from merged config.
         7b. Snapshot the kernel object names (not replaceable).
@@ -397,9 +393,9 @@ class Runtime:
             NOTE: Agent.on_start has no @hookimpl — the broadcast skips it.
         12. Retrieve agent plugin; raise RuntimeError if absent.
             await agent.on_start(config=config) explicitly, after the broadcast
-            so that plugins Agent depends on have already started.
-        13. Start the idle tracker, so nothing fires before the Agent can
-            take work.
+            so that plugins Agent depends on have already started. The
+            Agent's idle tick starts here, so on_idle never fires before
+            the Agent can take work.
         """
         # 1-3. Load, merge and mark the config.
         config = self.load_config()
@@ -419,11 +415,8 @@ class Runtime:
             raise RuntimeError("Agent plugin not registered — check entry points")
         await agent.on_start(config=config)
 
-        # 13. Start the idle tracker now that the Agent can take work.
-        self.idle.start()
-
     async def stop(self) -> None:
-        """Graceful shutdown: agent.on_stop, pm.ahook.on_stop, idle.stop, clock.close.
+        """Graceful shutdown: agent.on_stop, pm.ahook.on_stop, clock.close.
 
         Runs under ``daemon.shutdown_timeout`` (default 3 s); os._exit(1) on
         timeout. The exit watchdog (``daemon.exit_timeout``) is armed by
@@ -451,8 +444,7 @@ class Runtime:
         """Run agent and plugin shutdown in order. Called under a timeout in stop()."""
         await agent.on_stop()
         await self.pm.ahook.on_stop()
-        # Stop the tracker, then cancel any timers plugins left on the clock.
-        self.idle.stop()
+        # Cancel any timers plugins left on the clock.
         await self.clock.close()
 
     async def _cleanup_failed_start(self) -> None:
@@ -461,16 +453,15 @@ class Runtime:
         Also the teardown for the restart pre-flight, which loads plugins
         without starting an agent.
 
-        Runs the on_stop broadcast, stops the idle tracker and closes the
-        clock under the same bound as stop() (daemon.shutdown_timeout).
+        Runs the on_stop broadcast and closes the clock under the same bound as stop() (daemon.shutdown_timeout).
         Skips agent.on_stop, since the agent may never have started. Every failure here is logged
         and swallowed, so the start failure is what the caller sees.
         """
         # Config loading failed before a plugin manager existed: nothing to close.
         if self.pm is None:
             return
-        # Same steps and bound as stop(), minus agent.on_stop. clock and idle
-        # exist whenever pm does (start() creates all three together).
+        # Same steps and bound as stop(), minus agent.on_stop. clock exists
+        # whenever pm does (start() creates both together).
         try:
             # Wake any message a transport delivered before the Agent
             # started, so its on_message returns instead of hanging (#71).
@@ -479,7 +470,6 @@ class Runtime:
                 agent.release_held_messages()
             async with asyncio.timeout(self.shutdown_timeouts.graceful):
                 await self.pm.ahook.on_stop()
-                self.idle.stop()
                 await self.clock.close()
         except TimeoutError:
             logger.warning(

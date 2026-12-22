@@ -128,7 +128,7 @@ async def build_retrieval_env(config=None, db_path=":memory:"):
     await init_db(db)
 
     pm = create_plugin_manager()
-    # Kernel clock and idle tracker, which memory resolves in on_start (#1180).
+    # Kernel clock, which memory resolves in on_start (#1180).
     install_kernel_clock(pm)
     persistence = PersistencePlugin()
     persistence.db, persistence.writer = await attach_store(db)

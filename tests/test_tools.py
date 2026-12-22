@@ -117,7 +117,7 @@ async def _ranged_read_file(
 
     config = {"tools": tools_config or {}, "daemon": daemon or {}}
     pm = create_plugin_manager()
-    install_kernel_clock(pm, started=False)
+    install_kernel_clock(pm)
     collection = ToolCollectionPlugin(pm)
     pm.register(collection, name="tools")
     spill = NotificationSpill()

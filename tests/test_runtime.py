@@ -1671,7 +1671,7 @@ def test_cognition_entry_points_come_from_the_cognition_package() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Section 8 — Kernel clock and idle tracker (#165, plans/kernel-clock.md)
+# Section 8 — Kernel clock (#165)
 # ---------------------------------------------------------------------------
 
 
@@ -1687,13 +1687,12 @@ _SCHEDULER_TEST_DISABLED = [
 
 
 class TestKernelClockRuntime:
-    """Runtime builds, registers, starts and stops the clock and tracker."""
+    """Runtime builds, registers and closes the clock."""
 
-    async def test_registers_clock_and_idle_tracker(self):
-        """R5: start() registers a Clock as "clock" and an IdleTracker as
-        "idle" on the plugin manager, built on that clock."""
+    async def test_registers_clock(self):
+        """start() registers a Clock as "clock"; the kernel objects are
+        registry, clock and spill, and nothing is registered as "idle"."""
         from corvidae.clock import Clock
-        from corvidae.idle import IdleTracker
         from corvidae.runtime import Runtime
 
         with tempfile.NamedTemporaryFile(
@@ -1723,9 +1722,8 @@ class TestKernelClockRuntime:
                 await rt.stop()
 
             assert isinstance(registered.get("clock"), Clock)
-            assert isinstance(registered.get("idle"), IdleTracker)
             assert rt.clock is registered["clock"]
-            assert rt.idle is registered["idle"]
+            assert {"registry", "clock", "spill"} <= set(registered)
         finally:
             os.unlink(config_path)
 
@@ -1765,47 +1763,9 @@ class TestKernelClockRuntime:
         finally:
             os.unlink(config_path)
 
-    async def test_starts_idle_tracker_after_agent(self):
-        """R3: IdleTracker.start() runs after agent.on_start, so nothing
-        fires before the Agent can take work."""
-        from corvidae.runtime import Runtime
-
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".yaml", delete=False
-        ) as f:
-            _write_config(f.name)
-            config_path = f.name
-
-        order: list[str] = []
-
-        try:
-            mock_pm, mock_agent = _make_mock_pm_and_agent()
-
-            async def record_agent_start(**kwargs):
-                order.append("agent_on_start")
-
-            mock_agent.on_start = AsyncMock(side_effect=record_agent_start)
-            tracker_cls = MagicMock()
-            tracker_cls.return_value.start.side_effect = (
-                lambda: order.append("idle_start")
-            )
-
-            with patch(
-                "corvidae.runtime.create_plugin_manager", return_value=mock_pm
-            ), patch("corvidae.runtime.validate_dependencies"), patch(
-                "corvidae.runtime.configure_logging"
-            ), patch("corvidae.runtime.IdleTracker", tracker_cls):
-                rt = Runtime(config_path=config_path)
-                await rt.start()
-                await rt.stop()
-
-            assert order == ["agent_on_start", "idle_start"]
-        finally:
-            os.unlink(config_path)
-
-    async def test_stop_stops_tracker_and_closes_clock(self):
-        """R5: stop() runs agent.on_stop, the on_stop broadcast, then
-        idle.stop(), then clock.close(), in that order."""
+    async def test_stop_closes_clock_last(self):
+        """stop() runs agent.on_stop, the on_stop broadcast, then
+        clock.close(), in that order."""
         from corvidae.runtime import Runtime
 
         with tempfile.NamedTemporaryFile(
@@ -1837,18 +1797,14 @@ class TestKernelClockRuntime:
                 rt = Runtime(config_path=config_path)
                 await rt.start()
 
-                # Record the two kernel shutdown steps on the live objects.
+                # Record the kernel shutdown step on the live object.
                 async def record_close() -> None:
                     order.append("clock_close")
 
-                with patch.object(
-                    rt.idle, "stop", side_effect=lambda: order.append("idle_stop")
-                ), patch.object(rt.clock, "close", side_effect=record_close):
+                with patch.object(rt.clock, "close", side_effect=record_close):
                     await rt.stop()
 
-            assert order == [
-                "agent_on_stop", "broadcast_on_stop", "idle_stop", "clock_close",
-            ]
+            assert order == ["agent_on_stop", "broadcast_on_stop", "clock_close"]
         finally:
             os.unlink(config_path)
 
@@ -1916,7 +1872,30 @@ class TestKernelClockRuntime:
         stderr = capsys.readouterr().err
         assert any(line.startswith("Config error:") for line in stderr.splitlines())
         assert f"daemon.{key}" in stderr
+        assert "delete the key" in stderr
         assert str(config_path) in stderr
+
+    @pytest.mark.parametrize("value", ["0", "-1", "soon", "true", ".nan"])
+    async def test_bad_idle_interval_is_config_error(self, tmp_path, capsys, value):
+        """daemon.idle_interval rejects a non-positive or non-numeric value
+        at startup, naming the key, the value and what is accepted."""
+        from corvidae.runtime import Runtime
+
+        config_path = tmp_path / "agent.yaml"
+        config_path.write_text(
+            "llm:\n  providers:\n    main: {base_url: 'http://127.0.0.1:1'}\n  profiles:\n    main: {model: m}\n"
+            f"daemon:\n  idle_interval: {value}\n"
+        )
+        rt = Runtime(config_path=str(config_path))
+        with pytest.raises(SystemExit) as excinfo:
+            await rt.start()
+
+        assert excinfo.value.code != 0
+        stderr = capsys.readouterr().err
+        assert "Config error:" in stderr
+        assert "daemon.idle_interval" in stderr
+        assert "got " in stderr
+        assert "positive number of seconds" in stderr
 
 
 async def test_start_bad_call_timeout_is_config_error(tmp_path, capsys):

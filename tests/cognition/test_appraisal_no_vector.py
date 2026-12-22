@@ -156,7 +156,7 @@ async def test_consolidation_uses_memorys_own_rating_and_stores_no_valence(tmp_p
     await init_db(db)
     try:
         pm = create_plugin_manager()
-        # memory's on_start resolves the kernel clock and idle tracker (#1180).
+        # memory's on_start resolves the kernel clock (#1180).
         install_kernel_clock(pm)
         # memory's consolidation commit resolves the kernel registry (#1180).
         add_kernel_registry(pm)

@@ -163,7 +163,7 @@ class TestRealServer:
 async def test_all_down_stdio_server_recovers_in_background(pm, kernel_clock, tmp_path):
     """#107 end to end: a real stdio server whose script appears after
     startup is connected by the retry loop, with no tool call."""
-    clock, _ = kernel_clock
+    clock = kernel_clock
     cfg = {"transport": "stdio", "command": sys.executable,
            "args": [str(tmp_path / "missing_server.py")]}
     config = {"mcp": {"servers": {"echo": cfg}}}

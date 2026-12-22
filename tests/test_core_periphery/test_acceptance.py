@@ -56,7 +56,7 @@ async def test_task_start_refused_but_tool_result_accepted_at_max_waiting(
     pm = agent.pm
     task_plugin = pm.get_plugin("task")
     task_queue = task_plugin.task_queue
-    clock, idle = install_kernel_clock(pm)
+    clock = install_kernel_clock(pm)
     release = asyncio.Event()
     processed = []
 
@@ -131,7 +131,6 @@ async def test_task_start_refused_but_tool_result_accepted_at_max_waiting(
         release.set()
         for q in agent.queues.values():
             await q.stop()
-        idle.stop()
         await clock.close()
         await task_plugin.on_stop()
         await db.close()

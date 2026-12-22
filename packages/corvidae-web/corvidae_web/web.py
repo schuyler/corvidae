@@ -47,10 +47,9 @@ from aiohttp import WSMsgType, web
 from corvidae.agent import Agent
 from corvidae.channel import Channel, ChannelRegistry
 from corvidae.context import MessageType, unsent_marker_emission
-from corvidae.idle import IdleTracker
 from corvidae.persistence import PersistencePlugin, decode_message_row, parse_message_type
 from corvidae.trace import mint_trace_id
-from corvidae.hooks import TransportPlugin, get_dependency, hookimpl, hookspec
+from corvidae.hooks import TransportPlugin, final_was_unsent, get_dependency, hookimpl, hookspec
 from corvidae.outbound import (
     OutboundMessage,
     OutboundProgress,
@@ -91,7 +90,7 @@ _HANDLER_WAIT = 0.5
 _FORCE_STOP_BOUND = 0.25
 # The whole of on_stop is bounded by the web transport's share of
 # daemon.shutdown_timeout (#760): that phase is shared with every other
-# plugin's on_stop, the idle tracker and the clock, so it keeps a reserve.
+# plugin's on_stop and the clock, so it keeps a reserve.
 # The stages above add up to about 2.5 s, which is exactly the share a default
 # 3 s budget gives. DEFAULT_STOP_BOUND_SECONDS covers on_stop without on_init.
 _HEARTBEAT = 30.0  # seconds; module-level so tests can shorten it
@@ -404,7 +403,7 @@ class WebPlugin(TransportPlugin):
     # Veto checks may delay a reply this long (#1162): a person at an interactive client expects a quick reply.
     check_allowance = 10
     hookspecs = WebConsoleSpec
-    optional_depends_on = frozenset({"idle", "agent", "persistence"})
+    optional_depends_on = frozenset({"agent", "persistence"})
 
     def __init__(self, pm=None) -> None:
         if pm is not None:
@@ -438,8 +437,6 @@ class WebPlugin(TransportPlugin):
         self._unsent: dict[str, list[_Unsent]] = {}
         self._working: set[str] = set()
         self._warned_no_db = False
-        # The idle tracker watch that clears "working"; None without one.
-        self._idle_watch = None
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -506,22 +503,6 @@ class WebPlugin(TransportPlugin):
             return
         self._registry = get_dependency(self.pm, "registry", ChannelRegistry)
         self._stopping = False
-
-        # Follow the idle tracker's settle signal for the working indicator.
-        # shortcut: without a tracker (hand-built plugin managers) "working"
-        # clears on the final reply only; Runtime always registers one.
-        if not self.pm.has_plugin("idle"):
-            logger.warning(
-                "web: no idle tracker registered; the working indicator will "
-                "clear on reply only, so it may clear before queued work ends"
-            )
-        else:
-            idle = get_dependency(self.pm, "idle", IdleTracker)
-            # Period 0 fires at settle; the long repeat keeps a quiet channel
-            # from re-firing (the callback is idempotent anyway).
-            self._idle_watch = idle.watch_channels(
-                0, self._on_channel_settled, name="web.working", repeat=3600,
-            )
 
         self._index_html = self._render_index()
 
@@ -609,11 +590,6 @@ class WebPlugin(TransportPlugin):
 
     async def _stop_sockets_and_listener(self) -> None:
         """Close sockets, cancel handlers and stop the listener (bounded)."""
-        # Stop following settle events.
-        if self._idle_watch is not None:
-            self._idle_watch.cancel()
-            self._idle_watch = None
-
         # 1. Close every fan-out socket and finish pending drop-path closes;
         #    each is bounded by _close_client, which logs and absorbs its own
         #    errors, so only a cancellation can come back here.
@@ -1269,28 +1245,34 @@ class WebPlugin(TransportPlugin):
             return True
         return bool(channel.pending_tool_call_ids)
 
-    async def send_message(self, channel: Channel, event: OutboundMessage) -> None:
-        """Push the reply to the conversation's browsers; clear "working"
-        once no more work is owed."""
-        self._broadcast(channel.id, {"type": "message", "conversation": channel.scope,
-                                     "text": event.text})
-        # With a tracker the settle callback clears "working" once the
-        # channel has drained; without one, clear here.
-        if self._idle_watch is None and not self._work_owed(channel):
-            self._set_working(channel, False)
-
-    async def _on_channel_settled(self, channel_id: str) -> None:
-        """Idle-tracker callback: a channel drained; clear "working" if no reply is owed."""
-        # The watch fires for every channel; only web's matter.
-        if not channel_id.startswith("web:") or self._registry is None:
-            return
-        channel = self._registry.get(channel_id)
-        if channel is None or not self.owns(channel):
-            return
-        # Tool calls still pending or unsent messages held: stay working;
-        # the next settle re-checks.
+    def _turn_over(self, channel: Channel) -> None:
+        """A turn on ``channel`` ended: clear "working" unless a reply is
+        still owed (tool calls pending, or an admitted message not yet
+        persisted, which a later turn answers)."""
         if not self._work_owed(channel):
             self._set_working(channel, False)
+
+    async def send_message(self, channel: Channel, event: OutboundMessage) -> None:
+        """Push the reply to the conversation's browsers, then clear
+        "working" if nothing more is owed."""
+        self._broadcast(channel.id, {"type": "message", "conversation": channel.scope,
+                                     "text": event.text})
+        self._turn_over(channel)
+
+    @hookimpl
+    async def on_agent_response(self, channel: Channel) -> None:
+        if not self.owns(channel):
+            return
+        # A sent final clears in send_message, after its frame; an unsent one
+        # never reaches send_message.
+        if final_was_unsent(channel):
+            self._turn_over(channel)
+
+    @hookimpl
+    async def on_turn_ended_without_final(self, channel: Channel) -> None:
+        if not self.owns(channel):
+            return
+        self._turn_over(channel)
 
     async def send_thinking(self, channel: Channel, event: OutboundThinking) -> None:
         """Push reasoning content to the conversation's browsers."""

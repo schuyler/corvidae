@@ -852,6 +852,9 @@ class TestAgentLogging:
         pm.register(tools_plugin, name="tools")
 
         await add_kernel_held(pm)
+        from fake_clock import install_kernel_clock
+
+        install_kernel_clock(pm)
         plugin = Agent(pm)
         pm.register(plugin, name="agent")
 

@@ -75,7 +75,7 @@ reinstall the extra before redacting, or every form refuses
 ### MemoryPlugin
 
 `memory.py` — autobiographical memory. Entry point
-name: `"memory"`; `depends_on = {"persistence", "llm", "clock", "idle", "trace", "registry"}`. Absorbs the former
+name: `"memory"`; `depends_on = {"persistence", "llm", "clock", "trace", "registry"}`. Absorbs the former
 `DreamPlugin` embryo (removed): compaction becomes memory formation instead
 of file-based fact scraping.
 
@@ -120,13 +120,15 @@ Three triggers, one watermarked code path:
   The compacted `message_log` id range rides the hook payload (rowid
   threading, below); consolidation never depends on the summary row being
   in the DB.
-- **Channel idle** — a channel that has been quiet (per the kernel idle
-  tracker, [design.md](design.md#clock-and-idle-tracker-clockpy-idlepy))
-  for `memory.idle_consolidate_after` seconds gets its un-consolidated
-  tail consolidated, and again each period while the quiet lasts. Channels
-  with history but no traffic since boot count as quiet since their last
-  message, so a restart does not lose them. A channel that never goes
-  quiet never reaches this trigger; it is consolidated at the end of a
+- **Channel idle** — at each `on_idle` firing (the loop's tick while no
+  channel has work, [design.md](design.md#the-idle-tick-on_idle)), every
+  channel in `message_log` whose last logged message is
+  `memory.idle_consolidate_after` seconds old gets its un-consolidated
+  tail consolidated, and again each period while the quiet lasts. A
+  channel with history and no traffic since boot is reached the same way,
+  so a restart does not lose it. Because `on_idle` fires only while no
+  channel has work, traffic on another channel defers this trigger. A
+  channel that never goes quiet never reaches it; it is consolidated at the end of a
   turn (above) when forks are on for `consolidation`, and through
   compaction as dialog leaves the window.
 
@@ -1160,14 +1162,13 @@ plugin instead of a path, and `CritiquePlugin` now depends on `persistence`.
 Autobiographical memory: consolidates dialog (at turn ends, on idle, and at compaction) into first-person
 memory records (SQLite + sqlite-vec + FTS5) and retrieves them into the
 prompt as a `before_compose` contribution that the held-text store frames and appends. Entry point name: `"memory"`;
-`depends_on = {"persistence", "llm", "clock", "idle", "trace", "registry"}`. Absorbs the removed `DreamPlugin`.
+`depends_on = {"persistence", "llm", "clock", "trace", "registry"}`. Absorbs the removed `DreamPlugin`.
 
-Implements seven hooks and two kernel timers:
+Implements eight hooks and one kernel timer:
 
 - `on_start` — creates the memory schema through the write route
   (retried lazily on first use; on_start ordering is LIFO across plugins),
-  runs the retention check, then registers the two clock-driven pieces
-  below.
+  runs the retention check, then arms the retention timer below.
 - `before_compaction` — with `agent.forks` on for `consolidation`, copies
   the window and spawns a background task that forks the memory record
   from the prefix about to be dropped (when every dialog row of the range
@@ -1201,24 +1202,27 @@ Implements seven hooks and two kernel timers:
   newest rowid and spawns a task that forks `(watermark, range_end]` once
   its new window tokens reach `memory.consolidate_after_tokens`. Awaits
   nothing, since it runs before the reply is sent.
-- `on_stop` — cancels the idle watch and retention timers, then in-flight
-  background tasks.
+- `on_stop` — cancels the retention timers, then in-flight background
+  tasks.
+- `on_idle` — reads `channel_id, MAX(timestamp)` for every channel in
+  `message_log`. A pending retention run starts once the newest of those
+  is 60 s old. Then each channel whose last message is
+  `memory.idle_consolidate_after` seconds old, and which it has not tried
+  within that period (`_idle_attempted`, in memory only), gets its
+  un-consolidated tail consolidated, forking the live window when the
+  range is wholly in it; if that fork misses (forks off, failed, unusable
+  reply) the run is skipped with a warning, the watermark stays and a
+  later period retries. A range not wholly in a live window (no registered
+  channel, trimmed rows) goes to catch-up. One run per channel at a time,
+  counting a turn-trigger task: a firing while one is in flight is
+  skipped. The scan reads the `(channel_id, timestamp)` index on every
+  firing.
 
-Two kernel registrations replace the old `on_idle` hook:
-
-- **Idle watch** (`watch_channels`, period `memory.idle_consolidate_after`, which must be a positive finite number)
-  — consolidates the un-consolidated tail of the quiet channel, forking
-  the live window when the range is wholly in it; if that fork misses
-  (forks off, failed, unusable reply) the run is skipped with a warning, the
-  watermark stays and the next period retries. A range not wholly in a live
-  window (no registered channel, trimmed rows) goes to catch-up.
-  One run per channel at a time, counting a turn-trigger task: a firing
-  while one is in flight is skipped.
 - **Retention timer** — fires at `last_run + memory.retention.interval`
-  on the clock. It then prefers system quiet: it registers a system idle
-  watch for 60 s of quiet and a deadline `memory.retention.max_delay`
-  seconds out, and runs retention when the first of them fires. Traffic
-  or a frequent heartbeat can delay a run by at most `max_delay`. The
+  on the clock. The run is then pending: it starts at the first `on_idle`
+  with the log quiet 60 s, or at a deadline `memory.retention.max_delay`
+  seconds out, whichever comes first. Traffic or a frequent heartbeat can
+  delay a run by at most `max_delay`. The
   `last_run` timestamp is persisted in `retention_meta`, so restarts do
   not reset the schedule, and a daemon down longer than the interval runs
   the job at startup. At boot memory starts before persistence opens the
@@ -1621,9 +1625,9 @@ stragglers are the recall still coming in for it. `ponder` waits on
   neither end nor lengthen the wait: `hold_and_wake` starts a turn of its own
   through its stub, and `hold` text waits for the next turn.
 - **Held turn, busy channel.** Like any tool call, a ponder keeps its call id
-  pending: the kernel holds the next assistant turn until the result lands,
-  and the channel counts as busy, so idle work (heartbeat, consolidation)
-  stays off while it runs. That is intended. A message that arrives during a
+  pending: the kernel holds the next assistant turn until the result lands.
+  The channel has no queued item meanwhile, so `on_idle` still fires; the
+  heartbeat re-checks `waiting_work()` and so stays off while it runs. A message that arrives during a
   ponder still gets a turn and its own gather, as it does during any tool call,
   which the waiting ponder does not follow. A waiting ponder
   also occupies a worker of the shared task queue (see the threat model).
@@ -2780,18 +2784,20 @@ A `NO_REPLY` that was actually sent (say another gate's veto raised and the send
 
 A turn the agent starts on its own when nothing else is happening (PRD
 §3.7 Heartbeat, principle 13). Entry point name: `"heartbeat"`;
-`depends_on = {"idle", "registry"}`. It does not need `memory`: with memory
-disabled it starts and beats without a memory section.
+`depends_on = {"registry", "clock", "agent"}`, with `persistence` optional.
+It does not need `memory`: with memory disabled it starts and beats without
+a memory section.
 
-**When it beats.** At `on_start`, if `heartbeat.after` is set, it registers
-a system idle watch (`IdleTracker.watch_system`) with that period. The
-tracker calls it once no channel has had inbound or in-flight work for
-`after` seconds, never while one does. The beat is itself inbound work on
-`internal:heartbeat`, so the system is busy until the beat's turn
-settles, and the next beat is due `after` seconds after that. Traffic on
-any channel cancels the pending beat. The result is at most one beat per
-`after` seconds, never two at once, and none during a conversation. Under
-traffic that never stops it never beats; that is accepted until #214.
+**When it beats.** It implements `on_idle`, which the loop fires while no
+channel has work. If `heartbeat.after` is set, a firing beats when the
+newest logged message on any channel (summary rows aside: compaction writes
+them backdated), the last beat and startup are all at least `after` seconds
+old. The beat's own turn logs rows on `internal:heartbeat`, so the next beat
+is due `after` seconds after that turn ends. The result is at most one beat
+per `after` seconds, never two at once, and none during a conversation.
+Under traffic that never stops it never beats; that is accepted until #214.
+Without the `persistence` plugin there is no log to read: the plugin logs
+one ERROR at startup naming it and never beats (plugin-defined).
 
 **What a beat is.** `heartbeat.prompt` (`DEFAULT_HEARTBEAT_PROMPT`; documented
 copy in `prompts/heartbeat.md`, and the key's resolution in
@@ -2801,9 +2807,12 @@ and calls it through `pm.ahook`, which fails soft (PRD §3.1.10); every implemen
 returns one section or `None`, and the sections come first, in hook order, then
 the prompt last, separated by blank lines. A raising implementation is logged
 at WARNING naming the hook and plugin and skipped, and the beat goes out without
-its section. Before notifying, the beat re-checks that
-the system is still quiet (a message may have landed during the gather), then
-calls `on_notify` on `internal:heartbeat` with `source="heartbeat"` and
+its section. Before notifying, the beat re-checks `Agent.waiting_work()`
+(a message may have landed during the gather) and skips the beat if any
+channel has work; a skipped beat is retried at the next `on_idle`, since the
+last-beat time is stamped only when a beat goes out. `waiting_work()` also
+counts TaskQueue tasks that answer no tool call (appraisal, critique), so a
+beat can be skipped while one runs. Otherwise it calls `on_notify` on `internal:heartbeat` with `source="heartbeat"` and
 `annotations={"origin": "heartbeat"}`. The heartbeat adds nothing of its own; two implementations ship in other plugins. Memory's
 (see [MemoryPlugin](#memoryplugin-packagescorvidae-cognitioncorvidae_cognitionmemorypy)), `tryfirst`, returns the recent
 memories under `memory.heartbeat_limit` (default 5), framed as the agent's own summaries and as data, oldest first: all of
@@ -2811,7 +2820,7 @@ them on the first beat, then only those not yet sent (none new means no
 section). Goals' (see [GoalsPlugin](#goalsplugin-packagescorvidae-cognitioncorvidae_cognitiongoalspy)), `trylast`, is the last
 section: the capped goals list (open and in-progress only), then its pick rule, directly before the prompt, which ends the beat. With neither (memory or goals disabled, say), a beat is the bare prompt; the default prompt is plugin-neutral ("Review the sections above, if there are any, ...") so it reads true either way. Nothing
 adds a "nothing new" line. The memory and goals state is committed when the hook
-runs, so a beat that the quiet re-check then skips doesn't resend its items.
+runs, so a beat that the re-check then skips doesn't resend its items.
 `prompts/heartbeat.md` shows a full beat. The turn then runs the
 ordinary notification pipeline with the agent's normal tools. The `heartbeat`
 origin follows the general conventions: critique judges it like any other
@@ -2876,15 +2885,15 @@ Distillation and rehearsal are not part of the heartbeat.
 
 ### CacheWarmPlugin (`packages/corvidae-cognition/corvidae_cognition/cache_warm.py`)
 
-Warm-on-idle prefill after compaction (#993): when compaction rewrites a channel's window, the next turn pays a full-window prefill before its first token. The plugin marks the channel on the compaction chain's own success signal and, once the channel is quiet, issues one prefill-only call — the prompt the next turn would build, capped to one generated token — so the server's KV cache is warm when the turn arrives. Entry point name: `"cache_warm"`; `depends_on = {"idle", "llm", "tools", "agent"}`. Config: `cache_warm.after` / `cache_warm.max_attempts` ([configuration.md](configuration.md)).
+Warm-on-idle prefill after compaction (#993): when compaction rewrites a channel's window, the next turn pays a full-window prefill before its first token. The plugin marks the channel on the compaction chain's own success signal and, once the channel is quiet, issues one prefill-only call — the prompt the next turn would build, capped to one generated token — so the server's KV cache is warm when the turn arrives. Entry point name: `"cache_warm"`; `depends_on = {"clock", "llm", "tools", "agent"}`, with `persistence` optional (without it the plugin logs one ERROR at startup and stays inert; plugin-defined). Config: `cache_warm.after` / `cache_warm.max_attempts` ([configuration.md](configuration.md)).
 
-Implements one side-effect hook, the channel watch, and the start/stop/reload lifecycle:
+Implements two side-effect hooks and the start/stop/reload lifecycle:
 
 - `on_compaction` — the compactor fires this broadcast after `replace_with_summary` succeeded. The handler records `(channel, attempts)` for the channel, single-slot: a later compaction supersedes an earlier unwarmed mark. The mark exists only when the compaction applied in full — a replace that fails cannot leave one on the unchanged window — and ordinary turn activity never marks. Inert modes (not started, disabled, no client) mark nothing.
-- `on_start` — resolves the idle tracker and borrows the LLM client (the default-profile borrow the agent makes, no stage), registers the channel watch at `cache_warm.after`, and only then arms the marking dict; `after: 0` disables, and a missing client stays inert with a warning.
-- The watch callback claims its mark (pop), reads `channel.conversation` at fire time — a torn-down channel drops its mark — and calls `chat` with what the turn path would send: `build_prompt` with the channel's pending tool-call ids and the resolved mid-conversation role, `tools=` from the window's own tool view (empty converts to `None`) — the warm skips entirely when the view is absent or its generation differs from the tool registry's, because the turn would render a different prefix — and `extra_body={"max_tokens": 1}` under the channel's lease scope. The rendered prefix matches the turn's, so what the warm populates is what the next turn reuses; the request body differs in generation parameters only. `lease_scope` carries the attribution key; it does not serialise — a message arriving mid-warm runs alongside it, and on a one-slot server the turn queues behind the warm.
-- Retries: success pops the mark; a failure keeps it with an attempt count until `cache_warm.max_attempts` drops it with a warning. A compaction landing while a warm is in flight installs a fresh mark, and the failed warm's write-back uses setdefault so the fresh mark survives with its own budget; a mark claimed before a stop→restart is never written into the new generation's dict (the write-back compares generations by identity).
-- `on_config_reload` — re-reads the attempt cap live; the watch period is fixed at arm time — a changed `after`, enabling or disabling included, is ignored until restart (the config watcher warns), and a start that went inert for lack of a client stays inert until restart.
-- `on_stop` — cancels the watch and drops the marks; a warm in flight completes into a dropped generation.
+- `on_start` — resolves the clock and borrows the LLM client (the default-profile borrow the agent makes, no stage), and only then arms the marking dict; `after: 0` disables, and a missing client stays inert with a warning.
+- `on_idle` — for each marked channel whose newest `message_log` row is `cache_warm.after` seconds old (a channel with no row waits) and with no warm already running, starts a task of the plugin's own and returns, so the prefill never delays the loop's tick or other plugins' `on_idle`; `on_stop` cancels warms in flight. The task claims the mark (pop), reads `channel.conversation` at fire time — a torn-down channel drops its mark — and calls `chat` with what the turn path would send: `build_prompt` with the channel's pending tool-call ids and the resolved mid-conversation role, `tools=` from the window's own tool view (empty converts to `None`) — the warm skips entirely when the view is absent or its generation differs from the tool registry's, because the turn would render a different prefix — and `extra_body={"max_tokens": 1}` under the channel's lease scope. The rendered prefix matches the turn's, so what the warm populates is what the next turn reuses; the request body differs in generation parameters only. `lease_scope` carries the attribution key; it does not serialise — a message arriving mid-warm runs alongside it, and on a one-slot server the turn queues behind the warm.
+- Retries: a warm takes the mark when it starts; a failure puts it back with an attempt count, and the next `on_idle` while the channel stays quiet retries, until `cache_warm.max_attempts` drops it with a warning. A compaction landing while a warm is in flight installs a fresh mark, and the failed warm's write-back uses setdefault so the fresh mark survives with its own budget.
+- `on_config_reload` — re-reads the attempt cap live; `after` is read at start — a changed `after`, enabling or disabling included, is ignored until restart (the config watcher warns), and a start that went inert for lack of a client stays inert until restart.
+- `on_stop` — drops the marks, cancels the warms in flight and waits for them. A cancelled warm writes no retry mark.
 
 Bounds: the warm skips rather than diverge — a tool view that is absent, or whose generation differs from the tool registry's, means the turn would build or re-narrow a different view and render a different prefix, so the warm is skipped. Pending tool-call ids are read at fire time; a result buffered between fire and the next turn diverges the prefix around the warm, the same drift any idle-time state change causes.

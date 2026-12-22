@@ -3,9 +3,9 @@
 Compaction rewrites a channel's window, so the next real turn pays a
 full-window prefill before its first token. The plugin marks the channel
 on ``on_compaction`` (fired after ``replace_with_summary`` succeeded) and,
-once the channel has been quiet for ``cache_warm.after`` seconds, issues
-a one-token ``chat`` call so the provider's KV cache is warm when the
-turn arrives.
+at the first ``on_idle`` once the channel's last logged message is
+``cache_warm.after`` seconds old, issues a one-token ``chat`` call so the
+provider's KV cache is warm when the turn arrives.
 
 The warm renders the prompt the way the turn does: ``build_prompt`` with
 the channel's pending tool-call ids and the agent's current
@@ -19,33 +19,39 @@ view is absent or lags the tool registry, the turn would render a
 different prefix, so the warm is skipped. ``lease_scope`` carries the
 attribution key; it does not serialise a turn arriving mid-warm.
 
-A mark is single-slot per channel and is claimed (popped) when the watch
-fires. A failed warm keeps its mark and retries on the watch's next fire
-until ``cache_warm.max_attempts`` drops it, so a window that fails every
-attempt costs a bounded number of prefills. A mark made while a warm is
-in flight survives the failed warm's write-back. ``on_stop`` cancels the
-watch and drops the marks.
+A mark is single-slot per channel and is claimed (popped) when the warm
+starts. A failed warm puts its mark back and retries at the next ``on_idle``
+while the channel stays quiet, until ``cache_warm.max_attempts`` drops it,
+so a window that fails every attempt costs a bounded number of prefills. A
+mark made while a warm is in flight survives the failed warm's write-back.
+``on_stop`` drops the marks and cancels warms in flight. ``on_idle`` only
+starts the warm in a task of the plugin's own, so a warm never delays the
+loop's tick. Without the persistence plugin there is no log to measure
+quiet from: the plugin logs an ERROR at start and stays inert.
 
 Config:
     cache_warm:
       after: 300        # quiet seconds before the warm; 0 disables
       max_attempts: 3   # attempts per compaction before the mark drops
 
-Invalid values log a warning and use the default. ``after`` is fixed when
-the watch arms (restart to change); ``max_attempts`` reloads live.
+Invalid values log a warning and use the default. ``after`` is read at
+start (restart to change); ``max_attempts`` reloads live.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from corvidae.agent import Agent
 from corvidae.attribution import lease_scope, reset_attribution, set_attribution
+from corvidae.clock import Clock
 from corvidae.hooks import CorvidaePlugin, get_dependency, hookimpl
-from corvidae.idle import IdleTracker, IdleWatch
 from corvidae.llm import LLMClient
 from corvidae.llm_plugin import LLMPlugin
+from corvidae.persistence import PersistencePlugin
 from corvidae.tool_collection import ToolCollectionPlugin
+from corvidae_cognition.quiet import last_logged_at
 
 logger = logging.getLogger("corvidae.cache_warm")
 
@@ -85,7 +91,9 @@ def _parse_max_attempts(config: dict) -> int:
 class CacheWarmPlugin(CorvidaePlugin):
     """Marks compacted windows and prefills them while the channel is quiet."""
 
-    depends_on = frozenset({"idle", "llm", "tools", "agent"})
+    depends_on = frozenset({"clock", "llm", "tools", "agent"})
+    # The log the quiet is measured from; without it the plugin stays inert.
+    optional_depends_on = frozenset({"persistence"})
     reloadable_keys = ("cache_warm.max_attempts",)
 
     def __init__(self) -> None:
@@ -94,10 +102,14 @@ class CacheWarmPlugin(CorvidaePlugin):
         self._client: LLMClient | None = None
         self._tools: ToolCollectionPlugin | None = None
         self._agent: Agent | None = None
-        self._watch: IdleWatch | None = None
+        self._clock: Clock | None = None
+        # None until started with persistence loaded.
+        self._persistence: PersistencePlugin | None = None
         # channel_id -> (channel, attempts). None while inert (before
         # start, disabled, no client, after stop).
         self._pending: dict[str, tuple] | None = None
+        # channel_id -> the warm task running for it.
+        self._warms: dict[str, asyncio.Task] = {}
 
     @hookimpl
     async def on_init(self, pm, config: dict) -> None:
@@ -114,7 +126,7 @@ class CacheWarmPlugin(CorvidaePlugin):
         if self._after <= 0:
             logger.info("cache_warm: disabled (cache_warm.after is 0)")
             return
-        idle = get_dependency(self.pm, "idle", IdleTracker)
+        self._clock = get_dependency(self.pm, "clock", Clock)
         self._tools = get_dependency(self.pm, "tools", ToolCollectionPlugin)
         self._agent = get_dependency(self.pm, "agent", Agent)
         self._client = get_dependency(self.pm, "llm", LLMPlugin).get_client()
@@ -123,19 +135,23 @@ class CacheWarmPlugin(CorvidaePlugin):
                 "cache_warm: no LLM client for the default profile; staying inert"
             )
             return
-        self._watch = idle.watch_channels(
-            self._after, self._warm_if_pending, name="cache-warm"
-        )
+        if not self.pm.has_plugin("persistence"):
+            logger.error(
+                "cache_warm: the persistence plugin is not loaded, so a channel's "
+                "quiet can't be measured; staying inert — enable persistence "
+                "or set cache_warm.after to 0"
+            )
+            return
+        self._persistence = get_dependency(self.pm, "persistence", PersistencePlugin)
         self._pending = {}
 
     @hookimpl
     async def on_stop(self) -> None:
-        if self._watch is not None:
-            self._watch.cancel()
-            self._watch = None
-        # A warm in flight compares this dict by identity before writing
-        # back, so dropping it also drops that warm's retry.
         self._pending = None
+        warms = list(self._warms.values())
+        for task in warms:
+            task.cancel()
+        await asyncio.gather(*warms, return_exceptions=True)
 
     @hookimpl
     async def on_compaction(
@@ -148,11 +164,31 @@ class CacheWarmPlugin(CorvidaePlugin):
         if self._pending is not None:
             self._pending[channel.id] = (channel, 0)
 
-    async def _warm_if_pending(self, channel_id: str) -> None:
-        """Channel watch callback: warm the marked window, or drop the mark.
+    @hookimpl
+    async def on_idle(self) -> None:
+        """Start a warm task for each marked channel whose last logged
+        message is ``after`` old, and return; a channel with a warm still
+        running starts no second one."""
+        if not self._pending:
+            return
+        now = self._clock.now()
+        for channel_id in list(self._pending):
+            if channel_id in self._warms:
+                continue
+            last = await last_logged_at(self._persistence.db, channel_id)
+            # No row: nothing to measure the quiet from; the mark waits.
+            if last is not None and now - last >= self._after:
+                task = asyncio.create_task(self._warm_if_pending(channel_id))
+                self._warms[channel_id] = task
+                task.add_done_callback(
+                    lambda _task, cid=channel_id: self._warms.pop(cid)
+                )
 
-        Failures are contained: the tracker re-arms only when the callback
-        returns. Cancellation propagates (``on_stop`` cancels the watch).
+    async def _warm_if_pending(self, channel_id: str) -> None:
+        """Warm the marked window, or drop the mark.
+
+        A failed warm is logged and retried per ``max_attempts``; it never
+        propagates out of the task.
         """
         pending = self._pending
         entry = pending.pop(channel_id, None) if pending else None
@@ -199,9 +235,8 @@ class CacheWarmPlugin(CorvidaePlugin):
                     self._max_attempts,
                     exc,
                 )
-                if self._pending is pending:
-                    # setdefault: a compaction mid-warm already marked fresh.
-                    pending.setdefault(channel_id, (channel, attempts))
+                # setdefault: a compaction mid-warm already marked fresh.
+                pending.setdefault(channel_id, (channel, attempts))
         else:
             logger.info(
                 "cache warm issued for channel %s (%d rows prefilled)",

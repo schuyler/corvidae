@@ -12,12 +12,8 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 from corvidae.clock import Clock, ClockCallback, Timer
-
-if TYPE_CHECKING:
-    from corvidae.idle import IdleTracker
 
 #: Default fake wall-clock start. Integral, so every sum in a test is exact.
 DEFAULT_START = 1_800_000_000.0
@@ -222,24 +218,11 @@ class FakeClock(Clock):
         self._mono = mono
 
 
-def install_kernel_clock(
-    pm, *, start: float = DEFAULT_START, started: bool = True
-) -> tuple[FakeClock, "IdleTracker"]:
-    """Register a FakeClock as "clock" and an IdleTracker on it as "idle".
-
-    The tracker is started unless ``started`` is False.
-    """
-    # Imported here so a missing tracker fails the tests that need it, not
-    # every test that only wants the clock.
-    from corvidae.idle import IdleTracker
-
+def install_kernel_clock(pm, *, start: float = DEFAULT_START) -> FakeClock:
+    """Register a FakeClock as "clock" and return it."""
     clock = FakeClock(start)
-    idle = IdleTracker(clock)
     pm.register(clock, name="clock")
-    pm.register(idle, name="idle")
-    if started:
-        idle.start()
-    return clock, idle
+    return clock
 
 
 def clock_pm():

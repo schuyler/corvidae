@@ -1,12 +1,10 @@
 """HeartbeatPlugin: a turn the agent starts on system idle (#134).
 
 One test per acceptance criterion in #134's approved requirements (H1, H2's
-review input, H3, H5). Every test drives a real IdleTracker on a FakeClock
-and never sleeps real time. The live act-if-warranted probe (H2's AC) needs
-a real llama-server and runs in the harness at acceptance, not here.
-
-The environment mirrors Runtime's order: plugins are registered, then
-on_init, then on_start, and only then is the idle tracker started.
+review input, H3, H5). Every test drives a FakeClock and fires on_idle every
+TICK seconds, as the loop does while no channel has work; nothing sleeps
+real time. The live act-if-warranted probe (H2's AC) needs a real
+llama-server and runs in the harness at acceptance, not here.
 """
 
 from __future__ import annotations
@@ -15,12 +13,16 @@ import logging
 from importlib.metadata import entry_points
 from types import SimpleNamespace
 
+from unittest.mock import NonCallableMagicMock
+
 import aiosqlite
 import pytest
 from _optional_extras import optional_extra
 from helpers import attach_store, fresh_session_db_path, with_chat_llm
 
-from corvidae.channel import ChannelRegistry
+from corvidae.agent import Agent
+from corvidae.channel import Channel, ChannelRegistry
+from corvidae.context import MessageType
 from corvidae.hooks import (
     create_plugin_manager,
     hookimpl,
@@ -44,16 +46,16 @@ with optional_extra("corvidae_cognition"):
 from fake_clock import install_kernel_clock
 
 AFTER = 600
+# The loop's default idle interval.
+TICK = 30
 # Long enough that no plausible default period hides inside it.
 THIRTY_DAYS = 30 * 86400
 
 
-class AgentStub:
-    """Records on_notify calls and marks the channel busy, then settled, the
-    way the Agent does around a turn (so the tracker sees each beat as work)."""
+class NotifyRecorder:
+    """Records on_notify calls."""
 
-    def __init__(self, tracker) -> None:
-        self.tracker = tracker
+    def __init__(self) -> None:
         self.calls: list[dict] = []
 
     @hookimpl
@@ -62,26 +64,44 @@ class AgentStub:
             "channel": channel, "source": source, "text": text,
             "tool_call_id": tool_call_id, "annotations": annotations,
         })
-        self.tracker.note_activity(channel.id)
-        self.tracker.note_settled(channel.id)
 
 
 class Env:
-    """A started heartbeat with its clock, tracker, memory and agent stub."""
+    """A started heartbeat with its clock, memory, agent and notify recorder."""
 
-    def __init__(self, pm, clock, tracker, agent, memory, heartbeat, db) -> None:
+    def __init__(self, pm, clock, agent, recorder, memory, heartbeat, db, persistence) -> None:
         self.pm = pm
         self.clock = clock
-        self.tracker = tracker
         self.agent = agent
+        self.recorder = recorder
         self.memory = memory
         self.heartbeat = heartbeat
         self.db = db
+        self.persistence = persistence
 
     @property
     def beats(self) -> list[dict]:
         """Every heartbeat notification so far."""
-        return self.agent.calls
+        return self.recorder.calls
+
+    async def run(self, seconds: int) -> None:
+        """Let ``seconds`` pass with no work anywhere: on_idle every TICK."""
+        for _ in range(seconds // TICK):
+            await self.clock.advance(TICK)
+            await self.heartbeat.on_idle()
+
+    async def log_message(self, age: float, message_type=MessageType.MESSAGE) -> None:
+        """Log one message on another channel, ``age`` seconds old."""
+        rowid = await self.persistence.persist_message(
+            channel=Channel(transport="irc", scope="#busy"),
+            message={"role": "user", "content": "hi"},
+            message_type=message_type,
+        )
+        await self.db.execute(
+            "UPDATE message_log SET timestamp = ? WHERE id = ?",
+            (self.clock.now() - age, rowid),
+        )
+        await self.db.commit()
 
     async def seed_memory(self, channel_id, summary, created_at, redacted=0) -> None:
         """Insert one memory record."""
@@ -111,11 +131,14 @@ async def make_env():
         pm.register(persistence, name="persistence")
         pm.register(ChannelRegistry(), name="registry")
 
-        # Kernel clock and tracker, started last as Runtime does.
-        clock, tracker = install_kernel_clock(pm, started=False)
+        clock = install_kernel_clock(pm)
         cleanups.append(clock.close)
-        agent = AgentStub(tracker)
+        # Not callable: apluggy's register() would call it.
+        agent = NonCallableMagicMock(spec=Agent)
+        agent.waiting_work.return_value = {}
         pm.register(agent, name="agent")
+        recorder = NotifyRecorder()
+        pm.register(recorder, name="notify_recorder")
 
         # Memory: schema only, on the kernel clock; its own idle watches
         # are not under test.
@@ -142,10 +165,7 @@ async def make_env():
         validate_dependencies(pm)
         await heartbeat.on_init(pm=pm, config=config)
         await heartbeat.on_start(config=config)
-        cleanups.append(heartbeat.on_stop)
-        tracker.start()
-        cleanups.append(tracker.stop)
-        return Env(pm, clock, tracker, agent, memory, heartbeat, db)
+        return Env(pm, clock, agent, recorder, memory, heartbeat, db, persistence)
 
     yield make
     for cleanup in reversed(cleanups):
@@ -173,6 +193,7 @@ async def test_asleep_heartbeat_needs_no_memory_plugin(make_env):
     memory loaded, so an existing config that disables memory still starts."""
     env = await make_env({}, with_memory=False)
     await env.clock.advance(THIRTY_DAYS)
+    await env.heartbeat.on_idle()
     assert env.beats == []
 
 
@@ -181,8 +202,37 @@ async def test_awake_heartbeat_without_memory_starts_and_beats_prompt_only(make_
     without error, and the beat is the prompt alone (no other plugin adds a
     section here)."""
     env = await make_env(AWAKE, with_memory=False)
-    await env.clock.advance(AFTER)
+    await env.run(AFTER)
     assert [b["text"] for b in env.beats] == [DEFAULT_HEARTBEAT_PROMPT]
+
+
+async def test_awake_heartbeat_without_persistence_logs_error_and_never_beats(caplog):
+    """With no persistence plugin there is no log to measure quiet from: the
+    heartbeat starts, logs one ERROR naming persistence and the remedy, and
+    never beats."""
+    pm = create_plugin_manager()
+    pm.register(ChannelRegistry(), name="registry")
+    clock = install_kernel_clock(pm)
+    agent = NonCallableMagicMock(spec=Agent)
+    agent.waiting_work.return_value = {}
+    pm.register(agent, name="agent")
+    recorder = NotifyRecorder()
+    pm.register(recorder, name="notify_recorder")
+    heartbeat = HeartbeatPlugin()
+    pm.register(heartbeat, name="heartbeat")
+    install_plugin_hookspecs(pm)
+    try:
+        with caplog.at_level(logging.ERROR, logger="corvidae.heartbeat"):
+            await heartbeat.on_init(pm=pm, config=AWAKE)
+            await heartbeat.on_start(config=AWAKE)
+        errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+        assert len(errors) == 1
+        assert "persistence" in errors[0] and "heartbeat.after" in errors[0]
+        await clock.advance(THIRTY_DAYS)
+        await heartbeat.on_idle()
+        assert recorder.calls == []
+    finally:
+        await clock.close()
 
 
 # ---------------------------------------------------------------------------
@@ -194,9 +244,9 @@ async def test_beats_after_configured_quiet_on_internal_channel(make_env):
     """H1 + H5: nothing before `after` seconds of system quiet; then one beat,
     on internal:heartbeat, with the heartbeat origin."""
     env = await make_env(AWAKE)
-    await env.clock.advance(AFTER - 1)
+    await env.run(AFTER - TICK)
     assert env.beats == []
-    await env.clock.advance(1)
+    await env.run(TICK)
     assert len(env.beats) == 1
     beat = env.beats[0]
     assert beat["channel"].id == HEARTBEAT_CHANNEL == "internal:heartbeat"
@@ -205,18 +255,27 @@ async def test_beats_after_configured_quiet_on_internal_channel(make_env):
     assert beat["tool_call_id"] is None
 
 
-async def test_no_beat_while_a_channel_is_busy(make_env):
-    """H1: a busy channel holds every beat; the quiet that follows its
-    settle starts the count again."""
+async def test_no_beat_until_after_seconds_since_the_last_logged_message(make_env):
+    """H1: traffic restarts the count: the beat waits ``after`` seconds from
+    the newest logged message, not from start."""
     env = await make_env(AWAKE)
-    env.tracker.note_activity("irc:#busy")
-    await env.clock.advance(AFTER * 10)
+    await env.run(AFTER - TICK)
+    await env.log_message(age=0)
+    await env.run(AFTER - TICK)
     assert env.beats == []
-    env.tracker.note_settled("irc:#busy")
-    await env.clock.advance(AFTER - 1)
-    assert env.beats == []
-    await env.clock.advance(1)
+    await env.run(TICK)
     assert len(env.beats) == 1
+
+
+async def test_backdated_summary_row_does_not_end_the_quiet_early(make_env):
+    """A compaction summary is written backdated; the newest such row must
+    not make the log look quiet since its old timestamp."""
+    env = await make_env(AWAKE)
+    await env.clock.advance(AFTER * 2)
+    await env.log_message(age=0)
+    await env.log_message(age=AFTER * 10, message_type=MessageType.SUMMARY)
+    await env.heartbeat.on_idle()
+    assert env.beats == []
 
 
 async def test_no_beat_when_a_channel_goes_busy_during_the_memory_read(make_env):
@@ -226,18 +285,23 @@ async def test_no_beat_when_a_channel_goes_busy_during_the_memory_read(make_env)
 
     async def recent_then_traffic(limit):
         # A message lands on another channel while memory is being read.
-        env.tracker.note_activity("irc:#busy")
+        env.agent.waiting_work.return_value = {"irc:#busy": 1}
         return await real_recent(limit)
 
     env.memory.recent = recent_then_traffic
-    await env.clock.advance(AFTER)
+    await env.run(AFTER)
     assert env.beats == []
+    # The skipped beat is retried at the next firing once the work is done.
+    env.memory.recent = real_recent
+    env.agent.waiting_work.return_value = {}
+    await env.run(TICK)
+    assert len(env.beats) == 1
 
 
 async def test_repeats_once_per_period_while_quiet(make_env):
     """H1: through sustained quiet, one beat per `after` seconds, no more."""
     env = await make_env(AWAKE)
-    await env.clock.advance(AFTER * 5)
+    await env.run(AFTER * 5)
     assert len(env.beats) == 5
 
 
@@ -256,7 +320,7 @@ async def test_memory_read_failure_skips_the_section_not_the_beat(make_env, capl
 
     env.memory.recent = flaky_recent
     with caplog.at_level(logging.WARNING):
-        await env.clock.advance(AFTER)
+        await env.run(AFTER)
     assert [b["text"] for b in env.beats] == [DEFAULT_HEARTBEAT_PROMPT]
     records = [r for r in caplog.records if "on_heartbeat_collect_prompts" in r.getMessage()]
     assert len(records) == 1
@@ -264,7 +328,7 @@ async def test_memory_read_failure_skips_the_section_not_the_beat(make_env, capl
     # The log line carries the traceback.
     assert records[0].exc_info is not None
     # The next beat reads memory again, so its section is the full first one.
-    await env.clock.advance(AFTER)
+    await env.run(AFTER)
     assert memory_mod.MEMORY_HEADER in env.beats[1]["text"]
 
 
@@ -299,7 +363,7 @@ async def test_beat_carries_prompt_and_recent_memory(make_env):
     await env.seed_memory("irc:#lex", "A redacted thing.", now - 20, redacted=1)
     await env.seed_memory(HEARTBEAT_CHANNEL, "I reviewed my memories.", now - 10)
 
-    await env.clock.advance(AFTER)
+    await env.run(AFTER)
     assert len(env.beats) == 1
     text = env.beats[0]["text"]
     # #1094: the sections come first and the prompt is the last thing.
@@ -325,13 +389,12 @@ async def test_sleep_survives_restart(make_env):
     """H3: beating, then the operator removes heartbeat.after and restarts:
     no beats after the restart."""
     before = await make_env(AWAKE)
-    await before.clock.advance(AFTER)
+    await before.run(AFTER)
     assert len(before.beats) == 1
-    # Restart: the old process stops; a new one starts on the edited config.
-    await before.heartbeat.on_stop()
-    before.tracker.stop()
+    # Restart: a new process starts on the edited config.
     after = await make_env({"heartbeat": {}})
     await after.clock.advance(THIRTY_DAYS)
+    await after.heartbeat.on_idle()
     assert after.beats == []
 
 
@@ -381,7 +444,7 @@ async def test_beat_reviews_five_memories_by_default(make_env):
     # Six memories, oldest first; only the oldest should be left out.
     for i in range(6):
         await env.seed_memory("irc:#lex", f"MEM{i} plan.", now - 1000 + i * 10)
-    await env.clock.advance(AFTER)
+    await env.run(AFTER)
     text = env.beats[0]["text"]
     assert "MEM0 plan." not in text
     assert all(f"MEM{i} plan." in text for i in range(1, 6))
@@ -397,7 +460,7 @@ async def test_beat_obeys_memory_heartbeat_limit(make_env):
     await env.seed_memory("irc:#lex", "middle: the second plan.", now - 600)
     await env.seed_memory("irc:#lex", "newest: the third plan.", now - 60)
 
-    await env.clock.advance(AFTER)
+    await env.run(AFTER)
     assert len(env.beats) == 1
     text = env.beats[0]["text"]
     assert "newest: the third plan." in text

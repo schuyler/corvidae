@@ -425,39 +425,18 @@ async def test_burst_turn_carries_the_last_trace_everywhere(make_env):
 
 
 # ---------------------------------------------------------------------------
-# R8: idle accounting
+# R8: drain accounting
 # ---------------------------------------------------------------------------
 
 
-async def test_drain_waits_for_burst_turn_and_channel_never_idle_early(make_env):
+async def test_drain_waits_for_burst_turn(make_env):
     """R8 (#398): with three messages queued behind an in-flight turn,
-    SerialQueue.drain() returns after exactly two model calls, and no idle
-    signal fires for the channel between the burst's dequeue and the end of
-    its turn."""
-    events: list[tuple] = []
-    plugin, channel, _, llm = await make_env(log=events)
-
-    class Recorder:
-        """Stands in for IdleTracker: logs activity and settle signals."""
-
-        def note_activity(self, channel_id: str) -> None:
-            """Record that the channel had an inbound item."""
-            events.append(("activity", channel_id))
-
-        def note_settled(self, channel_id: str) -> None:
-            """Record that the channel reported itself settled."""
-            events.append(("settled", channel_id))
-
-    plugin._idle = Recorder()
+    SerialQueue.drain() returns after exactly two model calls."""
+    plugin, channel, _, llm = await make_env()
 
     await run_burst(plugin, channel, llm, ["m1", "m2", "m3"])
 
-    # drain() returned only after the in-flight call and one burst call.
     assert len(llm.calls) == 2
-    # The channel settles once, after the burst's model call, never before it.
-    settled = [i for i, e in enumerate(events) if e[0] == "settled"]
-    burst_call = events.index(("chat", 1))
-    assert len(settled) == 1 and settled[0] > burst_call
 
 
 # ---------------------------------------------------------------------------
@@ -479,7 +458,7 @@ async def test_failed_burst_turn_retries_once_for_the_whole_burst(make_env):
         return _make_text_response(f"reply{i}")
 
     plugin, channel, db, llm = await make_env(handler)
-    clock, _idle = install_kernel_clock(plugin.pm)
+    clock = install_kernel_clock(plugin.pm)
 
     await start_inflight(plugin, channel, llm)
     await queue_burst(plugin, channel, ["m1", "m2", "m3"])

@@ -323,6 +323,9 @@ async def started(tmp_path):
         for name, extra in [("llm", llm), ("tools", tools), ("recorder", Recorder()),
                             *((f"extra{i}", p) for i, p in enumerate(plugins))]:
             plugin.pm.register(extra, name=name)
+        from fake_clock import install_kernel_clock
+
+        install_kernel_clock(plugin.pm)
         await plugin._start_plugin({"_base_dir": tmp_path})
         made.append((plugin, db))
         return plugin, channel, db, persisted

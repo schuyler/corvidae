@@ -183,7 +183,7 @@ async def make(tmp_path):
         config = {"_base_dir": base, "daemon": daemon, "tools": tools or {},
                   "channels": channels or {}}
         pm = create_plugin_manager()
-        clock, _idle = install_kernel_clock(pm, started=False)
+        clock = install_kernel_clock(pm)
         clocks.append(clock)
         registry = ChannelRegistry()
         load_channel_config(config, registry)

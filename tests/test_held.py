@@ -102,7 +102,7 @@ async def store(H, tmp_path):
     """
     db, _reader, _writer = await open_test_store()
     pm = create_plugin_manager()
-    clock = install_kernel_clock(pm)[0]
+    clock = install_kernel_clock(pm)
     registry = ChannelRegistry({})
     pm.register(registry, name="registry")
     persistence = PersistencePlugin()
