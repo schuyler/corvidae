@@ -27,7 +27,7 @@ unpaired reports `state != "linked"` rather than hanging.
 ## Install corvidae's WhatsApp extra
 
 ```sh
-uv sync --extra whatsapp      # or: pip install -e '.[whatsapp]'
+uv sync --extra whatsapp
 ```
 
 The extra name is `whatsapp`, and the Dockerfile's extras list is asserted against
