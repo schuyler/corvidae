@@ -311,7 +311,7 @@ class TestWaitingWork:
         channel = _channel()
         release = asyncio.Event()
         taken_ready = asyncio.Event()
-        q = SerialQueue()
+        q = SerialQueue("test:channel")
 
         async def process(item):
             # Absorb everything queued behind the owner, then park.

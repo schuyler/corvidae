@@ -901,14 +901,15 @@ class TestOnStop:
         plugin._mark_started()
 
         # Create a couple of channel queues on the plugin so we can verify they are stopped.
-        from corvidae.queue import SerialQueue, QueueItem
+        from corvidae.agent import QueueItem
+        from corvidae.queue import SerialQueue
 
         async def noop(item):
             pass
 
-        q1 = SerialQueue()
+        q1 = SerialQueue("test:channel")
         q1.start(noop)
-        q2 = SerialQueue()
+        q2 = SerialQueue("test:channel")
         q2.start(noop)
 
         plugin.queues = {

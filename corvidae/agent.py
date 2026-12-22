@@ -339,7 +339,7 @@ class Agent(CorvidaePlugin):
         # fields above were read at (#109); None until _start_plugin runs.
         self._tools_plugin: "ToolCollectionPlugin | None" = None
         self._tools_generation: int = 0
-        self.queues: dict[str, SerialQueue] = {}
+        self.queues: dict[str, SerialQueue[QueueItem]] = {}
         # (channel_id, tool_call_id) of tool results queued but not yet
         # processed, so deliver_tool_error never adds a second result (#173).
         self._queued_tool_results: set[tuple[str, str]] = set()
@@ -843,11 +843,11 @@ class Agent(CorvidaePlugin):
             return ItemMetadata(tool=recorded[0], untrusted=untrusted)
         return ItemMetadata()
 
-    def _get_or_create_queue(self, channel) -> SerialQueue:
+    def _get_or_create_queue(self, channel) -> SerialQueue[QueueItem]:
         """Return existing SerialQueue for channel or create and start a new one."""
         channel_id = channel.id
         if channel_id not in self.queues:
-            q = SerialQueue()
+            q = SerialQueue(channel_id)
             q.start(self._process_queue_item)
             self.queues[channel_id] = q
         return self.queues[channel_id]

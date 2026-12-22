@@ -13,7 +13,7 @@ from corvidae.queue import SerialQueue
 
 async def test_serial_queue_is_empty_when_new():
     """A freshly created SerialQueue has no items and is_empty returns True."""
-    q = SerialQueue()
+    q = SerialQueue("test:channel")
     assert q.is_empty is True
 
 
@@ -24,7 +24,7 @@ async def test_serial_queue_is_empty_returns_false_after_enqueue():
         # We cancel the task immediately after checking, so just sleep briefly.
         await asyncio.sleep(10)
 
-    q = SerialQueue()
+    q = SerialQueue("test:channel")
 
     # Enqueue without a running consumer so item stays in the queue.
     # (put_nowait adds directly to the internal queue)
@@ -40,7 +40,7 @@ async def test_serial_queue_is_empty_true_after_item_consumed():
     async def process(item):
         processed.set()
 
-    q = SerialQueue()
+    q = SerialQueue("test:channel")
     q.start(process)
 
     await q.enqueue("item")
@@ -53,7 +53,7 @@ async def test_serial_queue_is_empty_true_after_item_consumed():
 
 async def test_serial_queue_is_empty_false_with_multiple_items():
     """is_empty returns False when multiple items are pending."""
-    q = SerialQueue()
+    q = SerialQueue("test:channel")
 
     q._queue.put_nowait("item1")
     q._queue.put_nowait("item2")
@@ -71,7 +71,7 @@ async def test_take_while_takes_head_run_and_leaves_rest_in_order():
     """R4 (#398): take_while removes the head items while the predicate holds,
     stops at the first failure, and leaves that item and everything after it
     queued in their original order."""
-    q = SerialQueue()
+    q = SerialQueue("test:channel")
     # No consumer: items stay queued so the test controls the queue.
     for item in ["u1", "u2", "n1", "u3"]:
         q._queue.put_nowait(item)
@@ -85,7 +85,7 @@ async def test_take_while_takes_head_run_and_leaves_rest_in_order():
 
 async def test_take_while_returns_empty_when_head_fails_predicate():
     """R4 (#398): a head item failing the predicate takes nothing and stays."""
-    q = SerialQueue()
+    q = SerialQueue("test:channel")
     q._queue.put_nowait("n1")
     q._queue.put_nowait("u1")
 
@@ -95,7 +95,7 @@ async def test_take_while_returns_empty_when_head_fails_predicate():
 
 async def test_take_while_on_empty_queue_returns_empty():
     """R1 (#398): an empty queue yields an empty list (no burst)."""
-    q = SerialQueue()
+    q = SerialQueue("test:channel")
     assert q.take_while(lambda i: True) == []
 
 
@@ -112,7 +112,7 @@ async def test_take_while_keeps_drain_waiting_for_the_current_item():
         in_process.set()
         await release.wait()
 
-    q = SerialQueue()
+    q = SerialQueue("test:channel")
     q.start(process)
     for item in ["a", "b", "c"]:
         await q.enqueue(item)
@@ -140,7 +140,7 @@ async def test_consumer_runs_with_an_empty_attribution_whoever_started_it():
     async def process(item):
         seen.append(dict(get_attribution()))
 
-    q = SerialQueue()
+    q = SerialQueue("test:channel")
     token = set_attribution(channel_id="signal:a", trace_id="t-9")
     try:
         q.start(process)

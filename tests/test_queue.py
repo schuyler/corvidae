@@ -1,4 +1,4 @@
-"""Tests for corvidae.queue.SerialQueue and QueueItem.
+"""Tests for corvidae.queue.SerialQueue and corvidae.agent.QueueItem.
 
 Design requirements covered:
 - C1: drain() must not deadlock when process_fn raises (task_done in finally)
@@ -11,7 +11,8 @@ import pytest
 
 from corvidae.trace import mint_trace_id
 from corvidae.channel import Channel, ChannelConfig
-from corvidae.queue import SerialQueue, QueueItem
+from corvidae.agent import QueueItem
+from corvidae.queue import SerialQueue
 
 
 # ---------------------------------------------------------------------------
@@ -73,7 +74,7 @@ class TestSerialization:
             processed.append(item.content)
 
         ch = _make_channel()
-        q = SerialQueue()
+        q = SerialQueue("test:channel")
         q.start(collect)
 
         await q.enqueue(QueueItem(role="user", content="first", channel=ch))
@@ -92,7 +93,7 @@ class TestSerialization:
             processed.append(item.content)
 
         ch = _make_channel()
-        q = SerialQueue()
+        q = SerialQueue("test:channel")
         q.start(collect)
 
         for i in range(5):
@@ -120,7 +121,7 @@ class TestDrain:
             processed.append(item.content)
 
         ch = _make_channel()
-        q = SerialQueue()
+        q = SerialQueue("test:channel")
         q.start(slow_collect)
 
         await q.enqueue(QueueItem(role="user", content="blocked", channel=ch))
@@ -157,7 +158,7 @@ class TestDrainWithError:
             raise RuntimeError("deliberate failure")
 
         ch = _make_channel()
-        q = SerialQueue()
+        q = SerialQueue("test:channel")
         q.start(raising_fn)
 
         await q.enqueue(QueueItem(role="user", content="boom", channel=ch))
@@ -181,7 +182,7 @@ class TestDrainWithError:
             processed.append(item.content)
 
         ch = _make_channel()
-        q = SerialQueue()
+        q = SerialQueue("test:channel")
         q.start(sometimes_raise)
 
         await q.enqueue(QueueItem(role="user", content="fail", channel=ch))
@@ -191,6 +192,19 @@ class TestDrainWithError:
         assert processed == ["ok"], "Consumer must continue after process_fn raises"
 
         await q.stop()
+
+    async def test_error_log_names_the_queue_channel(self, caplog):
+        """The consumer's error line names the channel id the queue was built with."""
+        async def fail(item: QueueItem) -> None:
+            raise RuntimeError("deliberate failure")
+
+        q = SerialQueue("irc:#queue-under-test")
+        q.start(fail)
+        await q.enqueue(QueueItem(role="user", content="x", channel=_make_channel()))
+        await q.drain()
+        await q.stop()
+
+        assert "process_fn raised for channel irc:#queue-under-test" in caplog.text
 
 
 # ---------------------------------------------------------------------------
@@ -207,7 +221,7 @@ class TestStop:
             processed.append(item.content)
 
         ch = _make_channel()
-        q = SerialQueue()
+        q = SerialQueue("test:channel")
         q.start(collect)
         await q.stop()
 
@@ -222,7 +236,7 @@ class TestStop:
             processed.append(item.content)
 
         ch = _make_channel()
-        q = SerialQueue()
+        q = SerialQueue("test:channel")
         q.start(collect)
         await q.stop()
 
@@ -284,7 +298,7 @@ class TestQueueItemRole:
 
         ch = Channel(transport="test", scope="s1", config=ChannelConfig())
 
-        q = SerialQueue()
+        q = SerialQueue("test:channel")
         q.start(fake_process)
         plugin.queues[ch.id] = q
 
@@ -318,7 +332,7 @@ class TestQueueItemRole:
 
         ch = Channel(transport="test", scope="s2", config=ChannelConfig())
 
-        q = SerialQueue()
+        q = SerialQueue("test:channel")
         q.start(fake_process)
         plugin.queues[ch.id] = q
 

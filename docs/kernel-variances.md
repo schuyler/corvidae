@@ -152,12 +152,10 @@ meet. The list is not complete, and nothing depends on it being so.
 - Queue 5: no handler registers with the kernel. `Agent`, in a loop file,
   creates each channel's queue and starts it with its own processor.
 - The kernel and the loop: intake lives in a loop file (`Agent.on_message`
-  runs admission and enqueues; `Agent.on_notify` enqueues). `queue.py` imports
-  `QueueItem` from `agent.py`, for type checking and again when the name is
-  asked of it. `hooks.py`, a kernel file, declares the loop's hooks. The loop
-  reaches kernel objects beyond what "The kernel" states, for example
-  `find_spill_source` on the persistence plugin and `pending_items` on a
-  queue. No test holds kernel files to importing no loop file.
+  runs admission and enqueues; `Agent.on_notify` enqueues). `hooks.py`, a
+  kernel file, declares the loop's hooks. The loop reaches kernel objects
+  beyond what "The kernel" states, for example `find_spill_source` on the
+  persistence plugin and `pending_items` on a queue.
 - The loop, its hooks: `tool_collection` fires `register_tools` and `tool`
   fires `transform_tool_result`. Neither is a loop file.
 - Persistence 5: a write whose statement cannot be interrupted is abandoned

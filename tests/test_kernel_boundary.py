@@ -17,8 +17,9 @@ KERNEL = REPO / "corvidae"
 
 
 def _imported_modules(path: Path) -> list[tuple[int, str]]:
-    """Return (line, module) for every import in a file, function-local
-    imports included, since a lazy import is still a dependency."""
+    """Return (line, name) for every absolute import in a file: the module for
+    ``import X``, ``X.name`` for ``from X import name``. Function-local
+    imports are included, since a lazy import is still a dependency."""
     tree = ast.parse(path.read_text(), filename=str(path))
     found: list[tuple[int, str]] = []
     # Walk every node, not just the module body, to reach local imports.
@@ -27,7 +28,9 @@ def _imported_modules(path: Path) -> list[tuple[int, str]]:
         if isinstance(node, ast.Import):
             found.extend((node.lineno, alias.name) for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-            found.append((node.lineno, node.module))
+            found.extend(
+                (node.lineno, f"{node.module}.{alias.name}") for alias in node.names
+            )
     return found
 
 
@@ -40,3 +43,19 @@ def test_kernel_does_not_import_cognition() -> None:
         if module == "corvidae_cognition" or module.startswith("corvidae_cognition.")
     ]
     assert offenders == [], "kernel imports cognition:\n" + "\n".join(offenders)
+
+
+KERNEL_FILES = ("queue.py", "persistence.py", "session_writer.py", "hooks.py")
+LOOP_MODULES = ("corvidae.agent", "corvidae.turn")
+
+
+def test_kernel_files_import_no_loop_file() -> None:
+    """The kernel files named in docs/kernel-contract.md import neither
+    corvidae.agent nor corvidae.turn, at module level or inside a function."""
+    offenders = [
+        f"{path.relative_to(REPO)}:{line}: {module}"
+        for path in (KERNEL / name for name in KERNEL_FILES)
+        for line, module in _imported_modules(path)
+        if any(module == m or module.startswith(m + ".") for m in LOOP_MODULES)
+    ]
+    assert offenders == [], "kernel file imports a loop file:\n" + "\n".join(offenders)
