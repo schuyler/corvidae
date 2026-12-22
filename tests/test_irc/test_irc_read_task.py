@@ -22,7 +22,7 @@ from unittest.mock import patch
 import pydle
 import pytest
 
-from corvidae.channels.irc import IRCClient
+from corvidae_irc.plugin import IRCClient
 
 pytestmark = pytest.mark.timeout(15)
 

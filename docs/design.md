@@ -55,7 +55,7 @@ apluggy          # async-aware pluggy wrapper
 aiohttp          # async HTTP client (LLM API + web_fetch tool)
 aiosqlite        # async SQLite for conversation persistence
 pydantic         # tool schema generation from type hints
-pydle            # asyncio IRC client
+pydle            # asyncio IRC client (a dependency of packages/corvidae-irc)
 pyyaml           # YAML config parsing
 ```
 
@@ -4131,11 +4131,18 @@ it logs that it is waiting, and a second interrupt force-exits. SIGTERM
 keeps its default action until startup finishes, so `systemctl stop`
 during a hung startup ends the process at once.
 
-### IRC (`channels/irc.py`)
+### IRC (`packages/corvidae-irc`)
 
-`IRCPlugin` — IRC transport via pydle. Connects with exponential
-backoff retry (10s→300s cap); each retry WARNING names the host, port and
-nick it failed to reach. Joins configured channels on connect.
+`IRCPlugin` — IRC transport via pydle. Its requirements are in the package's
+`README.md`. The transport is its own distribution, `corvidae-irc`
+(`corvidae_irc/plugin.py`), which depends on pydle; the root `corvidae`
+package depends on it, so a plain `uv sync` installs it. It imports the shared transport
+helpers from `corvidae/` (`corvidae.channels.split`,
+`corvidae.channels._registers`), and its `irc.md` register fragment ships
+with the other fragments in `corvidae/channels/registers/`.
+
+The transport connects with exponential backoff retry (10s→300s cap); each
+retry WARNING names the host, port and nick it failed to reach. Joins configured channels on connect.
 Forwards both channel and private messages. `split_message` splits
 outgoing text into 400-byte chunks preserving paragraph/sentence
 boundaries.
@@ -5909,7 +5916,6 @@ corvidae/
 ├── mcp_client.py         # McpClientPlugin (MCP server bridge)
 ├── main.py               # daemon entry point
 ├── channels/
-│   ├── irc.py            # IRCPlugin
 │   ├── signal.py         # SignalPlugin (signal-cli JSON-RPC transport)
 │   ├── web.py            # WebPlugin (browser chat UI over aiohttp)
 │   ├── webhook.py        # WebhookPlugin (POST /hook/<endpoint> ingress)
@@ -5935,6 +5941,8 @@ packages/corvidae-discord/     # the discord extra: DiscordPlugin (discord.py ga
 
 packages/corvidae-zulip/       # in the base install: ZulipPlugin (Zulip REST transport)
 └── corvidae_zulip/plugin.py
+packages/corvidae-irc/         # installed by the base install: IRCPlugin (pydle transport)
+└── corvidae_irc/plugin.py
 
 packages/corvidae-cognition/   # the cognition extra (docs/cognition.md)
 ├── pyproject.toml        # distribution corvidae-cognition; its entry points

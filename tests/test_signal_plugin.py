@@ -4,7 +4,7 @@ Drives a real SignalPlugin against a FakeSignalServer (tests/signal_fake.py)
 -- a stdlib-asyncio double of signal-cli's JSON-RPC daemon on a unix socket
 in tmp_path. No signal-cli process and no library mocking: the plugin
 connects to a real (fake) socket and speaks real (canned) JSON-RPC frames,
-mirroring the pattern in test_irc_plugin.py.
+mirroring the pattern in test_irc/test_irc_plugin.py.
 
 Wire-protocol assumptions pinned by these tests (adjust here and in
 signal_fake.py together if signal-cli's actual behavior differs -- several

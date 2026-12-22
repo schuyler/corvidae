@@ -538,7 +538,7 @@ class TestTransportDefaults:
 
     @pytest.mark.parametrize(
         "module, name",
-        [("corvidae.channels.irc", "IRCPlugin"),
+        [("corvidae_irc.plugin", "IRCPlugin"),
          ("corvidae.channels.signal", "SignalPlugin"),
          ("corvidae_discord", "DiscordPlugin"),
          ("corvidae_zulip", "ZulipPlugin")],

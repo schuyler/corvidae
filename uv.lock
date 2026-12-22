@@ -16,6 +16,7 @@ members = [
     "corvidae-core-periphery",
     "corvidae-discord",
     "corvidae-inotify",
+    "corvidae-irc",
     "corvidae-planning",
     "corvidae-restart",
     "corvidae-timepiece",
@@ -538,12 +539,12 @@ dependencies = [
     { name = "apluggy" },
     { name = "click" },
     { name = "corvidae-cli" },
+    { name = "corvidae-irc" },
     { name = "corvidae-zulip" },
     { name = "ddgs" },
     { name = "jsonschema" },
     { name = "mcp" },
     { name = "pydantic" },
-    { name = "pydle" },
     { name = "pyyaml" },
     { name = "tiktoken" },
 ]
@@ -634,6 +635,7 @@ requires-dist = [
     { name = "corvidae-core-periphery", marker = "extra == 'core-periphery'", editable = "packages/corvidae-core-periphery" },
     { name = "corvidae-discord", marker = "extra == 'discord'", editable = "packages/corvidae-discord" },
     { name = "corvidae-inotify", marker = "extra == 'inotify'", editable = "packages/corvidae-inotify" },
+    { name = "corvidae-irc", editable = "packages/corvidae-irc" },
     { name = "corvidae-planning", marker = "extra == 'planning'", editable = "packages/corvidae-planning" },
     { name = "corvidae-restart", marker = "extra == 'restart'", editable = "packages/corvidae-restart" },
     { name = "corvidae-timepiece", marker = "extra == 'timepiece'", editable = "packages/corvidae-timepiece" },
@@ -650,7 +652,6 @@ requires-dist = [
     { name = "mcp", specifier = ">=2.0" },
     { name = "outbound-cap", marker = "extra == 'outbound-cap'", editable = "packages/outbound-cap" },
     { name = "pydantic", specifier = ">=2.13.3" },
-    { name = "pydle", specifier = ">=0.9" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.23" },
     { name = "pyyaml", specifier = ">=6.0.3" },
@@ -754,6 +755,21 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "corvidae", editable = "." }]
+
+[[package]]
+name = "corvidae-irc"
+version = "0.1.0"
+source = { editable = "packages/corvidae-irc" }
+dependencies = [
+    { name = "corvidae" },
+    { name = "pydle" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "corvidae", editable = "." },
+    { name = "pydle", specifier = ">=0.9" },
+]
 
 [[package]]
 name = "corvidae-planning"

@@ -12,13 +12,11 @@ import pytest
 
 pydle_tags = pytest.importorskip("pydle.features.ircv3.tags")
 
-import corvidae  # noqa: E402
-
 
 def _load_real_irc():
-    """A private copy of corvidae.channels.irc bound to the real pydle.
+    """A private copy of corvidae_irc.plugin bound to the real pydle.
 
-    tests/test_irc_plugin.py imports corvidae.channels.irc inside a
+    tests/test_irc/test_irc_plugin.py imports corvidae_irc.plugin inside a
     patch.dict(sys.modules, ...) that supplies a mocked pydle. patch.dict
     removes the module from sys.modules on exit, but the mocked `pydle`
     binding survives in that module's own names, so its IRCClient subclasses
@@ -26,7 +24,7 @@ def _load_real_irc():
     real pydle importable, gives an IRCClient that runs pydle's own
     on_raw and user tracking.
     """
-    path = pathlib.Path(corvidae.__file__).parent / "channels" / "irc.py"
+    path = pathlib.Path(importlib.util.find_spec("corvidae_irc").origin).parent / "plugin.py"
     spec = importlib.util.spec_from_file_location("_corvidae_irc_real", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

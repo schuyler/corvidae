@@ -133,7 +133,7 @@ def test_cli_plugin_no_arg_constructor():
 
 def test_irc_plugin_no_arg_constructor():
     """IRCPlugin() must work with no arguments."""
-    from corvidae.channels.irc import IRCPlugin
+    from corvidae_irc.plugin import IRCPlugin
     plugin = IRCPlugin()
     assert plugin is not None
 
@@ -249,7 +249,7 @@ def test_cli_plugin_subclasses_corvidae_plugin():
 
 def test_irc_plugin_subclasses_corvidae_plugin():
     from corvidae.hooks import CorvidaePlugin
-    from corvidae.channels.irc import IRCPlugin
+    from corvidae_irc.plugin import IRCPlugin
     assert issubclass(IRCPlugin, CorvidaePlugin), (
         "IRCPlugin must subclass CorvidaePlugin"
     )
@@ -383,7 +383,7 @@ def test_corvidae_entry_points_load_correct_classes():
         "file_tools": "corvidae.tools:FileToolsPlugin",
         "web_tools": "corvidae.tools:WebToolsPlugin",
         "cli": "corvidae_cli:CLIPlugin",
-        "irc": "corvidae.channels.irc:IRCPlugin",
+        "irc": "corvidae_irc:IRCPlugin",
         "task": "corvidae.task:TaskPlugin",
         "subagent": "corvidae.tools.subagent:SubagentPlugin",
         "mcp": "corvidae.mcp_client:McpClientPlugin",

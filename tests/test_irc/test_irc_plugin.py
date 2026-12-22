@@ -1,4 +1,4 @@
-"""Tests for corvidae.channels.irc.IRCPlugin."""
+"""Tests for corvidae_irc.plugin.IRCPlugin."""
 
 import asyncio
 import logging
@@ -48,8 +48,8 @@ mock_pydle = MagicMock()
 mock_pydle.Client = MockClient
 
 with patch.dict('sys.modules', {'pydle': mock_pydle}):
-    from corvidae.channels import irc as _irc_module
-    from corvidae.channels.irc import IRCPlugin, IRCClient, split_message
+    from corvidae_irc import plugin as _irc_module
+    from corvidae_irc.plugin import IRCPlugin, IRCClient, split_message
 
 
 # ---------------------------------------------------------------------------
@@ -156,7 +156,7 @@ class TestIRCClientEvents:
         plugin._registry = registry  # bypass on_start
         plugin._allow = {"user"}  # IRC is default-deny (#77)
 
-        with patch('corvidae.channels.irc.IRCClient') as mock_client_class:
+        with patch('corvidae_irc.plugin.IRCClient') as mock_client_class:
             mock_client = MagicMock()
             mock_client_class.return_value = mock_client
             plugin.client = mock_client
@@ -190,7 +190,7 @@ class TestIRCClientEvents:
         pm.register(plugin, name="irc")
         plugin._registry = registry  # bypass on_start
 
-        with patch('corvidae.channels.irc.IRCClient') as mock_client_class:
+        with patch('corvidae_irc.plugin.IRCClient') as mock_client_class:
             mock_client = MagicMock()
             mock_client_class.return_value = mock_client
             plugin.client = mock_client
@@ -216,7 +216,7 @@ class TestIRCClientEvents:
         plugin._registry = registry  # bypass on_start
         plugin._allow = {"user"}  # IRC is default-deny (#77)
 
-        with patch('corvidae.channels.irc.IRCClient') as mock_client_class:
+        with patch('corvidae_irc.plugin.IRCClient') as mock_client_class:
             mock_client = MagicMock()
             mock_client_class.return_value = mock_client
             plugin.client = mock_client
@@ -254,7 +254,7 @@ class TestSendMessage:
         plugin = IRCPlugin(pm)
         pm.register(plugin, name="irc")
 
-        with patch('corvidae.channels.irc.IRCClient') as mock_client_class:
+        with patch('corvidae_irc.plugin.IRCClient') as mock_client_class:
             mock_client = MagicMock()
             mock_client_class.return_value = mock_client
             plugin.client = mock_client
@@ -273,7 +273,7 @@ class TestSendMessage:
         plugin = IRCPlugin(pm)
         pm.register(plugin, name="irc")
 
-        with patch('corvidae.channels.irc.IRCClient') as mock_client_class:
+        with patch('corvidae_irc.plugin.IRCClient') as mock_client_class:
             mock_client = MagicMock()
             mock_client_class.return_value = mock_client
             plugin.client = mock_client
@@ -291,7 +291,7 @@ class TestSendMessage:
         plugin = IRCPlugin(pm)
         pm.register(plugin, name="irc")
 
-        with patch('corvidae.channels.irc.IRCClient') as mock_client_class:
+        with patch('corvidae_irc.plugin.IRCClient') as mock_client_class:
             mock_client = MagicMock()
             mock_client_class.return_value = mock_client
             plugin.client = mock_client
@@ -312,7 +312,7 @@ class TestSendMessage:
         plugin = IRCPlugin(pm)
         pm.register(plugin, name="irc")
 
-        with patch('corvidae.channels.irc.IRCClient') as mock_client_class:
+        with patch('corvidae_irc.plugin.IRCClient') as mock_client_class:
             mock_client = MagicMock()
             mock_client_class.return_value = mock_client
             plugin.client = mock_client
@@ -417,7 +417,7 @@ class TestSendProgress:
         plugin = IRCPlugin(pm)
         pm.register(plugin, name="irc")
 
-        with patch('corvidae.channels.irc.IRCClient') as mock_client_class:
+        with patch('corvidae_irc.plugin.IRCClient') as mock_client_class:
             mock_client = MagicMock()
             mock_client_class.return_value = mock_client
             plugin.client = mock_client
@@ -437,7 +437,7 @@ class TestSendProgress:
         plugin = IRCPlugin(pm)
         pm.register(plugin, name="irc")
 
-        with patch('corvidae.channels.irc.IRCClient') as mock_client_class:
+        with patch('corvidae_irc.plugin.IRCClient') as mock_client_class:
             mock_client = MagicMock()
             mock_client_class.return_value = mock_client
             plugin.client = mock_client
@@ -509,7 +509,7 @@ class TestSendMessageLatencyMs:
         plugin = IRCPlugin(pm)
         pm.register(plugin, name="irc")
 
-        with patch('corvidae.channels.irc.IRCClient') as mock_client_class:
+        with patch('corvidae_irc.plugin.IRCClient') as mock_client_class:
             mock_client = MagicMock()
             mock_client_class.return_value = mock_client
             plugin.client = mock_client
@@ -599,7 +599,7 @@ class TestReconnection:
             delays.append(delay)
 
         with caplog.at_level(logging.WARNING, logger="corvidae.irc_plugin"), \
-                patch("corvidae.channels.irc.asyncio.sleep", fake_sleep):
+                patch("corvidae_irc.plugin.asyncio.sleep", fake_sleep):
             await client.connect_with_retry()
 
         assert len(calls) == 2, "connect_with_retry did not retry after ValueError"

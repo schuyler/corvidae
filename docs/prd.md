@@ -559,12 +559,6 @@ The contract every transport meets:
 
 Per transport:
 
-- **IRC**: channel and private messages, in chunks that fit an IRC line.
-  Private messages are off by default or gated by an operator allowlist
-  (services-authenticated accounts where the network offers them), because
-  a nick is unauthenticated and whoever holds it later inherits the
-  channel's history and, since retrieval and reading span every channel
-  (principle 14), whatever the agent knows.
 - **Signal**: newline-delimited JSON-RPC to an already-running `signal-cli`
   daemon over a unix socket; corvidae never spawns or supervises it. Scope
   is the sender's ACI. Config may name senders by E.164 in its allowlist

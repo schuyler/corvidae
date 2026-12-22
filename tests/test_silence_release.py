@@ -75,8 +75,8 @@ async def _dispatch(plugin: object, channel: Channel) -> None:
 
 def _irc_plugin():
     """An IRCPlugin imported at test time (see tests/test_register_prompt.py:
-    tests/test_irc_plugin.py mocks pydle at collection)."""
-    from corvidae.channels.irc import IRCPlugin
+    tests/test_irc/test_irc_plugin.py mocks pydle at collection)."""
+    from corvidae_irc.plugin import IRCPlugin
 
     return IRCPlugin()
 

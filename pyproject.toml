@@ -12,7 +12,7 @@ dependencies = [
     "jsonschema>=4.0",
     "ddgs>=9.0",
     "mcp>=2.0",
-    "pydle>=0.9",
+    "corvidae-irc",
     "pydantic>=2.13.3",
     "pyyaml>=6.0.3",
     "tiktoken>=0.7",
@@ -119,7 +119,6 @@ jsonl_log = "corvidae.jsonl_log:JsonlLogPlugin"
 shell_tools = "corvidae.tools:ShellToolPlugin"
 file_tools = "corvidae.tools:FileToolsPlugin"
 web_tools = "corvidae.tools:WebToolsPlugin"
-irc = "corvidae.channels.irc:IRCPlugin"
 signal = "corvidae.channels.signal:SignalPlugin"
 web = "corvidae.channels.web:WebPlugin"
 webhook = "corvidae.channels.webhook:WebhookPlugin"
@@ -219,4 +218,5 @@ corvidae-whatsapp = { workspace = true }
 corvidae-discord = { workspace = true }
 corvidae-cli = { workspace = true }
 corvidae-zulip = { workspace = true }
+corvidae-irc = { workspace = true }
 corvidae-alignment = { workspace = true }

@@ -159,10 +159,10 @@ async def _default(plugin, transport: str, scope: str):
 
 
 def _irc_plugin():
-    """An IRCPlugin, imported at test time: tests/test_irc_plugin.py imports
+    """An IRCPlugin, imported at test time: tests/test_irc/test_irc_plugin.py imports
     the module under a mocked pydle at collection, and importing it here
     first would bypass that mock."""
-    from corvidae.channels.irc import IRCPlugin
+    from corvidae_irc.plugin import IRCPlugin
 
     return IRCPlugin()
 

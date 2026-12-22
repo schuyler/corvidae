@@ -3,10 +3,8 @@
 split_message fits a long reply under a transport's per-message character
 limit by splitting at the highest-priority boundary that fits: paragraph,
 then sentence, then word. These tests pin the algorithm itself, independent
-of any one transport — split_message moves out of corvidae/channels/irc.py
-into corvidae/channels/split.py, and IRC keeps working via an import shim
-left behind in irc.py. Transport-specific integration (chunk delivery,
-whitespace-only-chunk filtering) stays in tests/test_irc_plugin.py.
+of any one transport. Transport-specific integration (chunk delivery,
+whitespace-only-chunk filtering) stays in tests/test_irc/test_irc_plugin.py.
 """
 
 import random

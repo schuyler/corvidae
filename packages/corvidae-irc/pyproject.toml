@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "corvidae-irc"
+version = "0.1.0"
+description = "IRC transport for corvidae, built on pydle"
+requires-python = ">=3.13"
+dependencies = [
+    "corvidae",
+    "pydle>=0.9",
+]
+
+[tool.uv.sources]
+corvidae = { workspace = true }
+
+[project.entry-points.corvidae]
+irc = "corvidae_irc:IRCPlugin"

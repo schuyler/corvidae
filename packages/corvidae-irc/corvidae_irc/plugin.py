@@ -614,5 +614,5 @@ class IRCPlugin(TransportPlugin):
 
 
 # Re-exported here (imported above) so this module's send_message, and
-# tests that patch `corvidae.channels.irc.split_message`, keep resolving it
+# tests that patch `split_message` on this module, keep resolving it
 # via this module's namespace.

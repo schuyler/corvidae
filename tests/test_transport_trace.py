@@ -247,8 +247,8 @@ class TestTransportCallSites:
 
     async def test_irc_channel_message_passes_trace_id(self):
         """O1: an IRC channel message passes a minted trace_id."""
-        from corvidae.channels.irc import IRCPlugin
-        from test_irc_plugin import _make_pm_with_registry
+        from corvidae_irc.plugin import IRCPlugin
+        from test_irc.test_irc_plugin import _make_pm_with_registry
 
         pm, registry = _make_pm_with_registry()
         plugin = IRCPlugin(pm)
@@ -263,8 +263,8 @@ class TestTransportCallSites:
 
     async def test_irc_private_message_passes_trace_id(self):
         """O1: an IRC private message passes a minted trace_id."""
-        from corvidae.channels.irc import IRCPlugin
-        from test_irc_plugin import _make_pm_with_registry
+        from corvidae_irc.plugin import IRCPlugin
+        from test_irc.test_irc_plugin import _make_pm_with_registry
 
         pm, registry = _make_pm_with_registry()
         plugin = IRCPlugin(pm)

@@ -418,10 +418,10 @@ class TestTaskConstants:
 class TestIRCMessageChunkSizeFromConfig:
     async def test_irc_message_chunk_size_from_config(self):
         """IRCPlugin reads irc.message_chunk_size in on_init."""
-        # Import IRCPlugin here so corvidae.channels.irc is cached in sys.modules
-        # before any patching; this ensures patch("corvidae.channels.irc.get_dependency")
+        # Import IRCPlugin here so corvidae_irc.plugin is cached in sys.modules
+        # before any patching; this ensures patch("corvidae_irc.plugin.get_dependency")
         # targets the same module instance that IRCPlugin closes over.
-        from corvidae.channels.irc import IRCPlugin
+        from corvidae_irc.plugin import IRCPlugin
         from corvidae.channel import ChannelRegistry
 
         pm_mock = MagicMock()
@@ -435,7 +435,7 @@ class TestIRCMessageChunkSizeFromConfig:
             }
         }
 
-        with patch("corvidae.channels.irc.get_dependency", return_value=registry_mock), \
+        with patch("corvidae_irc.plugin.get_dependency", return_value=registry_mock), \
              patch("asyncio.create_task"):
             plugin = IRCPlugin(pm_mock)
             await plugin.on_init(pm=pm_mock, config=config)
