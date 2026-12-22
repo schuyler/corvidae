@@ -244,23 +244,6 @@ class TestDemotionRechecksSelection:
         assert await vec_row_exists(db, mid)
         await stop(memory, db)
 
-    async def test_row_redacted_meanwhile_is_not_demoted(self, tmp_path):
-        memory, stub, channel, db = await env(tmp_path)
-        mid = await seed_memory_row(db, channel.id, "old", importance=0.3,
-                                    created_at=OLD)
-        # A redaction lands between the SELECT and the write.
-        state = mutate_before_txn(
-            memory, db, 1, "UPDATE memory SET redacted = 1 WHERE id = ?", (mid,)
-        )
-
-        await run_retention_job(memory, now=NOW)
-
-        assert state["applied"]
-        row = await fetch_memory(db, mid)
-        assert (row["indexed"], row["embedded"], row["redacted"]) == (1, 1, 1)
-        assert await vec_row_exists(db, mid)
-        await stop(memory, db)
-
     async def test_log_reports_rows_actually_demoted(self, tmp_path, caplog):
         memory, stub, channel, db = await env(tmp_path)
         ids = [
@@ -268,9 +251,10 @@ class TestDemotionRechecksSelection:
                                   created_at=OLD)
             for i in range(2)
         ]
-        # One of the two candidates is redacted before the write.
+        # One of the two candidates is retrieved before the write.
         state = mutate_before_txn(
-            memory, db, 1, "UPDATE memory SET redacted = 1 WHERE id = ?", (ids[0],)
+            memory, db, 1,
+            "UPDATE memory SET last_retrieved_at = ? WHERE id = ?", (OLD + 1, ids[0]),
         )
 
         with caplog.at_level(logging.INFO):
@@ -282,19 +266,17 @@ class TestDemotionRechecksSelection:
         await stop(memory, db)
 
 
-# Mutations that make a row ineligible; each takes the row id as its param.
+# Makes a row ineligible; takes the row id as its param.
 SUPERSEDE = "UPDATE memory SET superseded_by = id + 1000 WHERE id = ?"
-REDACT = "UPDATE memory SET redacted = 1 WHERE id = ?"
 
 
 class TestRepromotionRechecksSelection:
-    @pytest.mark.parametrize("mutation", [SUPERSEDE, REDACT], ids=["superseded", "redacted"])
-    async def test_row_ineligible_meanwhile_stays_unindexed(self, tmp_path, mutation, caplog):
+    async def test_row_ineligible_meanwhile_stays_unindexed(self, tmp_path, caplog):
         memory, stub, channel, db = await env(tmp_path)
         mid = await seed_memory_row(db, channel.id, "fresh", importance=0.9,
                                     indexed=0, embedded=0, created_at=NOW)
-        # Supersession or redaction lands between the SELECT and the write.
-        state = mutate_before_txn(memory, db, 1, mutation, (mid,))
+        # Supersession lands between the SELECT and the write.
+        state = mutate_before_txn(memory, db, 1, SUPERSEDE, (mid,))
 
         with caplog.at_level(logging.INFO):
             await run_retention_job(memory, now=NOW)
@@ -308,14 +290,13 @@ class TestRepromotionRechecksSelection:
 
 
 class TestBackfillRechecksSelection:
-    @pytest.mark.parametrize("mutation", [SUPERSEDE, REDACT], ids=["superseded", "redacted"])
-    async def test_row_ineligible_meanwhile_gets_no_vec_row(self, tmp_path, mutation, caplog):
+    async def test_row_ineligible_meanwhile_gets_no_vec_row(self, tmp_path, caplog):
         memory, stub, channel, db = await env(tmp_path)
         mid = await seed_memory_row(db, channel.id, "fresh", importance=0.9,
                                     embedded=0, created_at=NOW)
         stub.embed_result = [[1.0, 0.0, 0.0, 0.0]]
         # No demotion/re-promotion candidates: backfill's unit is the 1st.
-        state = mutate_before_txn(memory, db, 1, mutation, (mid,))
+        state = mutate_before_txn(memory, db, 1, SUPERSEDE, (mid,))
 
         with caplog.at_level(logging.INFO):
             await run_retention_job(memory, now=NOW)

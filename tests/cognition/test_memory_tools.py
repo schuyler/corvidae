@@ -866,12 +866,12 @@ class TestMessageFtsBackfill:
         row_id = cursor.lastrowid
         await db.commit()
 
-        # Tombstone the row (as redact would do)
-        tombstone = json.dumps({"role": "user", "content": "[redacted by operator 2026-07-07]"})
+        # Replace the row's text, as a hand edit would
+        replacement = json.dumps({"role": "user", "content": "replacement text"})
         # This UPDATE must not raise "SQL logic error" (the bug fixed by using
         # plain DELETE instead of the FTS5 'delete' command in the trigger).
         await db.execute(
-            "UPDATE message_log SET message = ? WHERE id = ?", (tombstone, row_id)
+            "UPDATE message_log SET message = ? WHERE id = ?", (replacement, row_id)
         )
         await db.commit()
 
@@ -881,16 +881,16 @@ class TestMessageFtsBackfill:
         ) as c:
             rows = await c.fetchall()
         assert not any(r[0] == row_id for r in rows), (
-            "original content must not be FTS-indexed after tombstone UPDATE"
+            "original content must not be FTS-indexed after the UPDATE"
         )
 
-        # Tombstone text must be indexed
+        # The new text must be indexed
         async with db.execute(
-            "SELECT rowid FROM message_fts WHERE message_fts MATCH '\"redacted\"'"
+            "SELECT rowid FROM message_fts WHERE message_fts MATCH '\"replacement\"'"
         ) as c:
             rows = await c.fetchall()
         assert any(r[0] == row_id for r in rows), (
-            "tombstone text must be FTS-indexed after UPDATE trigger fires"
+            "the new text must be FTS-indexed after the update trigger fires"
         )
         await db.close()
 
@@ -1213,7 +1213,7 @@ class TestCorruptRows:
         )
         skips = skip_warnings(caplog, corrupt, channel.id)
         assert skips, [r.getMessage() for r in caplog.records]
-        assert any("inspect or redact the row" in w for w in skips), skips
+        assert any("inspect the row and repair it by hand" in w for w in skips), skips
         await db.close()
 
     async def test_fts_backfill_indexes_valid_rows_and_corrupt_as_empty(

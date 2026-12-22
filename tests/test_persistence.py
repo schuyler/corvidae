@@ -1043,7 +1043,7 @@ async def test_decode_message_row_returns_none_for_corrupt_input(
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1, warnings
     assert "42" in warnings[0] and "irc:#c" in warnings[0]
-    assert "inspect or redact the row" in warnings[0]
+    assert "inspect the row and repair it by hand" in warnings[0]
 
 
 def test_decode_message_row_returns_dict_for_valid_input():

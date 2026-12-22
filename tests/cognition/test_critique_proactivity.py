@@ -22,7 +22,6 @@ with optional_extra("corvidae_cognition"):
     from corvidae_cognition.critique import (
         BUILTIN_LENSES,
     )
-    from corvidae_cognition.outcome_log import _scrub_outcomes_detail
 
 from tests.cognition.test_critique import _fire, _read_outcomes, _teardown
 from tests.cognition.test_critique_vector import (
@@ -159,17 +158,14 @@ class TestWakes:
 
 
 class TestRecorded:
-    async def test_recorded_under_critique_where_redaction_scrubs_it(self, tmp_path):
-        """R7: the outcome lands under ``critique`` (not ``proactivity``),
-        and the outcome-log scrubber tombstones its text."""
+    async def test_recorded_under_critique(self, tmp_path):
+        """The outcome lands under ``critique`` (not ``proactivity``)."""
         env = await _env(tmp_path, chat_text=VERDICT)
         try:
             await _turn(env, "kp7", {"proactivity": 1.0})
             outcomes = await _read_outcomes(env.recorder, "kp7")
             assert "proactivity" not in outcomes
             assert outcomes["critique"]["lenses"] == ["proactivity"]
-            scrubbed = json.loads(_scrub_outcomes_detail(json.dumps(outcomes), "[X]"))
-            assert OBJECTION not in json.dumps(scrubbed)
         finally:
             await _teardown(env)
 

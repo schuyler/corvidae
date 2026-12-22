@@ -140,9 +140,7 @@ one is a bug even if its tests pass.
 
 4. **The conversation log is append-only.** Conversation log rows are never
    deleted and their order is never rewritten. Compaction hides; memory
-   demotes. The one sanctioned mutation is the operator-only tombstone
-   written by the operator's redaction command, which exists because a
-   store with no deletion path is a privacy defect, not an ethos.
+   demotes.
 
 5. **Fail soft, never silently.** Background paths catch, log with the
    traceback, and continue; `except Exception: pass` is forbidden. Before
@@ -176,7 +174,7 @@ one is a bug even if its tests pass.
 
 8. **Local-first: one process, one machine, one SQLite file.** No message
    broker, no worker pool, no workflow engine. The database stays readable
-   concurrently by a second process (the operator's redaction command) and
+   concurrently by a second process and
    by a second connection inside the daemon while it runs. This is about
    the agent's process and state; model endpoints are wherever the operator
    points them (§3.6).
@@ -195,8 +193,7 @@ one is a bug even if its tests pass.
    are not a boundary (principle 14): what the agent knows, remembers and
    says crosses between them freely. Fixed floors protect the operator's
    own control surface rather than draw a trust boundary, and stay fixed:
-   web auth cannot be turned off (the `corvidae-web` README), redaction is never a tool
-   (§3.7 Memory 8), the agent's settings tool can't lift a lock or change
+   web auth cannot be turned off (the `corvidae-web` README), the agent's settings tool can't lift a lock or change
    the lock list, the request-body keys the agent loop builds (`messages`,
    `tools`, `tool_choice`, `stream`) are never overridden, and transport
    metadata is out of the agent's reach (§3.5.6). The floors bind the
@@ -1056,7 +1053,7 @@ only as text the kernel holds, admits and frames (§3.1.22).
    text, preceded by the agent's previous reply when the window holds one
    (so a follow-up retrieves for the turn it refers to), exact KNN over
    the vector index and full-text search over the full-text index, fused by reciprocal rank (so a
-   name or identifier the embedding misses is still found), filter to indexed and unredacted
+   name or identifier the embedding misses is still found), filter to indexed
    records from every channel (and, where the operator applies the
    sensitivity capability, to records whose sensitivity fits who is
    present; with
@@ -1098,22 +1095,12 @@ only as text the kernel holds, admits and frames (§3.1.22).
    channel. Topic structure is the `topic` subject
    type's job (below), not a retrieval dimension, and the harness
    conflation probe is what says whether that holds.
-8. The operator's redaction command is the operator-only deletion path
-   (principle 4): it tombstones conversation-log content in place. It
-   probes for schema before touching it, never creates schema, and reports
-   found-of-requested. It is never a registered tool and never reachable
-   from a hook the model can influence. What else
-   a redaction reaches (derived memory, indexes, plugin copies, other
-   channels) is not a requirement: redaction can't be made complete while
-   any later output may restate what the model read, so it is on hold
-   pending a systematic overhaul.
-9. The epistemic-calibration prompt fragment is documented and never
+8. The epistemic-calibration prompt fragment is documented and never
    auto-injected.
-10. The agent can reach its raw conversation history without a record:
-    keyword search over every channel's conversation-log content, and
-    verbatim replay of a channel's message range. Neither changes access
-    statistics; replay respects redaction tombstones, and both return
-    their output fenced as untrusted.
+9. The agent can reach its raw conversation history without a record:
+   keyword search over every channel's conversation-log content, and
+   verbatim replay of a channel's message range. Neither changes access
+   statistics; both return their output fenced as untrusted.
 
 **Funnel.** The admission policy for the CONTEXT the kernel holds
 (§3.1.22): dedupe against CONTEXT already in the window, on the entry's key when its source
@@ -1275,8 +1262,7 @@ deciding only what to newly append and in what order.
 **Outcome log.** The outcome log keeps every record reported about a
 trace (origin, originating row id, retrieval profile, lens scores,
 outcomes), from admission or rejection on, and never overwrites one, so
-each exchange can be reconstructed from its records; operator redaction
-alone may tombstone text in them. A rejected message
+each exchange can be reconstructed from its records. A rejected message
 keeps its records with no row id. Plugins report records as an event that
 other plugins may also hear. When the outcome log is disabled, the operator
 is told at startup which records are not kept.
@@ -1593,8 +1579,8 @@ design, not requirement. The requirements are outcomes:
 5. Prompt files ship as examples that the operator's
    configuration may load; no code loads them on its own. Persona is
    prompt material, never architecture.
-6. The daemon, the terminal client, the ACP agent, scaffolding,
-   redaction and corrections export are subcommands of one
+6. The daemon, the terminal client, the ACP agent, scaffolding
+   and corrections export are subcommands of one
    command, and plugins can add their own.
 7. Dependencies are pinned in a committed lock file, including the
    plugin framework's git commit, and CI installs from it exactly.
@@ -1843,7 +1829,6 @@ record that holds the reasoning.
 | Every background call with a live window forks it; a miss skips, never falls back to standalone (live-window judgment, and consolidation of a range still in the window); #73's cache probes measure whether the backend reuses the prefix, and they and its fork-vs-standalone comparisons gate nothing | §3.8; #180 |
 | §3.8 states fork outcomes; backend-specific fork design (prefix parity, fork-by-default, cost model, rollout gate) is not a requirement | #188 |
 | Demote, don't delete; usage-weighted retention; near-duplicate merge at consolidation | §3.7 Memory 3, 6; diverges from the Persyn spec's culling |
-| Operator-only `redact` is the one deletion path; it stays in the kernel | principle 4; §3.7 Memory 8 |
 | Knowledge graph not part of the shipped memory: extraction is noisy, n-hop context is expensive, and at personal scale a graph duplicates facts plus vector and FTS retrieval; a graph plugin isn't precluded | diverges from Persyn §4.3 |
 | No emotion classifier and no appraisal vector: appraisal scores which critique lenses a reply warrants and lists its claims about the past; the five-dimension vector (valence, stakes, ambiguity, commitment density, novelty), the correction flag, the importance prior built from them and the memory valence tag were removed as unused, and memory scores importance itself; the readout head is retargeted at lens selection, not dropped | principle 7; §3.7 Appraisal, Memory 2; diverges from Persyn §4.9; #1189, #141; owner, 2026-11-23 |
 | Appraisal is the fast first pass and heads the chain: it scores the lenses its peers offer, before a reply is sent and after the exchange, and critique, the slower second pass, runs the lenses it selects from those scores, plus a sampled share of exchanges when none is selected; with no appraisal plugin, critique samples one random lens on an operator-set share of replies, one share for both points, below every reply by default | principle 7; §3.7 Appraisal, Critique 1; #1169; owner, 2026-11-23 |

@@ -497,7 +497,7 @@ def _tree_local_names() -> set[str]:
 
     An extra key is a guess at an import root, and this tree collides with the
     guess: ``tests/cognition/__init__.py`` is empty and ``pythonpath`` includes
-    ``tests``, so ``from cognition.test_redact_cascade import …`` is a sibling-test
+    ``tests``, so ``from cognition.test_memory_tools import …`` is a sibling-test
     import inside the test tree, not an extra. Guarding it would add a skip that can
     never fire. The ``packages/*`` walk is exempt from this filter because those are
     declared workspace packages — so ``corvidae_restart`` stays enforced even though

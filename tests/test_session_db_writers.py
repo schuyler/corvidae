@@ -28,9 +28,6 @@ ALLOWLIST: tuple[tuple[str, str, str], ...] = (
         "opens the database mode=ro",
     ),
     # Offline CLIs (run with the daemon stopped), exempt by the requirement.
-    ("corvidae/commands/redact.py", "_message_cmd._run", "offline redact CLI"),
-    ("corvidae/commands/redact.py", "_memory_cmd._run", "offline redact CLI"),
-    ("corvidae/commands/redact.py", "_range_cmd._run", "offline redact CLI"),
     (
         "packages/corvidae-cognition/corvidae_cognition/reconsolidate.py",
         "_backup",

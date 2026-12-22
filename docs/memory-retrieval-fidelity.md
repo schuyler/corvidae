@@ -39,7 +39,7 @@ scored separately. A new record whose embedding is within
 
 **Read side.** Before each user-originated turn, the unanswered user
 text is embedded, an exact KNN over `memory_vec` returns `k × 4`
-candidates filtered to indexed, unredacted records, and each is scored
+candidates filtered to indexed records, and each is scored
 `similarity × exp(-age_days / half_life_days)`. The band
 (strong ≥ 0.75, moderate ≥ 0.60, else weak) is applied to that score by
 default, or to raw similarity under `band_on: similarity`. Weak drops
@@ -251,7 +251,7 @@ writes.
 
 ### The command
 
-An operator-only `corvidae reconsolidate`, a sibling of `redact`: never a
+An operator-only `corvidae reconsolidate`: never a
 registered tool, never reachable from a hook the model can influence.
 
 1. **Snapshot first.** Everything runs against a copy of `sessions.db`
@@ -336,9 +336,8 @@ Differences to resolve with the owner before implementing, per
 
 - **A new consolidation trigger.** §3.7 Memory 1 names compaction and
   idle. Item 7 already allows "windowless work (seeding, imports,
-  evals)", so an operator rerun fits there, but it should be written in,
-  most naturally beside `redact` in item 8 as the second operator-only
-  memory command.
+  evals)", so an operator rerun fits there, but it should be written in
+  as an operator-only memory command.
 - **Segment budget decoupled from `max_context_tokens`.** Item 1 and
   §3.8 tie a catch-up view to the channel's budget. A smaller segment is
   still a legitimate rebuilt view, but the PRD should say the budget is
@@ -352,7 +351,7 @@ Differences to resolve with the owner before implementing, per
   proposes the wording.
 
 Nothing here contradicts principles 2 (tail-append, no mid-window
-mutation), 4 (`redact` is the one deletion path) or 14 (retrieval spans
+mutation), 4 (the conversation log is append-only) or 14 (retrieval spans
 the whole memory). The supersede step demotes; it does not delete.
 
 ## What we would not do

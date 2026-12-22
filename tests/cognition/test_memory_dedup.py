@@ -632,7 +632,7 @@ class TestMergeAnywhere:
         assert old["superseded_by"] == new["id"]
         assert new["indexed"] == 1 and new["superseded_by"] is None
         # Cross-channel: ranges are not folded (message ids are global, and
-        # recall_raw/redact filter by the record's own channel).
+        # recall_raw filters by the record's own channel).
         assert (new["msg_id_start"], new["msg_id_end"]) == (rows_b[0], rows_b[-1])
         assert (old["msg_id_start"], old["msg_id_end"]) == (rows_a[0], rows_a[-1])
         await db.close()

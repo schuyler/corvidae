@@ -707,7 +707,7 @@ class ContextWindow:
         )
         logger.warning(
             "channel %s: %s at %s; %s — the turn continues without it "
-            "(inspect or redact the row)",
+            "(inspect the row and repair it by hand)",
             self.channel_id, what, where, consequence,
             extra={"channel": self.channel_id},
         )

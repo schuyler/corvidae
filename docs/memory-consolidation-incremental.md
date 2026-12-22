@@ -133,9 +133,7 @@ Two existing behaviours need a line each:
   (it is already scored over the range, not the summary). See §4.
 
 Unchanged, and fine with several records per range: `recall_raw` (replays
-the shared range), `redact` (the `memory` form already cascades to every
-same-channel record overlapping the range, so siblings go together),
-retention (per record), the fork stash (holds one reply), and the
+the shared range), retention (per record), the fork stash (holds one reply), and the
 watermark (one step per consolidation).
 
 ### 2. The instruction
@@ -384,7 +382,7 @@ Not designed here; listed so the change can be judged:
   existing one-record-per-range machinery (Rejected alternatives).
 - **Entries share their consolidation's range.** Finer ranges per entry
   would need the model to cite message boundaries. Everything that uses
-  ranges (window exclusion, `recall_raw`, redact, reconsolidation) works
+  ranges (window exclusion, `recall_raw`, reconsolidation) works
   at range level.
 - **The turn trigger counts window tokens, CONTEXT excluded, and doesn't
   cut.** N bounds how much a consolidation normally covers; entry size is
@@ -455,8 +453,6 @@ Not designed here; listed so the change can be judged:
 - **Dedupe on summary text, not the whole line**, so a record isn't
   re-admitted when its age string changes (existing behaviour, more
   frequent with many recent records).
-- ~~**`redact memory --dry-run` reports one affected memory**~~ Done in
-  #625: the dry run counts the same cascade the real run tombstones.
 - **A default memory budget derived from the window** (say 1.5% of
   `max_context_tokens`) instead of a fixed 512.
 - **Per-entry message ranges**, if reconsolidation or `recall_raw` turns

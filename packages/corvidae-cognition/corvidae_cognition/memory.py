@@ -8,7 +8,7 @@ through the held-text store (before_compose) (bootstrap-mapping §3.1).
 This module owns the memory schema:
   - ``memory``: one row per consolidated first-person record, linked back
     to the raw dialog by a ``message_log`` id range. Rows are never
-    deleted — demotion/redaction mutate columns.
+    deleted — demotion mutates columns.
     Each row is stamped with how it was made (issue #299): ``prompt_hash``
     (sha256 of the consolidation instruction text), ``mode`` (``fork`` |
     ``standalone`` | ``raw`` | ``direct``; ``raw`` is a range stored as its
@@ -251,8 +251,8 @@ RRF_C = 60
 # measured (FTS5-degraded retrieval, or a hit with no stored vector). It is
 # logged as the similarity; it no longer sets the band (#409).
 FTS_SIMILARITY_PROXY = 0.6
-# Vec KNN over-fetch factor: candidates are filtered by channel scope and
-# indexed/redacted flags after the KNN scan, so fetch more than k.
+# Vec KNN over-fetch factor: candidates are filtered by channel scope and the
+# indexed flag after the KNN scan, so fetch more than k.
 VEC_OVERFETCH = 4
 #: sqlite-vec refuses a KNN query asking for more rows than this
 #: ("k value in knn query too large", v0.1.9). The scan is brute force and
@@ -1634,7 +1634,7 @@ CREATE TABLE IF NOT EXISTS memory (
     last_retrieved_at REAL,
     indexed INTEGER NOT NULL DEFAULT 1, -- 0 = demoted out of retrieval
     superseded_by INTEGER,              -- near-dup merge target
-    redacted INTEGER NOT NULL DEFAULT 0,-- redact tombstone flag
+    redacted INTEGER NOT NULL DEFAULT 0,-- unused: nothing reads or writes it
     embedded INTEGER NOT NULL DEFAULT 0,-- 0 = embedding pending/failed (backfillable)
     prompt_hash TEXT,                   -- sha256 of the instruction text; NULL = unknown/direct
     mode TEXT,                          -- fork | standalone | raw | direct; NULL = unknown (pre-stamp)
@@ -1761,13 +1761,15 @@ CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
 """
 
 # Content-sync triggers for the external-content FTS5 table. No delete
-# trigger: memory rows are never deleted (demotion/redaction mutate columns).
+# trigger: memory rows are never deleted (demotion mutates columns).
 MEMORY_FTS_INSERT_TRIGGER = """
 CREATE TRIGGER IF NOT EXISTS memory_ai AFTER INSERT ON memory BEGIN
     INSERT INTO memory_fts(rowid, summary) VALUES (new.id, new.summary);
 END
 """
 
+# No code updates summary: this keeps the index right when a row is edited by
+# hand.
 MEMORY_FTS_UPDATE_TRIGGER = """
 CREATE TRIGGER IF NOT EXISTS memory_au AFTER UPDATE OF summary ON memory BEGIN
     INSERT INTO memory_fts(memory_fts, rowid, summary) VALUES ('delete', old.id, old.summary);
@@ -1820,75 +1822,12 @@ RETRIEVAL_LOG_INDEX_DDL = """
 CREATE INDEX IF NOT EXISTS retrieval_log_ts ON retrieval_log (ts)
 """
 
-# Lookups by memory: "why didn't it remember X" and the redaction delete.
+# Lookups by memory: "why didn't it remember X".
 RETRIEVAL_CANDIDATE_INDEX_DDL = """
 CREATE INDEX IF NOT EXISTS retrieval_candidate_memory
     ON retrieval_candidate (memory_id)
 """
 
-
-async def redact_retrieval_candidates(
-    db: aiosqlite.Connection,
-    channel_id: str,
-    msg_ids: list[int],
-    dry_run: bool,
-    tombstone: str,
-) -> int | None:
-    """Delete retrieval_candidate rows that reference a redacted memory (#407).
-
-    Registered as the ``retrieval_candidate`` scrubber in the
-    ``corvidae.redact`` entry-point group. The rows hold no text, but a row
-    for a redacted memory still records that it was retrieved. Targets rows
-    of memories in ``channel_id`` that are already flagged redacted or whose
-    range intersects any of ``msg_ids`` (the cascade's own test), whichever
-    channel the retrieval ran on. The predicate runs once per message id so
-    a large range never exceeds SQLite's bound-variable limit. Returns the
-    row count (deleted, or that would be in dry-run mode), or None when the
-    table is absent. ``tombstone`` is unused.
-    """
-    # A DB whose daemon never ran memory has no table to scrub.
-    async with db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' "
-        "AND name = 'retrieval_candidate'"
-    ) as cursor:
-        if await cursor.fetchone() is None:
-            return None
-
-    # Memories already flagged redacted (also covers a target whose range
-    # has no message_log rows).
-    memory_ids: set[int] = set()
-    async with db.execute(
-        "SELECT id FROM memory WHERE channel_id = ? AND redacted = 1",
-        (channel_id,),
-    ) as cursor:
-        memory_ids.update(row[0] for row in await cursor.fetchall())
-    # Memories the cascade flags (or would flag, in dry-run): range hits x.
-    for msg_id in msg_ids:
-        async with db.execute(
-            "SELECT id FROM memory WHERE channel_id = ? "
-            "AND msg_id_start <= ? AND msg_id_end >= ?",
-            (channel_id, msg_id, msg_id),
-        ) as cursor:
-            memory_ids.update(row[0] for row in await cursor.fetchall())
-
-    # Count or delete per memory id (one bound parameter each).
-    total = 0
-    for memory_id in sorted(memory_ids):
-        if dry_run:
-            async with db.execute(
-                "SELECT COUNT(*) FROM retrieval_candidate WHERE memory_id = ?",
-                (memory_id,),
-            ) as cursor:
-                total += (await cursor.fetchone())[0]
-        else:
-            cursor = await db.execute(
-                "DELETE FROM retrieval_candidate WHERE memory_id = ?",
-                (memory_id,),
-            )
-            total += cursor.rowcount
-    if not dry_run:
-        await db.commit()
-    return total
 
 # One-row table persisting the retention job's last-run timestamp
 # so restart loops don't re-run it on every start (trap #5).
@@ -1919,6 +1858,8 @@ END
 # Plain DELETE — not the FTS5 'delete' command — because message_fts is a
 # regular (non-external-content) FTS5 table. Verified empirically: the 'delete'
 # command aborts every UPDATE message_log SET message=... with "SQL logic error".
+# No code updates message: the trigger keeps the index right when a row is
+# edited by hand.
 MESSAGE_FTS_UPDATE_TRIGGER = """
 CREATE TRIGGER IF NOT EXISTS message_log_au AFTER UPDATE OF message ON message_log BEGIN
     DELETE FROM message_fts WHERE rowid = old.id;
@@ -3440,8 +3381,8 @@ class MemoryPlugin(CorvidaePlugin):
                 new_importance = max(importance, old_importance or 0.0)
                 new_lra = old_lra  # new record has None; old may have a value
                 # Fold the message range only within one channel:
-                # message_log ids are global, and recall_raw and
-                # /redact read a record's range on its own channel.
+                # message_log ids are global, and recall_raw reads a record's
+                # range on its own channel.
                 # A superseded record keeps its own range.
                 if dup_cross_channel:
                     new_start, new_end = msg_id_start, msg_id_end
@@ -3936,17 +3877,12 @@ class MemoryPlugin(CorvidaePlugin):
                                      c["score"], c["band"], would_be_rank,
                                      "excluded_in_window", c["source"], c["z"],
                                      c.get("vec_rank"), c.get("fts_rank")))
-                    # A memory the redact CLI flagged after it was scored gets no
-                    # row (#654): the flag check is part of the insert itself, so
-                    # either the flag is visible here or the scrubber, which runs
-                    # after the flag commits, deletes the row.
                     cur.executemany(
                         "INSERT INTO retrieval_candidate (retrieval_id, memory_id, "
                         "similarity, score, band, rank, outcome, source, z, "
                         "vec_rank, fts_rank) "
-                        "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? "
-                        "WHERE (SELECT redacted FROM memory WHERE id = ?) = 0",
-                        [(*row, row[1]) for row in rows],
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        rows,
                     )
                 except Exception:
                     logger.warning(
@@ -4277,7 +4213,7 @@ class MemoryPlugin(CorvidaePlugin):
     ) -> tuple[tuple[float, float] | None, str | None]:
         """The query's cosine mean and stdev over the whole memory (#409).
 
-        One aggregate pass over every indexed, unredacted record with a
+        One aggregate pass over every indexed record with a
         stored vector (the same brute-force cost as the KNN scan, with no k
         limit). Returns ``(spread, None)``, or ``(None, reason)`` so banding
         falls back to raw similarity when there are fewer than
@@ -4294,7 +4230,7 @@ class MemoryPlugin(CorvidaePlugin):
                 "SELECT COUNT(*), AVG(s), AVG(s * s) FROM ("
                 "  SELECT 1.0 - vec_distance_cosine(v.embedding, ?) AS s "
                 "  FROM memory_vec v JOIN memory m ON m.id = v.memory_id "
-                "  WHERE m.indexed = 1 AND m.redacted = 0)",
+                "  WHERE m.indexed = 1)",
                 (sqlite_vec.serialize_float32(query_vector),),
             ) as cursor:
                 count, mean, mean_sq = await cursor.fetchone()
@@ -4357,7 +4293,7 @@ class MemoryPlugin(CorvidaePlugin):
     async def recent(self, limit: int) -> list[dict]:
         """The newest memories of the whole memory, every channel's.
 
-        Same status filters as retrieval: indexed and not redacted.
+        Same status filter as retrieval: indexed.
         Returns up to ``limit`` dicts ``{summary, channel_id, age_seconds}``,
         newest first, aged on the kernel clock. Raises RuntimeError while
         the memory DB is not open.
@@ -4367,7 +4303,7 @@ class MemoryPlugin(CorvidaePlugin):
             raise RuntimeError("memory DB is not open yet")
         async with db.execute(
             "SELECT id, summary, channel_id, created_at FROM memory "
-            "WHERE indexed = 1 AND redacted = 0 "
+            "WHERE indexed = 1 "
             "ORDER BY created_at DESC, id DESC LIMIT ?",
             (limit,),
         ) as cursor:
@@ -4431,7 +4367,7 @@ class MemoryPlugin(CorvidaePlugin):
             "FROM (SELECT memory_id, distance FROM memory_vec "
             "      WHERE embedding MATCH ? AND k = ?) AS v "
             "JOIN memory m ON m.id = v.memory_id "
-            "WHERE m.indexed = 1 AND m.redacted = 0 "
+            "WHERE m.indexed = 1 "
             "ORDER BY v.distance",
             (
                 *exclude_params,
@@ -4556,7 +4492,7 @@ class MemoryPlugin(CorvidaePlugin):
                 "SELECT m.id, m.summary, m.created_at, m.last_retrieved_at, "
                 + exclude_sql + " AS in_window "
                 "FROM memory_fts JOIN memory m ON m.id = memory_fts.rowid "
-                f"WHERE {kw_where} AND m.indexed = 1 AND m.redacted = 0 "
+                f"WHERE {kw_where} AND m.indexed = 1 "
                 f"ORDER BY {order} LIMIT ?",
                 (*exclude_params, *kw_params, limit),
             ) as cursor:
@@ -4570,7 +4506,7 @@ class MemoryPlugin(CorvidaePlugin):
         async with db.execute(
             "SELECT m.id, m.summary, m.created_at, m.last_retrieved_at "
             "FROM memory_fts JOIN memory m ON m.id = memory_fts.rowid "
-            f"WHERE {kw_where} AND m.indexed = 1 AND m.redacted = 0"
+            f"WHERE {kw_where} AND m.indexed = 1"
             " AND NOT " + exclude_sql + f" ORDER BY {order} LIMIT ?",
             (*kw_params, *exclude_params, k),
         ) as cursor:
@@ -4596,7 +4532,7 @@ class MemoryPlugin(CorvidaePlugin):
         exclude_sql, exclude_params = _exclude_clause(exclude)
         async with db.execute(
             "SELECT COUNT(*) FROM memory_fts JOIN memory m ON m.id = memory_fts.rowid "
-            f"WHERE {kw_where} AND m.indexed = 1 AND m.redacted = 0 AND "
+            f"WHERE {kw_where} AND m.indexed = 1 AND "
             + exclude_sql,
             (*kw_params, *exclude_params),
         ) as cursor:

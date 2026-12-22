@@ -103,12 +103,12 @@ class Env:
         )
         await self.db.commit()
 
-    async def seed_memory(self, channel_id, summary, created_at, redacted=0) -> None:
+    async def seed_memory(self, channel_id, summary, created_at) -> None:
         """Insert one memory record."""
         await self.db.execute(
             "INSERT INTO memory (channel_id, created_at, summary, importance, "
-            "msg_id_start, msg_id_end, indexed, redacted) VALUES (?, ?, ?, 0.5, 1, 2, 1, ?)",
-            (channel_id, created_at, summary, redacted),
+            "msg_id_start, msg_id_end, indexed) VALUES (?, ?, ?, 0.5, 1, 2, 1)",
+            (channel_id, created_at, summary),
         )
         await self.db.commit()
 
@@ -353,14 +353,13 @@ async def test_rejects_an_after_that_would_beat_back_to_back(make_env, bad):
 async def test_beat_carries_prompt_and_recent_memory(make_env):
     """H2: the beat holds the heartbeat prompt and the newest memories of the
     whole memory, every channel's and its own included, in chronological
-    order (oldest first, newest at the tail). Redacted records stay out.
+    order (oldest first, newest at the tail).
     No configuration is needed to reach any channel."""
     env = await make_env({"heartbeat": {"after": AFTER}})
     now = env.clock.now()
     await env.seed_memory("irc:#lex", "I promised kestrel a wiring diagram.", now - 7200)
     await env.seed_memory("irc:#lex", "kestrel said the station reboots at noon.", now - 60)
     await env.seed_memory("signal:alice", "Alice's plans for Friday.", now - 30)
-    await env.seed_memory("irc:#lex", "A redacted thing.", now - 20, redacted=1)
     await env.seed_memory(HEARTBEAT_CHANNEL, "I reviewed my memories.", now - 10)
 
     await env.run(AFTER)
@@ -377,7 +376,6 @@ async def test_beat_carries_prompt_and_recent_memory(make_env):
         text.index("I reviewed my memories."),
     ]
     assert chronological == sorted(chronological)
-    assert "A redacted thing." not in text
 
 
 # ---------------------------------------------------------------------------

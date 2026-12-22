@@ -1,6 +1,4 @@
-"""Retention prunes old retrieval_log / retrieval_candidate rows (issue #654),
-and two logging fixes that ride along: no candidate row for a memory already
-redacted."""
+"""Retention prunes old retrieval_log / retrieval_candidate rows (issue #654)."""
 
 import time
 
@@ -14,11 +12,8 @@ from tests.cognition.test_memory_retrieval import (
     EMBED_CONFIG,
     build_retrieval_env,
 )
-from tests.cognition.test_memory_retrieval import ask as ask_plain
 from tests.cognition.test_memory_window_exclusion import seed
-from tests.cognition.test_retrieval_candidates import only_retrieval
 
-QUERY = "where is the rain gauge"
 DAY = 86400.0
 KEY = "memory.retention.retrieval_log_max_age_days"
 
@@ -93,28 +88,6 @@ async def test_bad_max_age_fails_at_startup_naming_the_key(bad):
     assert KEY in msg
     assert repr(bad) in msg
     assert "agent.yaml" in msg
-
-
-async def test_no_candidate_row_for_a_memory_redacted_after_scoring():
-    """Redact racing a live retrieval: the memory is flagged after it was
-    scored; its candidate row is not written, the retrieval_log row is."""
-    memory, _e, channel, conv, db = await build_retrieval_env()
-    mem = await seed(db, channel.id, QUERY, 1, 2)
-    original = memory._retrieve_pool
-
-    async def scored_then_redacted(*args, **kwargs):
-        # Score as usual, then the redact CLI flags the memory.
-        pool = await original(*args, **kwargs)
-        await db.execute("UPDATE memory SET redacted = 1 WHERE id = ?", (mem,))
-        await db.commit()
-        return pool
-
-    memory._retrieve_pool = scored_then_redacted
-    await ask_plain(memory, channel, conv, QUERY)
-
-    _rid, rows = await only_retrieval(db)
-    assert mem not in rows
-    await db.close()
 
 
 async def test_the_prune_finds_old_rows_through_the_ts_index():

@@ -81,7 +81,7 @@ class TestRecords:
 
     async def test_path_follows_the_db_file(self, tmp_path):
         # The file sits beside whatever file the persistence connection
-        # opened, so redact (which only has the DB) can find it.
+        # opened.
         from corvidae.persistence import init_db
 
         sub = tmp_path / "sub"

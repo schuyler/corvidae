@@ -785,7 +785,7 @@ CREATE TABLE usage_log (
 
 -- History only: nothing creates or writes this table now. The outcome log is
 -- <session db stem>.outcomes.jsonl (cognition.md, OutcomeLogPlugin); a database
--- written before that change keeps these rows, and `corvidae redact` still scrubs them.
+-- written before that change keeps these rows.
 CREATE TABLE exchange_log (
     trace_id TEXT PRIMARY KEY,      -- one exchange = what one trace covers (see plugin-guide.md's Traces section)
     channel_id TEXT NOT NULL,
@@ -800,7 +800,7 @@ CREATE TABLE exchange_log (
     outcomes TEXT                   -- JSON; merged by multiple writers
 );
 -- Tables from before #1001 also have provenance_snapshot TEXT (the window's
--- CONTEXT as critique saw it); `corvidae redact` clears it on those rows.
+-- CONTEXT as critique saw it).
 ```
 
 **Eval harness.** Deterministic metric functions (`recall_at_k`, `mrr`,
@@ -1073,10 +1073,7 @@ update the DB boundary.
 
 Conversation history is irreplaceable and must never be deleted. The
 `message_log` table in `PersistencePlugin` is append-only — no rows are
-ever deleted, and their order is never rewritten. The one sanctioned
-mutation is the operator-only `corvidae redact` tombstone (see
-[Operator redaction](#operator-redaction-corvidae-redact)), which rewrites a
-row's `message` in place but keeps the row. The DB is a complete audit log
+ever deleted, and their order is never rewritten. The DB is a complete audit log
 including `reasoning_content`. This invariant applies to all persistence
 paths: SQLite, JSONL, and any future storage backends.
 
@@ -1284,7 +1281,7 @@ waiting, and `close()` waits with it. A plugin that queues several stalling
 units delays later ones by queue depth times the deadline, each revocation
 logged. In-process plugins are trusted code: one that reaches into private
 attributes for the raw connection is outside the guarantee, which is against
-accidental wedging. Out-of-process writers (`corvidae redact`, `reconsolidate`,
+accidental wedging. Out-of-process writers (`reconsolidate`,
 the `goals` CLI) keep `busy_timeout` and short transactions, and are exempt from
 the route. With a journal mode other than WAL, an unexhausted reader cursor can
 block the writer's `COMMIT` (up to `busy_timeout`, 30 s by default, longer
@@ -2260,7 +2257,7 @@ Every other reader of `message_log.message` shares this decoder
 (`decode_message_row` and `parse_message_type` in `corvidae/persistence.py`)
 and the same `CAST(message AS BLOB)` select, and skips a corrupt row with a
 WARNING naming its row id and channel (never its bytes) and saying to inspect
-or redact the row (#232):
+the row and repair it by hand (#232):
 
 - **Web history replay** (`_fetch_history_rows` / `_rows_to_frames`): a corrupt
   row, or one with an unknown `message_type`, among the newest rows is skipped
@@ -2268,7 +2265,6 @@ or redact the row (#232):
 - **Memory** (consolidation, `recall_raw`, `search_transcripts`, the
   `message_fts` backfill): see
   [cognition.md](cognition.md#corrupt-message_log-rows).
-- **Redact** (below): the tool that fixes a corrupt row works on it.
 
 ### persist_message
 
@@ -2284,153 +2280,6 @@ reads the boundary.
 
 **Graceful degradation:** without `PersistencePlugin`, `resolve_conversation` returns
 no history and conversation events are not persisted.
-
-## Operator redaction (`corvidae redact`)
-
-`corvidae/commands/redact.py` — operator-only CLI that tombstones stored
-content. Never a registered agent tool; never reachable from any hook the
-model can influence.
-
-Redaction is on hold pending a systematic overhaul (#1005): it can't be made
-complete while any later output may restate what the model read, and the
-PRD requires only the tombstone and the command's safety properties. This section describes what the shipped
-command does. [redaction.md](redaction.md) says why it is on hold, lists
-what it does not reach, and says what may change during the hold.
-
-**Forms:**
-
-```
-corvidae redact --db sessions.db message <id> [<id2>...]   # specific message_log rows
-corvidae redact --db sessions.db memory <memory_id>        # a record + its raw range
-corvidae redact --db sessions.db range <start_id> <end_id> # message_log id range (inclusive)
-```
-
-A corrupt row (invalid JSON or UTF-8, JSON that is not an object, an
-oversized integer) is tombstoned like any other. Every read casts the column
-to BLOB and decodes through `decode_message_row`, so the row becomes
-`{"role": "unknown", "content": "[redacted by operator <date>]"}` (valid
-UTF-8 JSON) with a WARNING naming the row and channel, and a row that did
-decode keeps its `role`. The sample token for the verification step comes
-back `None` for a corrupt row, so the CLI reports the FTS check as skipped
-for it instead of crashing.
-
-`--dry-run` prints affected row counts without writing. Both dry-run and
-real runs count only rows that exist and were actually touched, and the
-`message` and `range` forms print `<found> of <requested>` so a mistyped id
-is visible. Every completed run, real or dry, ends with a coverage notice
-(`_COVERAGE_NOTE`): what the command reaches, what it does not (the JSONL
-and daemon logs, backups and exports, copies on other channels, the running
-daemon's context window, restatements in later replies, memories, goals and
-notes), the advice to stop the daemon first (and to rerun if it was
-running), and a link to
-[redaction.md](redaction.md). A run that fails before writing prints none. A `--db` path that is not an existing file aborts with
-`Database not found: <path>` before opening a connection (opening would
-silently create an empty database).
-
-**WAL requirement.** The CLI opens its own connection (`PRAGMA busy_timeout
-= 5000`, short transactions) and asserts WAL journal mode at startup. If
-the mode is not WAL, it aborts with a message naming the current mode and
-how to convert. The `corvidae` daemon configures WAL on startup; a
-daemon-created DB is always WAL.
-
-**sqlite-vec.** `memory_vec` is a `vec0` virtual table, so the CLI's
-connection must load sqlite-vec before the cascade touches it. Each form
-loads it right after connecting when `memory_vec` exists (lazily
-imported, so base installs never need it). If it can't be loaded,
-the form refuses before writing anything: one line naming `memory_vec`
-and the remedy (install the `cognition` extra, or run redact in the
-daemon's environment). Before #198 the cascade crashed on `vec0` after
-`message_log` was already committed.
-
-**Schema-presence probe (pre-memory-schema and base-install DBs).** Before
-touching any surface, the CLI probes `sqlite_master` for the tables it
-needs. The `message` and `range` forms always write the message
-tombstone and skip each absent surface without printing anything: no
-`message_fts` means there is nothing to clear (if `MemoryPlugin` creates
-it later, its backfill indexes the tombstone, not the original); no
-`memory` means no memory cascade; no `memory_vec` skips only the vec-row
-delete. A scrubber whose table is absent returns None and counts 0 (the
-CLI prints `0 <name> rows`; a library caller of `redact_messages` also
-gets a `SKIP` line in its `notices` list). The `memory` form needs the `memory` table and exits with an error
-(`memory table not present in this database`) without it. The CLI never
-creates schema; schema is daemon-owned.
-
-**Cascade (per-form behavior).**
-
-- **`message` form:** for each supplied `message_log` id, rewrites the
-  `message` JSON — keeping `role` and structural keys, replacing `content`
-  with `[redacted by operator YYYY-MM-DD]`, dropping `tool_calls` and
-  payload fields. Row id and timestamps are unchanged. The `message_log_au`
-  trigger propagates the change to `message_fts` automatically (when
-  present). Then cascades to memory: for every `memory` row whose
-  `[msg_id_start, msg_id_end]` contains the redacted message's id **and**
-  whose `channel_id` matches — the `message_log` id sequence is global
-  across all channels, so a numeric-range match alone would over-redact
-  unrelated channels — tombstones the memory summary to `[redacted by
-  operator]`, sets `redacted=1`, `indexed=0`, `embedded=0`, and deletes its
-  vec row. The `memory_au` trigger propagates to `memory_fts`.
-- **`memory` form:** resolves the record's `[msg_id_start, msg_id_end]`
-  range with `WHERE channel_id = record.channel_id AND id BETWEEN ...` —
-  the per-channel predicate is load-bearing because the global-id range
-  otherwise includes interleaved foreign-channel rows — then tombstones
-  those messages. Tombstones the target memory record itself and cascades
-  to any other same-channel memory records whose ranges intersect the
-  tombstoned message ids.
-- **`range` form:** collects all `message_log` ids in the range and
-  delegates to the `message` form cascade.
-- **Registered scrubbers (all forms, #160):** each form then runs every
-  scrubber registered under the `corvidae.redact` entry-point group, once
-  per channel, over the message ids it tombstoned (contract in
-  [plugin-guide.md](plugin-guide.md#registering-a-redact-scrubber)). The
-  kernel doesn't know the tables or files. The cognition extra registers
-  `outcome_log_jsonl` (`corvidae_cognition.outcome_log:redact_outcomes_jsonl`),
-  which scrubs the conversation text in `<session db stem>.outcomes.jsonl`
-  the same way (it rewrites the file through a temp file and `os.replace`, so
-  stop the daemon first; the CLI prints `<N> outcome_log_jsonl rows`), and
-  `exchange_log` (`corvidae_cognition.outcome_log:redact_exchange_log`),
-  which scrubs the same text in the history rows of a database that predates
-  the file. For the history rows, the
-  exchange that owns a redacted id X (in that channel, the row with the
-  largest `message_rowid <= X`) has every `appraisal.stage2.past_claims`
-  claim and query replaced with the tombstone text. The number of claims
-  and queries is kept for calibration, and the other appraisal fields are
-  untouched. On a table from before #1001, which still has the
-  `provenance_snapshot` column, every exchange in the channel with
-  `message_rowid` at or above the smallest redacted id also has its snapshot
-  set to NULL, since any later window may have carried that text as CONTEXT.
-  Exchanges with a NULL `message_rowid` aren't reached. The
-  CLI prints `<N> <name> rows` per scrubber, here `<N> exchange_log rows`
-  (distinct exchanges changed; a re-run that
-  changes nothing counts zero), and the result dict carries the counts
-  as `scrubbed: {name: N}`. The cognition extra also registers
-  `retrieval_candidate` (`corvidae_cognition.memory:redact_retrieval_candidates`,
-  #407): the per-candidate retrieval log holds ids and numbers only, so it
-  has no text to tombstone, and the scrubber deletes every row whose
-  `memory_id` is a redacted memory (already flagged, or whose range
-  contains a redacted message id), whichever channel's retrieval wrote it.
-  The CLI prints `<N> retrieval_candidate rows` (counted, not deleted, under
-  `--dry-run`). Schema and outcomes: "Retrieval (read path)" in
-  [cognition.md](cognition.md).
-
-**Verification pass.** After each cascade, the CLI extracts a sample token
-from the original content (before tombstoning) and runs FTS `MATCH` queries
-against `message_fts` and `memory_fts`. It prints `"verified: 0 hits for
-'<token>' in <tables>"` when clean or `"WARNING: FTS still contains hits for
-'<token>': <table>: <N> hits"` when the cascade left searchable content. It
-checks those two indexes for one word and nothing else, so a clean result
-doesn't mean the text is gone: it finds neither copies elsewhere nor a
-paraphrase ([redaction.md](redaction.md)). Skipped when `--dry-run` is in effect or when no suitable
-sample token can be extracted.
-
-The memory cascade above needs the cognition extra's tables. On a base-install
-database (`memory`, `memory_vec`, `memory_fts` and `message_fts` absent) the
-`message` and `range` forms tombstone the `message_log` rows, and the
-verification line reports `verified: no FTS surfaces present`; the
-`memory` form exits with the error above. If the extra was installed once
-and later removed, `message_fts` and its `message_log_ai`/`message_log_au`
-triggers stay in `sessions.db` and keep indexing into a table nothing reads;
-`redact` still clears them because it probes for them
-([cognition.md](cognition.md)).
 
 ## JsonlLogPlugin
 
@@ -5930,7 +5779,7 @@ corvidae/
 ├── channels/
 │   └── split.py          # split_message() — shared outbound chunking
 ├── commands/
-│   └── redact.py         # corvidae redact CLI (operator-only)
+│   └── serve.py          # corvidae serve (headless daemon)
 └── tools/
     ├── __init__.py       # ShellToolPlugin, FileToolsPlugin, WebToolsPlugin
     ├── shell.py

@@ -116,7 +116,6 @@ corvidae = "corvidae.main:corvidae"
 [project.entry-points."corvidae.commands"]
 serve = "corvidae.commands.serve:serve_command"
 scaffold = "corvidae.scaffold:scaffold_command"
-redact = "corvidae.commands.redact:redact_command"
 
 [project.entry-points.corvidae]
 persistence = "corvidae.persistence:PersistencePlugin"

@@ -865,7 +865,7 @@ never declared, and markdown_recall's search is reached through
   number now comes from the fork that read the whole window. A window that
   steers the fork to rate 1 (or any value at or above
   `memory.retention.importance_floor`, 0.8 by default) makes that record
-  exempt from retention demotion. It stays subject to `redact`.
+  exempt from retention demotion.
 - The fork instructions and `agent.forks.*` are static config (finding 2).
   That bound holds only while they stay locked; PRD principle 15 lets the
   operator unlock them (finding 13).
@@ -964,7 +964,7 @@ What it doesn't protect against, so you know:
 ### 10. Goals are agent-wide and re-enter every beat
 
 `GoalsPlugin` (#133) keeps open goals the agent can add, update and retire,
-and lists them in every heartbeat beat (#1091), never in an ordinary turn. Three things follow.
+and lists them in every heartbeat beat (#1091), never in an ordinary turn. Two things follow.
 
 - **No compartment.** Goals are agent-wide: every channel sees every goal,
   as it sees every memory. A goal written from a private channel
@@ -985,10 +985,6 @@ and lists them in every heartbeat beat (#1091), never in an ordinary turn. Three
   text, outside the held-text store, so it has no store framing and no funnel budget.
   `channels.<id>.tools.disabled` can remove the goal tools on a public
   channel; goals added elsewhere still reach the beat.
-- **`redact` doesn't reach goal text.** `corvidae redact` has no scrubber for
-  the `goals` table. Text in a goal, or a retired goal's text, survives a
-  redaction of the message it came from. A retirement record is an ordinary
-  memory and is reached the way other memories are.
 
 ### 11. The heartbeat acts on memory with nobody watching (opt-in)
 
@@ -1615,7 +1611,7 @@ line is plain text in the result, with no kernel header at all.
   a query names it. Since #409 a record the keyword search found is gated
   on its measured cosine like any other, so a shared name ranks it but
   can't by itself admit it. The set of
-  reachable records is unchanged (the same `indexed`, `redacted` and trust
+  reachable records is unchanged (the same `indexed` and trust
   filters apply); what changes is which ones rank. The new edge: someone
   whose words get consolidated into a record can attach that record to a
   name, so it ranks whenever the name comes up, and is admitted only when
@@ -1680,18 +1676,11 @@ line is plain text in the result, with no kernel header at all.
 - An `unsent` row is not sent to any transport, including web
   and ACP history replay, but it is not secret: it sits in `sessions.db`,
   the JSONL log and the window like any other row, and a fork or
-  compaction summary sees it. `unsent` means not said to the channel,
-  not redacted.
+  compaction summary sees it. `unsent` means not said to the channel.
 - The memory surfaces (`memory`, `memory_vec`, `memory_fts`,
   `message_fts`) exist only when the cognition extra has been installed.
-  `corvidae redact` probes for each and silently skips one that is absent;
-  its `memory` form fails without the `memory` table. `message_fts` and its
-  triggers on `message_log` stay in `sessions.db` if the extra is later
-  removed, and keep indexing message text. `redact` clears them only while
-  it can load sqlite-vec: a database with `memory_vec` (any daemon that ran
-  with sqlite-vec) makes every form refuse until the cognition extra is
-  reinstalled (#198). That keeps a half-finished redaction from happening,
-  at the cost of the only deletion path while the extra is missing.
+  `message_fts` and its triggers on `message_log` stay in `sessions.db` if
+  the extra is later removed, and keep indexing message text.
 - The outcome log, `<session db stem>.outcomes.jsonl` beside the session
   database, holds conversation-derived text with no access control beyond
   the file's permissions: stage-2 `past_claims` (quoted from the reply),
@@ -1699,37 +1688,7 @@ line is plain text in the result, with no kernel header at all.
   in silence records and `speak_up`. Databases written before the file
   existed keep the same text in `exchange_log` rows. The file is not
   rotated, so it grows with use and keeps what it was given; treat it like
-  the session database when backing up or exporting. Through the
-  `outcome_log_jsonl` and `exchange_log` scrubbers the cognition extra
-  registers under `corvidae.redact`, `corvidae redact` scrubs the claims
-  and the provenance and built-in lens critique detail (#160), not the
-  silence and `speak_up` reasons. The file scrubber rewrites the file, so
-  stop the daemon first. A plugin that keeps its own copy of conversation text
-  and registers no scrubber is not reached. `retrieval_candidate` (#407)
-  copies no text, only memory ids and scores, but a row naming a redacted
-  memory still records that it was retrieved, so its scrubber deletes
-  those rows, including ones from retrievals on other channels. A
-  retrieval that scored the memory just before the flag landed writes no
-  row for it (#654: the insert checks the flag itself), but the held-text store may
-  already have admitted its summary into that turn's prompt and bumped its
-  access count; the window copy ages out with compaction like any CONTEXT. For
-  both, the owning exchange's claims are tombstoned with their
-  counts kept (but not when the message was coalesced into a burst
-  answered by a later message's turn, #423). What `redact` still doesn't
-  reach: proactivity's objection detail in `outcomes` written before
-  #1126 (#1003), the free text of silence and `speak_up` reasons, the objection detail of
-  lenses other plugins add (`critique.<name>.detail`, finding 23),
-  exchanges whose
-  `message_rowid` is NULL (and outcome log lines of a trace with none), the conversation JSONL logs and the daemon log, any copy
-  taken out of `sessions.db` (a calibration export, a backup), copies on
-  other channels (a read of the redacted message, a note or send that
-  restates it, and whatever those channels consolidated from them), the
-  running daemon's context window (a compaction can write the text back,
-  so stop the daemon first), and restatements: any later reply, memory,
-  goal or note that paraphrases the message. Redaction can't be made
-  complete for that last reason, and it is on hold pending an overhaul;
-  [redaction.md](redaction.md) keeps the full list and the PRD requires
-  no reach beyond the tombstone (#1005).
+  the session database when backing up or exporting.
 
 ### 17. A markdown folder is a new untrusted-text ingress (#719)
 
@@ -2065,10 +2024,6 @@ Four things are new.
   being silently ignored; a stale value in a channel's persisted
   `runtime_overrides` is ignored, since nothing reads it.
 
-Accepted residuals. Redaction doesn't reach an added lens's recorded
-objection text (`outcomes.critique.<name>.detail`) while redaction is on
-hold (#1005), nor proactivity's detail written before #1126 (#1003).
-
 ### 24. Internal work fans out without bound, and an inbound flood fills a channel (#1050)
 
 Nothing bounded how much work one turn could start or how many messages a
@@ -2205,10 +2160,10 @@ reach of finding 12, repeated once per segment.
 
 New surface:
 
-- **A copy is a whole duplicate of `sessions.db`.** Redacting the live file
-  leaves the copy's messages and memory intact; delete the copy or redact it.
+- **A copy is a whole duplicate of `sessions.db`.** Later changes to the live
+  file don't reach it; delete the copy when it is no longer wanted.
 - **`memory_reply` stores the model's whole reply**, derived from conversation
-  text, where `corvidae redact` does not reach. It exists only in copies.
+  text. It exists only in copies.
 - **Injected text in old history can shape the new records.** They replace the
   daemon's only in the copy, and become live memory only if the operator swaps
   the copy in after reading them.
@@ -2380,13 +2335,12 @@ What this does not cover:
   its own write connection uses its own database file.
 - **A hung disk is not a plugin stall.** A statement that ignores `interrupt()`
   keeps the revoker waiting, and shutdown waits with it.
-- **Out-of-process writers keep `busy_timeout`.** `corvidae redact`,
-  `reconsolidate` and the `goals` CLI open their own connections and hold the
-  write lock for their own transactions; the daemon's writer waits up to its
-  `busy_timeout` (`daemon.sqlite_busy_timeout_ms`, 30 s by default) at
-  `BEGIN`, then the unit fails. Keep their transactions
-  short; `corvidae redact` is best run with the daemon stopped (`redaction.md`),
-  and `reconsolidate` already refuses the live database.
+- **Out-of-process writers keep `busy_timeout`.** `reconsolidate` and the
+  `goals` CLI open their own connections and hold the write lock for their own
+  transactions; the daemon's writer waits up to its `busy_timeout`
+  (`daemon.sqlite_busy_timeout_ms`, 30 s by default) at `BEGIN`, then the unit
+  fails. Keep their transactions short; `reconsolidate` already refuses the
+  live database.
 - **Non-WAL journal modes.** With `daemon.sqlite_journal_mode` other than
   `wal`, an open reader cursor can block the writer's `COMMIT`.
 
@@ -2424,8 +2378,7 @@ are 16 bytes each and `fork_block` holds a window only when sampled.
 **How it is bounded today: it is not.** No timer, hook, command or
 `.max_bytes` key (configuration.md, `fork_log`) trims it, so it grows until an
 operator deletes rows by hand. It is plaintext-at-rest like the rest of
-`sessions.db`, and `corvidae redact` reaches neither the rows nor the blocks
-(redaction.md), because no scrubber is registered for either.
+`sessions.db`.
 
 **What it does not add.** No new tool, no new hook, no new egress: the same text
 already reaches the model endpoint (finding 12) as part of the prompt, and the

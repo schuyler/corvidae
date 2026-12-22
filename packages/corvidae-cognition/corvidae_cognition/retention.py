@@ -71,11 +71,11 @@ async def run_retention_job(memory: "MemoryPlugin", now: float | None = None) ->
 
     # ------------------------------------------------------------------
     # Pass 1: Demotion
-    # indexed=1 AND redacted=0; past grace; below importance floor; score < threshold
+    # indexed=1; past grace; below importance floor; score < threshold
     # ------------------------------------------------------------------
     async with db.execute(
         "SELECT id, importance, retrieval_count, last_retrieved_at, created_at "
-        "FROM memory WHERE indexed = 1 AND redacted = 0"
+        "FROM memory WHERE indexed = 1"
     ) as cursor:
         rows = await cursor.fetchall()
 
@@ -96,14 +96,14 @@ async def run_retention_job(memory: "MemoryPlugin", now: float | None = None) ->
         # One unit on the write route: the whole batch
         # demotes or none of it does (#257). A failure rolls back and
         # propagates; the job's caller logs it and the next run retries.
-        # Each UPDATE re-checks the selection, so a row redacted, demoted
-        # or retrieved since the SELECT above is left alone (#272).
+        # Each UPDATE re-checks the selection, so a row demoted or retrieved
+        # since the SELECT above is left alone (#272).
         def demote(cur: WriteCursor) -> int:
             count = 0
             for mid, selected_last_retrieved in demoted:
                 result = cur.execute(
                     "UPDATE memory SET indexed = 0, embedded = 0 "
-                    "WHERE id = ? AND indexed = 1 AND redacted = 0 "
+                    "WHERE id = ? AND indexed = 1 "
                     "AND last_retrieved_at IS ?",
                     (mid, selected_last_retrieved),
                 )
@@ -145,13 +145,13 @@ async def run_retention_job(memory: "MemoryPlugin", now: float | None = None) ->
 
     # ------------------------------------------------------------------
     # Pass 2: Re-promotion
-    # indexed=0 AND redacted=0 AND superseded_by IS NULL; score >= threshold
+    # indexed=0 AND superseded_by IS NULL; score >= threshold
     # Re-promotion flips indexed=1 ONLY — no inline embed.
     # The backfill pass restores the vec row through the one embed code path.
     # ------------------------------------------------------------------
     async with db.execute(
         "SELECT id, importance, retrieval_count, last_retrieved_at, created_at "
-        "FROM memory WHERE indexed = 0 AND redacted = 0 AND superseded_by IS NULL"
+        "FROM memory WHERE indexed = 0 AND superseded_by IS NULL"
     ) as cursor:
         rows = await cursor.fetchall()
 
@@ -165,14 +165,14 @@ async def run_retention_job(memory: "MemoryPlugin", now: float | None = None) ->
 
     if repromoted_ids:
         # One unit on the write route (#257).
-        # The UPDATE re-checks the selection, so a row superseded or
-        # redacted since the SELECT is never re-indexed (#309, #272).
+        # The UPDATE re-checks the selection, so a row superseded since the
+        # SELECT is never re-indexed (#309, #272).
         def repromote(cur: WriteCursor) -> int:
             count = 0
             for mid in repromoted_ids:
                 result = cur.execute(
                     "UPDATE memory SET indexed = 1 WHERE id = ? AND indexed = 0 "
-                    "AND redacted = 0 AND superseded_by IS NULL",
+                    "AND superseded_by IS NULL",
                     (mid,),
                 )
                 count += result.rowcount == 1
@@ -250,7 +250,7 @@ async def run_retention_job(memory: "MemoryPlugin", now: float | None = None) ->
 
     # ------------------------------------------------------------------
     # Pass 3: Backfill
-    # indexed=1 AND redacted=0 AND superseded_by IS NULL AND embedded=0
+    # indexed=1 AND superseded_by IS NULL AND embedded=0
     # The indexed=1 filter is load-bearing: demotion (pass 1) sets embedded=0,
     # and an unfiltered backfill would re-embed just-demoted records, undoing
     # the vec delete and violating trap #1 / the DoD vec-rows ≤ indexed bound.
@@ -266,7 +266,7 @@ async def run_retention_job(memory: "MemoryPlugin", now: float | None = None) ->
 
     async with db.execute(
         "SELECT id, summary FROM memory "
-        "WHERE indexed = 1 AND redacted = 0 AND superseded_by IS NULL AND embedded = 0 "
+        "WHERE indexed = 1 AND superseded_by IS NULL AND embedded = 0 "
         "LIMIT ?",
         (backfill_batch,),
     ) as cursor:
@@ -294,8 +294,8 @@ async def run_retention_job(memory: "MemoryPlugin", now: float | None = None) ->
         # Embeddings are computed above, so no network await runs inside the
         # unit; the batch commits whole or rolls back whole (#257).
         # Each row is re-checked inside the unit before its vec row
-        # is written: one demoted, redacted or superseded while the
-        # embeddings were computed gets no vec row (#309, #272).
+        # is written: one demoted or superseded while the embeddings were
+        # computed gets no vec row (#309, #272).
         def backfill(cur: WriteCursor) -> int:
             count = 0
             for (mid, _summary), embedding in zip(backfill_rows, embeddings):
@@ -303,7 +303,7 @@ async def run_retention_job(memory: "MemoryPlugin", now: float | None = None) ->
                     continue
                 result = cur.execute(
                     "UPDATE memory SET embedded = 1 WHERE id = ? AND indexed = 1 "
-                    "AND redacted = 0 AND superseded_by IS NULL AND embedded = 0",
+                    "AND superseded_by IS NULL AND embedded = 0",
                     (mid,),
                 )
                 if result.rowcount != 1:

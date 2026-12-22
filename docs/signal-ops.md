@@ -417,4 +417,4 @@ Signal encrypts messages end to end, and then corvidae writes them to disk in
 plaintext — `sessions.db`, the per-channel JSONL log, and consolidated memory
 records. The channel id itself contains a personal identifier. See "signal —
 Signal transport" in [configuration.md](configuration.md) for what that means
-and how to tombstone a conversation's stored content with `corvidae redact`.
+and how to change a stored message's content.

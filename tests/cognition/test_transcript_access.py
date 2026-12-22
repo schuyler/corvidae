@@ -1,6 +1,6 @@
 """#648 raw transcript access: ``search_transcripts`` and ``recall_raw`` by range.
 
-One test per acceptance criterion (R1-R9) of the approved requirements. Rows
+One test per acceptance criterion of the approved requirements. Rows
 are written to ``message_log`` so the real ``message_log_ai`` trigger indexes
 them into ``message_fts``, as production does.
 """
@@ -18,7 +18,6 @@ from cognition.test_memory_tools import (
 )
 from helpers import insert_raw_message, skip_warnings
 
-from corvidae.commands.redact import redact_messages
 from corvidae.tool import declares_untrusted_output
 
 # Fixed instants so timestamp assertions are exact (UTC).
@@ -180,31 +179,6 @@ class TestNoAccessStats:
             (mid,),
         ) as cursor:
             assert await cursor.fetchone() == (3, 1000.0)
-        await db.close()
-
-
-class TestRedaction:
-    """R4: redacted text is neither findable nor replayed."""
-
-    async def test_redacted_word_unfindable_and_replay_shows_tombstone(self):
-        """R4: after redact_messages, search finds nothing; the range read
-        shows the tombstone, not the original."""
-        _memory, memory_tools, db = await build_tools_env()
-        search = await _search_tool(memory_tools)
-        rid = await seed_message_log_row(db, "irc:#a", "user", "password is hunter2")
-        # Precondition: findable before redaction.
-        before = await search("hunter2")
-        assert _hit(before, rid) is not None, before
-
-        await redact_messages(db, [rid])
-
-        after = await search("hunter2")
-        assert _hit(after, rid) is None and "hunter2" not in after, after
-        replay = await get_tools(memory_tools)["recall_raw"](
-            memory_id=None, channel="irc:#a", start_id=rid, end_id=rid,
-        )
-        assert "hunter2" not in replay, replay
-        assert "redacted" in replay.lower(), replay
         await db.close()
 
 

@@ -65,4 +65,4 @@ Zulip has no switch like Discord's allowed-mentions, so corvidae breaks the sigi
 
 ## Content is stored in plaintext
 
-Zulip messages aren't end-to-end encrypted: your Zulip server has them. On this side they land in `sessions.db`, the JSONL log (`zulip_<stream_id>.jsonl`, or `zulip_dm_<user ids>.jsonl`, when enabled) and memory, as ordinary text. Use `corvidae redact` as described in the [Signal section of configuration.md](configuration.md#signal--signal-transport), with `channel_id = 'zulip:<stream_id>'` or `'zulip:dm:<user ids>'`.
+Zulip messages aren't end-to-end encrypted: your Zulip server has them. On this side they land in `sessions.db`, the JSONL log (`zulip_<stream_id>.jsonl`, or `zulip_dm_<user ids>.jsonl`, when enabled) and memory, as ordinary text. To change a stored message's content, follow the procedure in the [Signal section of configuration.md](configuration.md#signal--signal-transport), with `channel_id = 'zulip:<stream_id>'` or `'zulip:dm:<user ids>'`.

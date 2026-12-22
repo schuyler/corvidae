@@ -65,10 +65,7 @@ written (see "OutcomeLogPlugin"); rows already in an old database stay as histor
 two triggers, `message_log_ai` and `message_log_au`, on the kernel's
 `message_log` table. The kernel never reads them. They live in the database,
 not in code, so an operator who removes the extra keeps them, and the
-triggers keep indexing into a table nothing reads. That is harmless, but
-`memory_vec` stays too, and `corvidae redact` needs sqlite-vec to touch it:
-reinstall the extra before redacting, or every form refuses
-([design.md](design.md#operator-redaction-corvidae-redact)).
+triggers keep indexing into a table nothing reads. That is harmless.
 
 ## Design
 
@@ -225,8 +222,8 @@ A corrupt row (invalid JSON, invalid UTF-8, JSON that is not an object, an
 oversized integer, or a `message_type` outside `MessageType`) never wedges
 memory (#232). Each reader selects the column as `CAST(message AS BLOB)` and
 decodes it with the kernel's `decode_message_row`, then skips the row with a
-WARNING naming the row id, the channel and the next step (inspect or redact
-the row):
+WARNING naming the row id, the channel and the next step (inspect the row
+and repair it by hand):
 
 - **Consolidation** counts the row as non-dialog. The record is built from
   the valid dialog, and the watermark advances past the whole range, corrupt
@@ -270,10 +267,10 @@ transaction opens. The prune takes `RETENTION_PRUNE_BATCH` (1000) rows per
 transaction and releases the lock between them (#682), so enabling it against
 a large existing log cannot push another memory write past its busy timeout;
 `retrieval_log(ts)` is indexed so each batch's cutoff lookup does not scan. Each pass selects its candidates before its transaction,
-so every write re-checks the selection: demotion skips a row redacted,
-already demoted or retrieved since the SELECT; re-promotion never
-re-indexes a row superseded or redacted meanwhile; the backfill writes no
-vec row for one demoted, redacted or superseded while its embedding was
+so every write re-checks the selection: demotion skips a row already
+demoted or retrieved since the SELECT; re-promotion never
+re-indexes a row superseded meanwhile; the backfill writes no
+vec row for one demoted or superseded while its embedding was
 computed (#272, #309). A demotion whose `memory_vec` delete fails still
 demotes the row and logs a WARNING naming the record and that its vec row was
 left behind. No later pass clears that row — the backfill selects `indexed = 1`
@@ -301,7 +298,7 @@ records. The old record is superseded (`superseded_by`, `indexed=0`,
 vector deleted); the survivor takes the summed retrieval count, the
 higher importance, and the later of the two records' dates. Message
 ranges fold only within one channel: `message_log` ids are global, and
-`recall_raw` and `/redact` read a record's range on its own channel, so on
+`recall_raw` reads a record's range on its own channel, so on
 a cross-channel merge each record keeps its own range and the superseded
 record still leads to its channel's source dialog. The survivor of a
 cross-channel merge, or of a merge with a record that already was one, is
@@ -350,15 +347,6 @@ otherwise an id minted once per run), so concurrent runs are distinct queues
 in the lease table, snapshot and `lease.*` metrics, while the consolidation
 forks run under the channel id. The key lands in `usage_log.lease_key`.
 
-### Corrupt `exchange_log` rows
-
-These are history rows from before the outcome log moved to a file. A corrupt `appraisal` value (unparseable JSON, invalid UTF-8, or JSON that
-is not an envelope object) can only come from an out-of-band write.
-`corvidae redact`'s scrubber skips such a row with one WARNING naming the
-trace id and channel (#311) and finishes over the others. A row the scrubber skips keeps its
-`past_claims`, and redact still exits 0, so check the log for the warning
-after a redact run on a database you suspect is damaged.
-
 #### Retrieval (read path)
 
 Why retrieved memories come back vague, and what we propose to do about
@@ -385,7 +373,7 @@ question, trimming or capping it is the first adjustment.
 `retrieval_query(messages, query_context)` builds the text, and
 `scripts/eval_memory.py` builds its queries with the same function. The query is embedded and matched against `memory_vec`
 (sqlite-vec exact KNN, cosine distance); candidates are filtered to
-`indexed=1 AND redacted=0`. There is no per-channel scope: records from
+`indexed=1`. There is no per-channel scope: records from
 every channel are candidates (PRD principle 14, #168), and
 [threat-model.md](threat-model.md) finding 15 records what that costs.
 
@@ -467,7 +455,7 @@ is `memory.retrieval.band_on`:
 - `relative` (the default) bands on how far a record's raw cosine stands out
   from the query's cosine distribution over the whole memory: `z = (cosine −
   mean) / stdev`, where the mean and stdev come from one aggregate
-  `vec_distance_cosine` pass over every indexed, unredacted record with a
+  `vec_distance_cosine` pass over every indexed record with a
   stored vector (about the cost of the KNN scan, with no `k` limit).
   Thresholds are z values: strong ≥ 4.5, moderate ≥ 3.0. Cosine has no stable
   scale across queries (#409 measured per-query medians from 0.28 to 0.45 on
@@ -600,7 +588,7 @@ records that would have made the top k.
 Only passive retrieval (`before_compose`) logs; the records are written from `on_held_admitted`. A direct `retrieve()`
 or `_retrieve_pool()` call (`scripts/eval_memory.py`) and `search_memory`
 write no `retrieval_log` rows. There is
-no `filtered` outcome: redacted, superseded and demoted records have no
+no `filtered` outcome: superseded and demoted records have no
 `memory_vec` row, so the KNN never reaches them. Logging is fail-soft: if
 the candidate insert fails, the turn still runs, the `retrieval_log` row
 and exchange profile are still written, and a WARNING names the channel and
@@ -618,11 +606,10 @@ ORDER BY l.ts DESC;
 ```
 
 No row means the record was not logged for that retrieval: outside the
-KNN's reach, not indexed, or redacted; in the window and not good enough to
+KNN's reach or not indexed; in the window and not good enough to
 make the top k; or, on an FTS-degraded retrieval, not matched by the
 keyword query or past its `LIMIT`. `cut` and `dropped_weak` mean it ranked
-but lost on rank or banding (by default the z of its cosine, `retrieval_candidate.z`). `corvidae redact` deletes
-rows that reference a redacted memory (below).
+but lost on rank or banding (by default the z of its cosine, `retrieval_candidate.z`).
 
 **Graceful degradation:** encoder down → FTS5 keyword retrieval over
 `memory_fts` (flagged `degraded_to_fts=1`; the FTS query caps each
@@ -675,9 +662,9 @@ What it does:
   measured against (#661), so the same snapshot scores identically on two
   run dates; each pool records the pin it used, or `null` for the wall clock.
 - **Names labelled ids it can't reach.** A labelled id is reachable when its
-  row exists with `indexed = 1` and `redacted = 0`, the filter both searches
+  row exists with `indexed = 1`, the filter both searches
   apply. Anything else is listed by id with its status, checked in this
-  order: `absent`, `redacted`, `superseded`, `not_indexed`. Unreachable ids
+  order: `absent`, `superseded`, `not_indexed`. Unreachable ids
   are left out of scoring. A query left with no reachable id is not
   scored: its metrics are `null`, stdout says
   `not scored: no reachable relevant id`, and the means say
@@ -940,10 +927,8 @@ hash covers both: changing the target changes the hash, and an override's
 hash is not sha256 of its config text. A fork's or view's instruction also
 carries a code-generated sentence naming where
 the range starts, which can quote the first new message. That sentence is
-left out of the stamp: `memory_prompt` is outside `corvidae redact`'s
-cascade, so storing conversation text there would put it where redaction
-can't reach ([redaction.md](redaction.md)). `memory_prompt` holds configured
-instructions plus the static size sentence only. The stamp is the consolidation instruction, not the
+left out of the stamp, so `memory_prompt` holds configured
+instructions plus the static size sentence only, never conversation text. The stamp is the consolidation instruction, not the
 agent's system prompt and window that frame a fork.
 
 A `direct` record was written by no consolidation call, so it has nothing
@@ -975,8 +960,8 @@ ORDER BY mode IS NULL, mode, records DESC;
 ```
 
 `mode` reads `unknown` for pre-stamp rows; `stamp` is empty for those and
-for `direct` rows. Adding `WHERE superseded_by IS NULL AND redacted = 0`
-excludes superseded and redacted records; adding `AND indexed = 1` counts
+for `direct` rows. Adding `WHERE superseded_by IS NULL`
+excludes superseded records; adding `AND indexed = 1` counts
 only the retrievable ones. To read a stamp's instruction text, and the
 records it wrote:
 
@@ -989,7 +974,7 @@ FROM memory WHERE prompt_hash LIKE 'abcdef123456%';
 
 #### Schema
 
-`memory` (records, with `indexed`, `superseded_by`, `redacted`, and
+`memory` (records, with `indexed`, `superseded_by` and
 `embedded` columns, the stamp columns `prompt_hash`, `mode`,
 `model` and `trigger`, `merged_foreign`, set on a near-dup survivor that
 holds another channel's record, #627, and `refs`, a JSON list of the
@@ -1005,10 +990,9 @@ created only when the extension loads), `retrieval_log`,
 "Retrieval (read path)"), `retention_meta`
 (one-row table persisting `last_run` for the retention job interval), and
 `message_fts` (regular FTS5 table, trigram tokenizer, over `message_log` content, maintained by
-`message_log_ai`/`message_log_au` triggers; queried and cleared by `corvidae
-redact` — not by `search_memory`, which queries `memory_fts` and `memory_vec`). All in
-`sessions.db`, written through the write route; `message_log` stays append-only except for the
-operator-only redaction tombstone.
+`message_log_ai`/`message_log_au` triggers; queried by `search_transcripts` and critique's provenance check, not by
+`search_memory`, which queries `memory_fts` and `memory_vec`). All in
+`sessions.db`, written through the write route; `message_log` stays append-only.
 
 The epistemic-calibration prompt fragment (`prompts/memory_calibration.md`)
 is documented but NOT auto-injected — hedging vocabulary is persona, not
@@ -1245,18 +1229,8 @@ hint=None)` takes the consolidation reply's own rating as the keyword-only
 stage-2 valence they were written with. Configuration is documented in
 [configuration.md](configuration.md) (`memory.*`, `llm.profiles.embedding`).
 
-The cognition distribution registers the `retrieval_candidate` scrubber
-(`corvidae_cognition.memory:redact_retrieval_candidates`) under the
-`corvidae.redact` entry-point group. The rows hold no
-text, but a row for a redacted memory still records that it was retrieved,
-so `corvidae redact` deletes every `retrieval_candidate` row whose memory
-is already flagged redacted or whose range contains a redacted message id,
-including rows written by retrievals on other channels. `--dry-run` reports
-the count without deleting. The CLI prints it as `<N> retrieval_candidate
-rows`.
-
 `recent(limit)` is the one read API for other plugins: the newest `limit`
-records (indexed, not redacted) of the whole memory, every channel's, as
+indexed records of the whole memory, every channel's, as
 `{summary, channel_id, age_seconds}` dicts, newest first, with ages from the
 kernel clock. Nothing is left out by owner, so a caller sees its own records
 too. Memory's own beat section uses it (below). It raises `RuntimeError` while the memory DB
@@ -1309,7 +1283,7 @@ Implements one hook:
 **Whole memory:** all three tools span every channel, as passive
 retrieval does (PRD principle 14, #168); none takes the calling channel
 into account, so none declares `_ctx`. They reach further than passive
-retrieval in *status* (demoted, superseded, and redacted-tombstone records),
+retrieval in *status* (demoted and superseded records),
 and they don't apply passive retrieval's window exclusion (#634).
 `search_memory`'s optional `channel=` argument narrows to one channel's
 records by equality and is never treated as a pattern; an id nothing was
@@ -1329,10 +1303,9 @@ id range exactly as the record form does. It covers the rows `recall_raw`
 replays: dialogue, compaction summaries, CONTEXT rows (so a hit can be an
 injected memory or note line rather than something said) and withheld rows,
 labelled. Corrupt rows and unknown types are skipped with the standard
-warning. Neither touches access statistics. Redaction needs nothing of its
-own: `corvidae redact` rewrites the row, and the `message_log_au` trigger
-re-indexes the tombstone, so the original text is neither found nor
-replayed. The index holds only `content`, so tool-call arguments are not
+warning. Neither touches access statistics. No code changes a stored message; the
+`message_log_au` trigger re-indexes a row whose `message` is changed by hand,
+so the search finds the new text and not the text it replaced. The index holds only `content`, so tool-call arguments are not
 searchable, and the trigram search's limits apply (see
 [Keyword search](#keyword-search-and-the-fts5-indexes-1186): a term must share
 a 3-character run with the text).
@@ -1391,9 +1364,9 @@ another task.
 
 | Tool | Parameters | What it does |
 |------|------------|--------------|
-| `search_memory` | `query: str`, `channel: str\|None` (default `None`), `tags: list[str]\|None` (default `None`), `after: str\|None` (default `None`), `before: str\|None` (default `None`), `include_demoted: bool` (default `True`), `max_tokens: int` (default `2000`) | Search by meaning and keywords (above). Returns a list `id. score (age)[flags] summary`, led by each memory id (for `recall_raw`), best match first, capped at approximately `max_tokens`. The score is the cosine similarity to the query (two decimals), or `kw` for a keyword hit with no vector. In keyword-only fallback the first line says so, results are in FTS order, and the score is the negated bm25 rank; a query with no term of 3+ characters (`LIKE` path) comes back newest first with score `-0.0000`. `channel` narrows to one channel's records by exact id; a channel with no records matches nothing. `after`/`before` are ISO-8601 (`YYYY-MM-DD` or full timestamp; naive values treated as UTC) compared against `created_at` (`after` ⇒ `≥`, `before` ⇒ `<`); unparseable values return an error string. `include_demoted=False` restricts to `indexed=1` records, hiding demoted, superseded, and redacted-tombstone records (all are `indexed=0`). `tags` filters by `topic_tags` JSON array intersection. **Does not update access stats.** |
+| `search_memory` | `query: str`, `channel: str\|None` (default `None`), `tags: list[str]\|None` (default `None`), `after: str\|None` (default `None`), `before: str\|None` (default `None`), `include_demoted: bool` (default `True`), `max_tokens: int` (default `2000`) | Search by meaning and keywords (above). Returns a list `id. score (age)[flags] summary`, led by each memory id (for `recall_raw`), best match first, capped at approximately `max_tokens`. The score is the cosine similarity to the query (two decimals), or `kw` for a keyword hit with no vector. In keyword-only fallback the first line says so, results are in FTS order, and the score is the negated bm25 rank; a query with no term of 3+ characters (`LIKE` path) comes back newest first with score `-0.0000`. `channel` narrows to one channel's records by exact id; a channel with no records matches nothing. `after`/`before` are ISO-8601 (`YYYY-MM-DD` or full timestamp; naive values treated as UTC) compared against `created_at` (`after` ⇒ `≥`, `before` ⇒ `<`); unparseable values return an error string. `include_demoted=False` restricts to `indexed=1` records, hiding demoted and superseded records (both are `indexed=0`). `tags` filters by `topic_tags` JSON array intersection. **Does not update access stats.** |
 | `search_transcripts` | `query: str`, `channel: str\|None` (default `None`), `after: str\|None` (default `None`), `before: str\|None` (default `None`), `max_tokens: int` (default `2000`) | Keyword search over every channel's `message_log` content (above). Returns up to 50 lines `id. [timestamp] channel role: snippet`, best bm25 match first, the match wrapped in `**`, capped at approximately `max_tokens`. `channel` narrows by exact id; `after`/`before` parse as for `search_memory` and compare against the row's `timestamp`. A query with no word tokens, no hits (naming the channel filter when set) and a failing FTS query (logged at WARNING; retry with a simpler query) each return a plain message. **Does not update access stats.** Fenced. |
-| `recall_raw` | `memory_id: int\|None`, `channel: str\|None`, `start_id: int\|None`, `end_id: int\|None` (all default `None`), `max_tokens: int` (default `1000`) | Two forms; exactly one per call, or an error naming both forms and what was passed. **By range** (`channel`, `start_id`, `end_id`): replays that channel's rows with `start_id ≤ id ≤ end_id` under a `[channel C: messages S–E]` header; says so when the range holds none; bumps nothing. **By record** (`memory_id`): replays the raw `message_log` dialog for the record's `[msg_id_start, msg_id_end]` range using `WHERE channel_id = record.channel_id AND id BETWEEN ...` — the channel predicate is load-bearing because the `message_log` id sequence is global across all channels. Returns a participants header (`[memory N: messages S–E, participants: {...}]`) followed by verbatim `role: content` lines, truncated at `max_tokens` with an explicit marker. Works on demoted, superseded, and tombstoned records. Reaches any channel's record. **Bumps `retrieval_count` and `last_retrieved_at`** on the record — the bump is what makes the record eligible for re-promotion by the next retention job run. |
+| `recall_raw` | `memory_id: int\|None`, `channel: str\|None`, `start_id: int\|None`, `end_id: int\|None` (all default `None`), `max_tokens: int` (default `1000`) | Two forms; exactly one per call, or an error naming both forms and what was passed. **By range** (`channel`, `start_id`, `end_id`): replays that channel's rows with `start_id ≤ id ≤ end_id` under a `[channel C: messages S–E]` header; says so when the range holds none; bumps nothing. **By record** (`memory_id`): replays the raw `message_log` dialog for the record's `[msg_id_start, msg_id_end]` range using `WHERE channel_id = record.channel_id AND id BETWEEN ...` — the channel predicate is load-bearing because the `message_log` id sequence is global across all channels. Returns a participants header (`[memory N: messages S–E, participants: {...}]`) followed by verbatim `role: content` lines, truncated at `max_tokens` with an explicit marker. Works on demoted and superseded records. Reaches any channel's record. **Bumps `retrieval_count` and `last_retrieved_at`** on the record — the bump is what makes the record eligible for re-promotion by the next retention job run. |
 
 **Recall-stat semantics:** `recall_raw` by record bumps the record's access
 stats; `search_memory`, `search_transcripts` and `recall_raw` by range do
@@ -1725,7 +1698,7 @@ corvidae reconsolidate --db copy.db --snapshot-from sessions.db \
   and lose their vector rows. `retrieval_count` is summed into the new
   records, `last_retrieved_at` is the latest, `importance` the larger (the
   near-dup merge's rules). A record straddling two segments is credited to the
-  first only. Goal (`direct`) records, `raw` records, redacted records and
+  first only. Goal (`direct`) records, `raw` records and
   records holding another channel's text are left alone.
 - **Vectors.** With a `memory_vec` table, sqlite-vec must load (else the run
   refuses before writing). If `agent.yaml` has an embedding profile, new
@@ -1737,8 +1710,7 @@ corvidae reconsolidate --db copy.db --snapshot-from sessions.db \
 - **The reply is kept.** `memory_reply` holds the whole reply per segment
   (so a later `claims` array can be indexed without another pass), the model,
   the budget, and the instruction and system-prompt hashes; their texts are in
-  `memory_prompt` (PRD Memory 7). `corvidae redact` does not reach
-  `memory_reply`; redact a copy's source messages in the copy, or delete it.
+  `memory_prompt` (PRD Memory 7).
 - **Scope.** `--since` / `--until` (ISO-8601 UTC or epoch seconds, on the
   record's `created_at`) and `--min-source-tokens` (dialog tokens in the
   record's range) select the active records to redo; overlapping ranges join
@@ -2019,21 +1991,7 @@ record is lost.
 
 **`exchange_log` is retired.** The plugin no longer creates or writes the
 table, and its writer API (`record_exchange`, `update_exchange`,
-`upsert_exchange`) is gone. Rows in an old database stay as history, and
-`redact_exchange_log` still scrubs them.
-
-**Redaction.** The plugin registers two scrubbers under the
-`corvidae.redact` entry-point group: `exchange_log` for the history rows and
-`outcome_log_jsonl` for the file. The file scrubber tombstones appraisal
-`stage2.past_claims`, and critique `provenance` and `critique`
-`detail[*].claim` and `objection` text, in the records of the trace that
-owns each redacted message (the trace with the largest persisted
-`message_rowid` at or below the id, on that channel). See "Operator
-redaction" in [design.md](design.md) and [redaction.md](redaction.md). The
-detail of lenses other plugins add, and the free text of `silence_reason`
-and `speak_up` reasons, are not reached. Stop the daemon before redacting:
-the scrubber rewrites the file through a temp file and `os.replace`, so a
-line appended between its read and the replace is lost.
+`upsert_exchange`) is gone. Rows in an old database stay as history.
 
 ### AppraisalPlugin (`packages/corvidae-cognition/corvidae_cognition/appraisal.py`)
 
@@ -2607,8 +2565,7 @@ critique-origin turn. Each finding names the reply it judges: it opens
 `on your reply «<start of the reply>»: ` (`on your draft «<start of the draft>»: ` for a
 before-send finding, since the reply may be sent by the time it lands), so
 the agent can tell which of its replies a late finding is about (PRD §3.7
-Critique 4). Redaction doesn't reach
-`critique.<name>.detail` yet; redaction is on hold (#1005).
+Critique 4).
 
 ### CritiquePlugin: lens context from other plugins (`transform_critique_prompt`)
 
@@ -2843,7 +2800,7 @@ with no allowlist. The prompt tells the model that most beats warrant
 nothing, and to say so in one line and stop.
 
 **What it reviews.** With memory loaded, the newest `memory.heartbeat_limit` (default 5)
-indexed, unredacted records of the whole memory, every channel's, listed
+indexed records of the whole memory, every channel's, listed
 oldest first. The beat reaches every channel's records (#168). Records consolidated from the
 beat channel itself are in the list too, so a beat can see an earlier
 beat's conclusions once they are consolidated.

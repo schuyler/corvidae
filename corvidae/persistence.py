@@ -45,8 +45,8 @@ _ALLOWED_JOURNAL_MODES = {"delete", "truncate", "persist", "memory", "wal", "off
 #: Default write-lock wait for the session write route's writer connection (the
 #: only in-daemon writer on sessions.db, #1211): how long a unit's BEGIN waits
 #: for an out-of-process writer such as an offline CLI. The markdown index uses
-#: the same value on its own index.db. Out-of-process tools (the goals and
-#: redact CLIs, reconsolidate) connect on their own.
+#: the same value on its own index.db. Out-of-process tools (the goals CLI,
+#: reconsolidate) connect on their own.
 DEFAULT_BUSY_TIMEOUT_MS = 30_000
 
 #: A wait outside this window is a mistake, not a policy: 0 or a negative value
@@ -168,7 +168,6 @@ def decode_message_row(
     channel_id: str,
     *,
     consequence: str = "the rest of the history still loads",
-    redacting: bool = False,
 ) -> dict | None:
     """Decode one ``message_log.message`` value, or None if it is corrupt.
 
@@ -179,40 +178,22 @@ def decode_message_row(
     arrays raise RecursionError. A value that is not a JSON object is corrupt
     too. A corrupt row logs one WARNING naming the row id and channel (never
     the row's bytes) and says what happens next via ``consequence``.
-    ``redacting=True`` is for the redact tool, where corruption is expected and
-    handled: the warning says the row is being tombstoned and carries no
-    traceback or "inspect or redact" advice.
     """
     # Decode the JSON payload
     try:
         msg = json.loads(raw)
     except (ValueError, RecursionError):
-        # Redact path: plain wording, no traceback
-        if redacting:
-            logger.warning(
-                "row %s for channel %s is corrupt; tombstoning it as role "
-                "'unknown'", row_id, channel_id,
-            )
-            return None
         logger.warning(
             "skipping unparseable message row %s for channel %s; %s — "
-            "inspect or redact the row",
+            "inspect the row and repair it by hand",
             row_id, channel_id, consequence, exc_info=True,
         )
         return None
     # Only a JSON object can carry the role/content keys and window tags
     if not isinstance(msg, dict):
-        # Redact path: plain wording
-        if redacting:
-            logger.warning(
-                "row %s for channel %s is corrupt (decoded to %s, not an "
-                "object); tombstoning it as role 'unknown'",
-                row_id, channel_id, type(msg).__name__,
-            )
-            return None
         logger.warning(
             "skipping message row %s for channel %s: decoded to %s, "
-            "not an object; %s — inspect or redact the row",
+            "not an object; %s — inspect the row and repair it by hand",
             row_id, channel_id, type(msg).__name__, consequence,
         )
         return None

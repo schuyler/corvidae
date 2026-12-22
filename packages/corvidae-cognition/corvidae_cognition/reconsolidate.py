@@ -336,7 +336,7 @@ async def plan_channel(
     async with db.execute(
         "SELECT id, msg_id_start, msg_id_end, created_at FROM memory "
         "WHERE channel_id = ? AND mode IN (?, ?) AND superseded_by IS NULL "
-        "AND redacted = 0 AND merged_foreign = 0 ORDER BY id",
+        "AND merged_foreign = 0 ORDER BY id",
         (channel_id, *_CONSOLIDATION_MODES),
     ) as cursor:
         active = await cursor.fetchall()
@@ -487,7 +487,7 @@ async def _commit_segment(
         async with db.execute(
             "SELECT id, retrieval_count, last_retrieved_at, importance FROM memory "
             "WHERE channel_id = ? AND mode IN (?, ?) AND superseded_by IS NULL "
-            "AND redacted = 0 AND merged_foreign = 0 AND msg_id_start <= ? AND msg_id_end >= ?",
+            "AND merged_foreign = 0 AND msg_id_start <= ? AND msg_id_end >= ?",
             (channel_id, *_CONSOLIDATION_MODES, end, start),
         ) as cursor:
             old = await cursor.fetchall()

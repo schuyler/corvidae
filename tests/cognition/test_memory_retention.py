@@ -207,7 +207,7 @@ async def vec_row_exists(db, memory_id: int) -> bool:
 
 async def fetch_memory(db, memory_id: int) -> dict:
     async with db.execute(
-        "SELECT id, indexed, embedded, redacted, superseded_by, "
+        "SELECT id, indexed, embedded, superseded_by, "
         "retrieval_count, last_retrieved_at, importance "
         "FROM memory WHERE id = ?",
         (memory_id,),
@@ -215,7 +215,7 @@ async def fetch_memory(db, memory_id: int) -> dict:
         row = await c.fetchone()
     if row is None:
         raise ValueError(f"memory_id {memory_id} not found")
-    keys = ["id", "indexed", "embedded", "redacted", "superseded_by",
+    keys = ["id", "indexed", "embedded", "superseded_by",
             "retrieval_count", "last_retrieved_at", "importance"]
     return dict(zip(keys, row))
 
@@ -434,27 +434,6 @@ class TestDemotion:
 
         await db.close()
 
-    async def test_redacted_record_not_demoted(self):
-        """Redacted records are excluded from the demotion pass."""
-        memory, embedder, channel, db = await build_retention_env()
-        now = time.time()
-        old_created_at = now - 86400.0 * 300
-        mid = await seed_memory_row(
-            db, channel.id, "redacted trivial record",
-            importance=0.1, created_at=old_created_at,
-        )
-        # Mark as redacted (as the redact CLI would)
-        await db.execute(
-            "UPDATE memory SET redacted=1, indexed=0, embedded=0 WHERE id = ?", (mid,)
-        )
-        await db.commit()
-
-        await run_retention_job(memory, now=now)
-
-        # Should not error; redacted records are skipped
-        m = await fetch_memory(db, mid)
-        assert m["redacted"] == 1
-
     async def test_failed_vec_delete_warns_and_still_demotes(self, caplog):
         """#339: a vec-row delete that fails is a WARNING, and the row still demotes.
 
@@ -510,7 +489,7 @@ class TestDemotion:
             f"the warning must give the remedy that actually works: {text!r}"
         )
         # `memory_vec` is a vec0 virtual table, so the statement fails under a
-        # stock sqlite3 unless sqlite-vec is loaded (#198, redact.py:229). A
+        # stock sqlite3 unless sqlite-vec is loaded (#198). A
         # remedy that cannot run as printed is not a remedy.
         assert "sqlite-vec" in text.lower(), (
             f"the printed remedy must say it needs the extension loaded: {text!r}"

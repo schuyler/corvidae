@@ -1741,7 +1741,7 @@ class TestReplay:
         assert [i["text"] for i in items] == ["before", "after"]
         skips = skip_warnings(caplog, corrupt_id, "web:main")
         assert skips, [r.getMessage() for r in caplog.records]
-        assert any("inspect or redact the row" in w for w in skips), skips
+        assert any("inspect the row and repair it by hand" in w for w in skips), skips
 
     async def test_unknown_message_type_is_skipped_with_warning(
         self, make_env, db, caplog

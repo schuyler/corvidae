@@ -73,7 +73,7 @@ def add_record(path: Path, channel: str, start: int, end: int, **kw) -> int:
     fields = {
         "mode": "fork", "trigger": "idle", "importance": 0.5,
         "retrieval_count": 0, "last_retrieved_at": None, "created_at": 1000.0 + end,
-        "redacted": 0, "merged_foreign": 0, "superseded_by": None, "indexed": 1,
+        "merged_foreign": 0, "superseded_by": None, "indexed": 1,
         "summary": f"old record {channel} {start}-{end}",
     }
     fields.update(kw)
@@ -82,11 +82,11 @@ def add_record(path: Path, channel: str, start: int, end: int, **kw) -> int:
         cur = conn.execute(
             "INSERT INTO memory (channel_id, created_at, summary, importance, "
             "msg_id_start, msg_id_end, retrieval_count, last_retrieved_at, "
-            "indexed, superseded_by, redacted, mode, trigger, merged_foreign) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "indexed, superseded_by, mode, trigger, merged_foreign) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (channel, fields["created_at"], fields["summary"], fields["importance"],
              start, end, fields["retrieval_count"], fields["last_retrieved_at"],
-             fields["indexed"], fields["superseded_by"], fields["redacted"],
+             fields["indexed"], fields["superseded_by"],
              fields["mode"], fields["trigger"], fields["merged_foreign"]),
         )
         conn.commit()
@@ -327,16 +327,15 @@ async def test_records_keep_the_full_reply_and_the_prompts(copy):
 
 
 async def test_records_that_are_not_consolidations_of_this_channel_stay_put(copy):
-    redacted = add_record(copy, CHAN, 1, 9, redacted=1)
     foreign = add_record(copy, CHAN, 1, 9, merged_foreign=1)
     folded = add_record(copy, CHAN, 1, 9, indexed=0, superseded_by=foreign)
     raw = add_record(copy, CHAN, 1, 9, mode="raw")
     await run(copy)
-    # A tombstone, a record holding another channel's text, an already-folded
-    # record and a raw-transcript record are none of the rule's business.
-    assert rows(copy, "SELECT id, indexed, superseded_by FROM memory WHERE id IN (?,?,?,?) ORDER BY id",
-                redacted, foreign, folded, raw) == [
-        (redacted, 1, None), (foreign, 1, None), (folded, 0, foreign), (raw, 1, None)]
+    # A record holding another channel's text, an already-folded record and a
+    # raw-transcript record are none of the rule's business.
+    assert rows(copy, "SELECT id, indexed, superseded_by FROM memory WHERE id IN (?,?,?) ORDER BY id",
+                foreign, folded, raw) == [
+        (foreign, 1, None), (folded, 0, foreign), (raw, 1, None)]
 
 
 # ---------------------------------------------------------------------------

@@ -58,7 +58,7 @@ the fused pool against vec KNN alone.
 
 POOL_JSON is written once after all queries: run_at, k, one entry per query
 (index, text, context, subset, query (the text actually retrieved with),
-relevant, unscorable ids with their status absent / redacted /
+relevant, unscorable ids with their status absent /
 superseded / not_indexed, degraded, negative, false_admits (its strong and
 marginal counts on a negative probe, null otherwise), recall_at_k, mrr, and
 every scored candidate as id, rank, similarity, score, band, source, admitted
@@ -492,15 +492,15 @@ def copy_snapshot(source: Path, dest: Path) -> None:
 async def label_status(db: aiosqlite.Connection, ids: set[int]) -> dict[int, str]:
     """Map each unreachable memory id to why; reachable ids are omitted.
 
-    Reachable means the row exists with indexed=1 and redacted=0, the filter
-    both candidate searches apply.
+    Reachable means the row exists with indexed=1, the filter both
+    candidate searches apply.
     """
     if not ids:
         return {}
     ordered = sorted(ids)
     marks = ",".join("?" for _ in ordered)
     async with db.execute(
-        "SELECT id, indexed, superseded_by, redacted FROM memory "
+        "SELECT id, indexed, superseded_by FROM memory "
         f"WHERE id IN ({marks})",
         ordered,
     ) as cursor:
@@ -512,8 +512,6 @@ async def label_status(db: aiosqlite.Connection, ids: set[int]) -> dict[int, str
         row = rows.get(ident)
         if row is None:
             status[ident] = "absent"
-        elif row[3]:
-            status[ident] = "redacted"
         elif row[2] is not None:
             status[ident] = "superseded"
         elif not row[1]:

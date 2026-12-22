@@ -39,7 +39,7 @@ here because the requirements inherit it.
 
 | # | Decision | Cost accepted |
 |---|---|---|
-| D1 | Claims live in a new plugin with its own table. Narrative `memory` records stay unlabelled. | A second store: its own retrieval, rendering, redaction and retirement. |
+| D1 | Claims live in a new plugin with its own table. Narrative `memory` records stay unlabelled. | A second store: its own retrieval, rendering and retirement. |
 | D2 | An idle lens writes claims after the exchange. An agent tool, consolidation, and appraisal's `past_claims` remain possible writers; none is required. | The writer is a model reconstructing pointers, so the store's checks carry the weight. |
 | D3 | `observed` requires a verbatim quote found in the tool-result row it points at. **Held lightly.** | A claim that summarises or computes from output has no quote and lands `reported`. E12 measures how often. |
 | D4 | The agent runs falsifiers, in a heartbeat or idle turn, with its ordinary tools. Code never executes a stored falsifier. | A model turn per falsifier. Most rows will be stale most of the time. |
@@ -76,7 +76,7 @@ unchanged.
 ### E2. Receipts are checked, not believed
 
 A receipt names a `message_log` id and carries a quote. The store accepts
-it only when the row exists, is not a redaction tombstone, and contains the
+it only when the row exists and contains the
 quote verbatim. A receipt that fails is stored as failed with the reason,
 and counts for nothing. (R2, R6; strengthened by D3: a pointer that
 resolves is not enough, because a writer can cite a real row that says
@@ -182,7 +182,7 @@ second is re-run against changed state and renders `contested`.
 The same re-run path also takes a random sample of claims that are not
 stale. The share of re-runs that end `contested` is the subsystem's health
 metric, and it is one query. Receipts are also re-checked (E2) each time a
-claim is rendered, so a row redacted or a quote invalidated after the write
+claim is rendered, so a quote invalidated after the write
 demotes the claim then. (R6.)
 
 Accept: a fixture plants a receipt whose quote is absent from its row; the
@@ -203,7 +203,7 @@ whose label is built by code from the stored row:
 
 A demoted, stale or contested claim differs in the label, not in wording
 the agent chooses. How the agent hedges on reading a label stays a prompt
-matter (PRD Memory 9). (R7, D7.)
+matter (PRD Memory 8). (R7, D7.)
 
 ### E12. Every rule has a one-query probe
 
@@ -243,13 +243,13 @@ with this document as their provenance. Two items need the owner.
 |---|---|
 | Principle 1 (plugins; no undeclared dependency) | Optional plugin. E13 is a hook, per #1178. |
 | Principle 3 (background work off the main turn) | The lens (E7) and re-runs (E9) are idle work. |
-| Principle 4 (append-only log) | Receipts point at `message_log`; nothing rewrites it. A tombstoned row fails E2 and the claim demotes. |
+| Principle 4 (append-only log) | Receipts point at `message_log`; nothing rewrites it. |
 | Principle 7 (epistemic checks never rest on generator confidence) | Agrees. Basis is computed from receipts. |
 | Principle 8 (one SQLite file) | Two tables in `sessions.db`. |
 | Principle 9 (everyone else is text) | Claims and falsifiers distilled from untrusted text are data: rendered through the funnel's framing, fenced in the idle turn. Needs a `docs/threat-model.md` entry. |
 | Principle 14 (one actor, many channels) | Claims and receipts span channels, as memory does. |
 | Principle 16 (compute is finite) | Re-verification is rationed by model time (D4). |
-| §3.7 Memory 9 (calibration fragment never auto-injected) | Labels are structure. Hedging vocabulary stays persona. |
+| §3.7 Memory 8 (calibration fragment never auto-injected) | Labels are structure. Hedging vocabulary stays persona. |
 | §3.7 Semantic facts ("a self-distilled fact never satisfies the provenance gate") | Same rule, mechanical: `model` receipts never count toward `attested`. |
 
 **For the owner:**
@@ -286,12 +286,9 @@ with this document as their provenance. Two items need the owner.
    lens's say-so. Operator-listed paths were offered and not chosen.
 4. **How many stale claims per idle turn**, and which first: cheapest
    falsifier, oldest, or most retrieved.
-5. **Claims and `corvidae redact`.** A receipt's quote is a copy of
-   conversation text outside the redaction cascade, which is on hold
-   (#1005).
-6. **Retirement.** A `contested` claim stays retrievable. Whether it ever
+5. **Retirement.** A `contested` claim stays retrievable. Whether it ever
    leaves retrieval is #629's question, for claims as for records.
-7. **Duplicates.** The same assertion made in ten exchanges is ten rows or
+6. **Duplicates.** The same assertion made in ten exchanges is ten rows or
    one row with ten receipts. E5 holds either way; rendering does not.
 
 ## Stages

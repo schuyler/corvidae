@@ -8,7 +8,7 @@ files. Every other Python file under `corvidae/` is in section 1 or 2.
 ## 1. Plugins that live in `corvidae/`
 
 No kernel or loop file imports these. Each loads by entry point, runs as a
-command (`commands/redact.py`, `scaffold.py`), or is a helper those import.
+command (`scaffold.py`), or is a helper those import.
 They are plugins.
 
 - `channels/split.py`, `channels/stale.py`, `channels/_registers.py`,
@@ -21,7 +21,6 @@ They are plugins.
 - `config_watcher.py`: reloads `agent.yaml`.
 - `metrics.py`: usage log and metric sinks.
 - `jsonl_log.py`, with `jsonl_rotate.py`: the JSONL mirror of the log.
-- `commands/redact.py`: the offline redaction command.
 - `scaffold.py`: the plugin scaffold command.
 - `tools/settings.py`, `tools/fork_tool.py`: tool plugins.
 
@@ -174,8 +173,7 @@ meet. The list is not complete, and nothing depends on it being so.
   and may still commit; one whose rollback fails twice leaves its transaction
   open. Either way every later write is refused until restart
   (`WriteAbandoned`). The goals plugin's `_seed_cmd` and `_repair_cmd` write
-  the database from a second process, with no deadline, and so does
-  `corvidae redact` when the daemon is running.
+  the database from a second process, with no deadline.
 - Hooks, `should_`: `should_execute_tool` and the final `should_send_response`
   wait no longer than the channel's check allowance, so a refusal that arrives
   later does not win. The other `should_send_response` firings lose every

@@ -559,14 +559,13 @@ def test_snapshot_names_unreachable_label_ids(
     """S4: unreachable labelled ids are reported by id and status, not scored."""
     states: dict[str, int] = {}
 
-    # Turn three rows into a redacted, a superseded and an unindexed record.
+    # Turn two rows into a superseded and an unindexed record.
     async def mark(db: Any, ids: list[int]) -> None:
-        reachable, redacted, superseded, not_indexed = ids
+        reachable, superseded, not_indexed = ids
         states.update(
-            reachable=reachable, redacted=redacted,
+            reachable=reachable,
             superseded=superseded, not_indexed=not_indexed,
         )
-        await db.execute("UPDATE memory SET redacted = 1 WHERE id = ?", (redacted,))
         await db.execute(
             "UPDATE memory SET indexed = 0, superseded_by = ? WHERE id = ?",
             (reachable, superseded),
@@ -574,15 +573,15 @@ def test_snapshot_names_unreachable_label_ids(
         await db.execute("UPDATE memory SET indexed = 0 WHERE id = ?", (not_indexed,))
 
     source = tmp_path / "sessions.db"
-    build_source(source, [TEXT_A, TEXT_A, TEXT_A, TEXT_A], mutate=mark)
+    build_source(source, [TEXT_A, TEXT_A, TEXT_A], mutate=mark)
     absent = 9999
     config = write_config(tmp_path / "agent.yaml", EMBED_CONFIG)
     labels = write_labels(tmp_path / "labels.json", [
         {"text": TEXT_A, "relevant": [
-            states["reachable"], absent, states["redacted"],
+            states["reachable"], absent,
             states["superseded"], states["not_indexed"],
         ]},
-        {"text": TEXT_A, "relevant": [absent, states["redacted"]]},
+        {"text": TEXT_A, "relevant": [absent, states["superseded"]]},
     ])
     pool_out = tmp_path / "pool.json"
 
@@ -596,7 +595,6 @@ def test_snapshot_names_unreachable_label_ids(
     # Each unreachable id carries its status; the reachable one is scored.
     assert {u["id"]: u["status"] for u in q0["unscorable"]} == {
         absent: "absent",
-        states["redacted"]: "redacted",
         states["superseded"]: "superseded",
         states["not_indexed"]: "not_indexed",
     }
@@ -608,10 +606,10 @@ def test_snapshot_names_unreachable_label_ids(
     out = capsys.readouterr().out
     unscorable_lines = [ln for ln in out.splitlines() if "unscorable" in ln]
     assert unscorable_lines
-    for ident in (absent, states["redacted"], states["superseded"], states["not_indexed"]):
+    for ident in (absent, states["superseded"], states["not_indexed"]):
         # Word-boundary match so id 1 is not satisfied by id 10 or 9999.
         assert any(re.search(rf"\b{ident}\b", ln) for ln in unscorable_lines)
-    for status in ("absent", "redacted", "superseded", "not_indexed"):
+    for status in ("absent", "superseded", "not_indexed"):
         assert status in out
 
 

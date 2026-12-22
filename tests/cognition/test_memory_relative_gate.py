@@ -3,7 +3,7 @@
 Passive retrieval admits a memory only when it earns its place:
 
 - ``memory.retrieval.band_on: relative`` (the default) bands a record on the
-  z-score of its raw cosine to the query against every indexed, unredacted,
+  z-score of its raw cosine to the query against every indexed,
   embedded record: ``(cos - mean) / stdev``. ``bands.strong`` /
   ``bands.moderate`` are z thresholds under it (defaults 4.5 / 3.0).
 - Fewer than ``RELATIVE_MIN_RECORDS`` embedded records (or no spread) falls
@@ -175,20 +175,16 @@ class TestRelativeBanding:
         assert expected >= DEFAULT_BAND_STRONG_Z
         assert hit["band"] == "strong"
 
-    async def test_spread_leaves_out_redacted_and_unindexed_records(self, env):
-        # R2: the distribution is over indexed, unredacted records only.
-        # Copies of TARGET that are redacted or demoted would drag the mean
-        # up and shrink TARGET's z if they were counted.
+    async def test_spread_leaves_out_unindexed_records(self, env):
+        # The distribution is over indexed records only. Demoted copies of
+        # TARGET would drag the mean up and shrink TARGET's z if they were
+        # counted.
         needs_vec()
         memory, _, channel, _, db = await env()
         target = await seed_corpus(db, channel.id)
-        for column in ("redacted", "indexed"):
-            for _ in range(5):
-                extra = await seed_memory(db, channel.id, TARGET)
-                value = 1 if column == "redacted" else 0
-                await db.execute(
-                    f"UPDATE memory SET {column} = ? WHERE id = ?", (value, extra),
-                )
+        for _ in range(5):
+            extra = await seed_memory(db, channel.id, TARGET)
+            await db.execute("UPDATE memory SET indexed = 0 WHERE id = ?", (extra,))
         await db.commit()
         pool = await memory._retrieve_pool(TARGET)
         hit = next(c for c in pool.ranked if c["id"] == target)

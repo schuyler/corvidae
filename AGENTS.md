@@ -42,7 +42,7 @@ Comments state a non-obvious constraint or reason. They don't narrate what the c
 ## Data and schemas
 
 * Adding a column to a table that has already shipped on `main` adds its migration (`add_column_if_missing_sync` or equivalent) in the same change, with a test that opens a database built with the previous schema and writes to it. A table created in the same change needs no migration.
-* Dropping or renaming a column, or changing what a table stores, says in the PR what happens to rows already on disk. `corvidae redact` still reaches every copy of the data it scrubs, including rows written under an older schema.
+* Dropping or renaming a column, or changing what a table stores, says in the PR what happens to rows already on disk.
 
 ## New surface
 
@@ -138,7 +138,7 @@ Check, in order:
 1. **Scope:** does the change do what the requirement asks, no less and no more?
 2. **Mechanism:** anything from "Least mechanism"?
 3. **Claims:** does the PR body, a docstring, a comment or a doc say something the code doesn't do?
-4. **Data:** schema changes carry migrations; rows already on disk and redaction are handled.
+4. **Data:** schema changes carry migrations; rows already on disk are handled.
 5. **Tests:** each new test can fail under a mutation and tests product behaviour ("Tests").
 6. **Surface:** docs, config and threat-model entries are present; nothing deployment-specific ships.
 

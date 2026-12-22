@@ -225,7 +225,7 @@ class PreSendHold:
         # The hold's outcome (#1406): which lenses refused this draft, and how
         # many objections, beside the text the record already carried. The
         # count answers "was the veto worth its latency" without reading the
-        # strings, which #1214 may redact.
+        # strings.
         await self.pm.ahook.on_trace_record(
             trace_id=trace_id, channel_id=channel.id, source=self.reporter,
             origin=None,

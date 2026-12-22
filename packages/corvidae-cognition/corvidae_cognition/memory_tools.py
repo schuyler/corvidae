@@ -393,8 +393,7 @@ class MemoryToolsPlugin(CorvidaePlugin):
                 params.append(channel)
 
             if not include_demoted:
-                # indexed=1 excludes demoted (indexed=0), superseded (indexed=0),
-                # and redacted-tombstone records (indexed=0) alike — all are indexed=0
+                # indexed=1 excludes demoted and superseded records alike: both are indexed=0
                 conditions.append("m.indexed = 1")
 
             if after_ts is not None:
@@ -622,8 +621,7 @@ class MemoryToolsPlugin(CorvidaePlugin):
                     )
                 return text
 
-            # Record form: fetch the record (no indexed/redacted filter:
-            # "remember harder").
+            # Record form: fetch the record (no indexed filter: "remember harder").
             async with db.execute(
                 "SELECT id, channel_id, summary, msg_id_start, msg_id_end, participants "
                 "FROM memory WHERE id = ?",

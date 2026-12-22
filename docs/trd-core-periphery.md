@@ -1125,7 +1125,7 @@ of a turn after an unreachable backend (`corvidae/agent.py`,
 `if not item.retry`).
 
 - **Reading.** `MemoryPlugin.since(after_id: int, limit: int,
-  exclude_prefix: str) -> list[dict]` is new: the indexed, unredacted
+  exclude_prefix: str) -> list[dict]` is new: the indexed
   memories with an id above `after_id`, oldest first, leaving out those
   whose channel id starts with `exclude_prefix`. `core` passes `core:`,
   so the core's own memories and its forks' are not echoed back, and a
@@ -1251,8 +1251,7 @@ registers two subcommands in the `corvidae.commands` entry-point group:
 - `corvidae resume <channel-id|--all>`
 - `corvidae fork end <fork-uid>`
 
-Each writes a `cp_requests` row from a second process, as `corvidae
-redact` writes to the same database. `core` reads the table every
+Each writes a `cp_requests` row from a second process. `core` reads the table every
 `request_poll` (5 s) with `Clock.call_later` (`corvidae/clock.py`) and
 applies each row; a resume removes the `cp_stops` row. No channel queue
 is involved.
