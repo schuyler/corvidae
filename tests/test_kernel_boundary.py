@@ -17,19 +17,24 @@ KERNEL = REPO / "corvidae"
 
 
 def _imported_modules(path: Path) -> list[tuple[int, str]]:
-    """Return (line, name) for every absolute import in a file: the module for
-    ``import X``, ``X.name`` for ``from X import name``. Function-local
-    imports are included, since a lazy import is still a dependency."""
+    """Return (line, name) for every import in a file: the module for
+    ``import X``, ``X.name`` for ``from X import name``. A relative import is
+    resolved against the file's package, so ``from .agent import X`` in
+    ``corvidae/queue.py`` is ``corvidae.agent.X``. Function-local imports are
+    included, since a lazy import is still a dependency."""
     tree = ast.parse(path.read_text(), filename=str(path))
+    package = path.relative_to(REPO).parent.parts
     found: list[tuple[int, str]] = []
     # Walk every node, not just the module body, to reach local imports.
-    # Relative imports (level > 0) stay within one package and are skipped.
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             found.extend((node.lineno, alias.name) for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+        elif isinstance(node, ast.ImportFrom):
+            # Each level past the first climbs one package.
+            base = package[: len(package) - node.level + 1] if node.level else ()
+            module = ".".join((*base, *([node.module] if node.module else [])))
             found.extend(
-                (node.lineno, f"{node.module}.{alias.name}") for alias in node.names
+                (node.lineno, f"{module}.{alias.name}") for alias in node.names
             )
     return found
 
