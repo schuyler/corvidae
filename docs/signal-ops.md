@@ -57,7 +57,7 @@ build means signal-cli doesn't care.
 **Pin the version.** corvidae's JSON-RPC calls are verified against 0.14.7, except `sendReaction`, which is pinned only against a fake daemon (see [Reactions](#reactions)).
 Tracking "latest" reintroduces exactly the drift the pin exists to prevent.
 Upgrading is fine — just do it deliberately, and re-check the method names
-in `corvidae/channels/signal.py` against the new release's `--help` output.
+in `packages/corvidae-signal/corvidae_signal/plugin.py` against the new release's `--help` output.
 
 ## Register the bot's number
 

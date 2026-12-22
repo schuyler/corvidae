@@ -30,7 +30,7 @@ pytest.importorskip("emoji")
 
 from corvidae.channel import Channel
 from corvidae.tool import Tool
-from tests.test_signal_plugin import (
+from tests.test_signal.test_signal_plugin import (
     AUTH_ACI,
     Harness,
     _start_plugin,

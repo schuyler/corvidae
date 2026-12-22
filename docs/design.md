@@ -4226,12 +4226,21 @@ multi-byte text. That affected IRC and Signal as well, and the same fix
 applies to both. `irc.message_chunk_size` and `signal.message_chunk_size`
 below 6 now raise `ValueError` when a reply is first split, not at startup.
 
-### Signal (`channels/signal.py`)
+### Signal (`packages/corvidae-signal`)
 
 `SignalPlugin` — Signal DM transport, speaking newline-delimited JSON-RPC
 2.0 to an already-running `signal-cli daemon` over a unix socket. corvidae
 connects to that daemon; it never spawns or supervises it. Registering the
 account and running the daemon are covered in [signal-ops.md](signal-ops.md).
+Its requirements are in the package's `README.md`.
+
+The transport is its own distribution, `corvidae-signal`
+(`corvidae_signal/plugin.py`), which the root package depends on, so every
+install has it. It imports the shared transport helpers from `corvidae/`
+(`corvidae.channels.split`, `corvidae.channels.stale`,
+`corvidae.channels._registers`, `corvidae.attachments`), and its
+`signal_dm.md` register fragment ships with the other fragments in
+`corvidae/channels/registers/`.
 
 With no `signal:` block in config the plugin loads, resolves its registry
 dependency, and does nothing else — no socket, no channels, nothing logged
@@ -4342,7 +4351,7 @@ failure without a JSON-RPC error is not inspected, for files or text alike;
 a file send is not recorded in the contact's history; and the file send has
 been run against a live signal-cli 0.14.7 daemon only with a tiny plain-named
 file, so large files and unusual file names (`;`, `,` are not escaped) are
-unverified; `tests/test_signal_send_attachment.py` pins the wire shape. The target gate is
+unverified; `tests/test_signal/test_signal_send_attachment.py` pins the wire shape. The target gate is
 registry membership, as for Discord's tool and PRD §3.5.9 (nothing gates which
 channel a turn may speak on): a channel is in the registry, for example, when an
 allowlisted sender has written since the last start, when it is listed under
@@ -4564,13 +4573,13 @@ itself a table entry, so `👍️` and `👍🏽️` stay accepted): a flag (�
 🏳️‍🌈, the family) and the three RGI subdivision flags pass, while a tag
 sequence carrying hidden ASCII, enclosed letters joined by ZWJ, a
 regional-indicator word, a non-RGI ZWJ join, two emoji in one string and a
-trailing newline fail. `tests/test_signal_reaction_events.py` parametrizes both
+trailing newline fail. `tests/test_signal/test_signal_reaction_events.py` parametrizes both
 sets and pins the whole-string semantics, so a version bump that changed it
 fails there rather than widening what reaches the prompt.
 
 The table is an extra, not a base-install dependency: the transport is in
-`corvidae/`, the `emoji` package comes from
-`--extra signal`, and `corvidae.channels.signal` imports without it (the
+the base install, the `emoji` package comes from
+`--extra signal`, and `corvidae_signal.plugin` imports without it (the
 import is guarded, and the base CI job asserts the module imports and the
 package is absent). A `signal:` block with the package missing fails at
 `on_init`, naming the package and the install line, rather than dropping every
@@ -5916,7 +5925,6 @@ corvidae/
 ├── mcp_client.py         # McpClientPlugin (MCP server bridge)
 ├── main.py               # daemon entry point
 ├── channels/
-│   ├── signal.py         # SignalPlugin (signal-cli JSON-RPC transport)
 │   ├── web.py            # WebPlugin (browser chat UI over aiohttp)
 │   ├── webhook.py        # WebhookPlugin (POST /hook/<endpoint> ingress)
 │   ├── web_static/       # its page, script, styles, vendored marked + DOMPurify
@@ -5943,6 +5951,8 @@ packages/corvidae-zulip/       # in the base install: ZulipPlugin (Zulip REST tr
 └── corvidae_zulip/plugin.py
 packages/corvidae-irc/         # installed by the base install: IRCPlugin (pydle transport)
 └── corvidae_irc/plugin.py
+packages/corvidae-signal/      # in the base install: SignalPlugin (signal-cli JSON-RPC transport)
+└── corvidae_signal/plugin.py
 
 packages/corvidae-cognition/   # the cognition extra (docs/cognition.md)
 ├── pyproject.toml        # distribution corvidae-cognition; its entry points

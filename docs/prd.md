@@ -57,8 +57,9 @@ It serves one operator. Three deployment shapes define the requirements:
 - **A personal instance** ("Lex"): a strict-template model (Swift-1.5, a
   Qwen 3.8 fine-tune) on a single-KV-slot llama-server router, Signal as the
   primary transport, running unattended for weeks. The strict-template
-  and Signal requirements below come from this one, and every requirement
-  must hold on its single slot.
+  requirements below and the Signal transport's (in
+  `packages/corvidae-signal/README.md`) come from this one, and every
+  requirement must hold on its single slot.
 - **An editor session**: corvidae as an ACP agent spawned by bb or Zed,
   one subprocess per editor connection, sharing the runtime with the daemon.
 
@@ -559,25 +560,6 @@ The contract every transport meets:
 
 Per transport:
 
-- **Signal**: newline-delimited JSON-RPC to an already-running `signal-cli`
-  daemon over a unix socket; corvidae never spawns or supervises it. Scope
-  is the sender's ACI. Config may name senders by E.164 in its allowlist
-  and channel config; those resolve forward to ACIs in one batched call
-  after each connect, never at startup, and a failed resolution retries
-  after the next connect. Envelopes that are not incoming messages
-  (including the account's own sync traffic) are dropped. An attachment
-  from an allowlisted sender is downloaded when its MIME type (or, with no
-  MIME type, its legacy type) passes the download gate (the allowlist is
-  specified in the threat model) and is named in the text: downloaded
-  attachments use the major type (image, text, audio) or the subtype for
-  application/* (pdf, json, xml); attachments that are not downloaded use
-  the sanitized subtype (svg, html, ...), so the agent can see why nothing
-  was fetched; with no MIME type, the legacy protobuf type name applies.
-  Attachments are fetched by id only. Backlog that arrives after a delay is prefixed
-  with its send time. Typing starts on the first outstanding message and
-  keeps refreshing while it is outstanding; the read receipt is sent at
-  processing start, not arrival. Notifications are never handled inline in
-  the read loop.
 - **Web**: one chat page that plugins extend with read-only panels in its
   sidebar, not with pages of their own, served behind the same token,
   cookie, `Host` and `Origin` checks and CSP, which no panel can loosen or
@@ -1953,7 +1935,6 @@ record that holds the reasoning.
 | No sandbox; the subagent/MCP seam is where one would attach | principle 9; §3.5.3, §3.5.5; diverges from the Persyn spec's sandboxed execution |
 | Nesting is bounded, not prohibited: background agents may spawn one another down to `tools.max_agent_depth` (default 2) | operator decision, 2026-11-13; #816 |
 | No distributed infrastructure | principle 8; diverges from the Persyn spec |
-| Signal keys on ACI; E.164 resolved forward once per connect; no reverse resolution | principle 10; §3.2 Signal |
 | Web: loopback default, auth cannot be turned off, HMAC cookie, strict CSP, no CDNs; duplicates over losses in replay | #87; §3.2 Web |
 | ACP: client-spawned subprocess, official SDK, v1 only, no auth, swappable tool backend | §3.2 ACP |
 | ACP rejects a concurrent prompt; a failed final delivery still ends the turn | #92 initial values |

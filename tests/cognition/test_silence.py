@@ -118,7 +118,7 @@ async def _prompt_pm(config: dict | None = None):
     from corvidae.channels.acp import AcpPlugin
     from corvidae_cli.plugin import CLIPlugin
     from corvidae_irc.plugin import IRCPlugin
-    from corvidae.channels.signal import SignalPlugin
+    from corvidae_signal import SignalPlugin
     from corvidae.channels.web import WebPlugin
 
     pm = create_plugin_manager()

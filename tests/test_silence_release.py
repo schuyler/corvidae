@@ -138,7 +138,7 @@ class TestFinalWasUnsent:
 def _slot_transports():
     """(id, plugin factory, transport, scope) for the two slot-counting
     transports."""
-    from corvidae.channels.signal import SignalPlugin
+    from corvidae_signal import SignalPlugin
 
     return [
         pytest.param(_discord_plugin, "discord", "dm:1", id="discord", marks=requires_discord),
@@ -363,7 +363,7 @@ class TestOrderingAtAgentLevel:
 def _register_cases():
     """(id, plugin factory, transport, scope, shipped names) for every
     transport that ships a register."""
-    from corvidae.channels.signal import SignalPlugin
+    from corvidae_signal import SignalPlugin
     from corvidae_zulip import ZulipPlugin
 
     return [

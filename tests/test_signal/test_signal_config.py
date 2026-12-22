@@ -96,13 +96,13 @@ class TestEntryPointRegistration:
 
     def test_signal_entry_point_resolves_to_expected_class(self):
         """The "signal" entry point must load SignalPlugin from
-        corvidae.channels.signal, matching every other transport's
-        module:Class convention (corvidae/channels/{cli,irc}.py)."""
+        corvidae_signal, matching the module:Class convention of every
+        packaged transport."""
         from importlib.metadata import entry_points
         eps = {ep.name: ep for ep in entry_points(group="corvidae")}
         assert "signal" in eps, "signal entry point missing — see prior test"
-        assert eps["signal"].value == "corvidae.channels.signal:SignalPlugin", (
-            f"Expected 'corvidae.channels.signal:SignalPlugin', "
+        assert eps["signal"].value == "corvidae_signal:SignalPlugin", (
+            f"Expected 'corvidae_signal:SignalPlugin', "
             f"got {eps['signal'].value!r}"
         )
 
@@ -119,7 +119,7 @@ class TestAbsentConfigIsSilentAndInert:
 
     async def test_on_init_with_no_signal_block_does_not_raise(self):
         """on_init must complete normally when config has no "signal" key."""
-        from corvidae.channels.signal import SignalPlugin
+        from corvidae_signal import SignalPlugin
         plugin = SignalPlugin(pm=None)
         await plugin.on_init(None, {})
 
@@ -127,7 +127,7 @@ class TestAbsentConfigIsSilentAndInert:
         """on_start with no "signal" key must register zero channels for the
         signal transport — the plugin resolves its "registry" dependency but
         never calls get_or_create."""
-        from corvidae.channels.signal import SignalPlugin
+        from corvidae_signal import SignalPlugin
         pm, registry = _make_pm_with_registry()
         plugin = SignalPlugin(pm)
         pm.register(plugin, name="signal")
@@ -143,7 +143,7 @@ class TestAbsentConfigIsSilentAndInert:
         """Loading and starting the plugin with no signal: key must not emit
         any INFO/WARNING/ERROR log record — silence is reserved for absence,
         not for errors."""
-        from corvidae.channels.signal import SignalPlugin
+        from corvidae_signal import SignalPlugin
         pm, _registry = _make_pm_with_registry()
         plugin = SignalPlugin(pm)
         pm.register(plugin, name="signal")
@@ -228,7 +228,7 @@ class TestMalformedConfigRaises:
 
     async def test_missing_socket_raises_with_clear_message(self):
         """Omitting "socket" must raise, naming the missing field."""
-        from corvidae.channels.signal import SignalPlugin
+        from corvidae_signal import SignalPlugin
         plugin = SignalPlugin(pm=None)
         config = _malformed_config(socket=None)
         with pytest.raises(Exception) as exc_info:
@@ -240,7 +240,7 @@ class TestMalformedConfigRaises:
 
     async def test_missing_account_raises_with_clear_message(self):
         """Omitting "account" must raise, naming the missing field."""
-        from corvidae.channels.signal import SignalPlugin
+        from corvidae_signal import SignalPlugin
         plugin = SignalPlugin(pm=None)
         config = _malformed_config(account=None)
         with pytest.raises(Exception) as exc_info:
@@ -253,7 +253,7 @@ class TestMalformedConfigRaises:
     async def test_allow_not_a_list_raises_with_clear_message(self):
         """A non-list "allow" value must raise rather than being silently
         coerced or iterated character-by-character."""
-        from corvidae.channels.signal import SignalPlugin
+        from corvidae_signal import SignalPlugin
         plugin = SignalPlugin(pm=None)
         config = _malformed_config(allow="+15551234567")
         with pytest.raises(Exception) as exc_info:
@@ -267,7 +267,7 @@ class TestMalformedConfigRaises:
         """Sanity check pinning the contrast this section depends on:
         raising is specific to a present malformed block, not to on_init
         being invoked at all."""
-        from corvidae.channels.signal import SignalPlugin
+        from corvidae_signal import SignalPlugin
         plugin = SignalPlugin(pm=None)
         # Should not raise -- config has no "signal" key at all.
         await plugin.on_init(None, {})
@@ -322,7 +322,7 @@ class TestDocumentedConfigShapeIsAccepted:
 
     async def test_documented_config_shape_does_not_raise(self):
         """on_init must accept the fully-specified documented config as-is."""
-        from corvidae.channels.signal import SignalPlugin
+        from corvidae_signal import SignalPlugin
         plugin = SignalPlugin(pm=None)
         await plugin.on_init(None, dict(DOCUMENTED_SIGNAL_CONFIG))
 
@@ -330,7 +330,7 @@ class TestDocumentedConfigShapeIsAccepted:
         """After on_init, the plugin's stored config (CorvidaePlugin.on_init's
         base behavior) must retain the signal: block as parsed, so later
         hooks and tests can inspect what was actually configured."""
-        from corvidae.channels.signal import SignalPlugin
+        from corvidae_signal import SignalPlugin
         plugin = SignalPlugin(pm=None)
         config = dict(DOCUMENTED_SIGNAL_CONFIG)
         await plugin.on_init(None, config)
@@ -341,7 +341,7 @@ class TestDocumentedConfigShapeIsAccepted:
 # Section 5 — the shipped agent.yaml.example carries that same shape
 # ---------------------------------------------------------------------------
 
-EXAMPLE_CONFIG_PATH = Path(__file__).resolve().parent.parent / "agent.yaml.example"
+EXAMPLE_CONFIG_PATH = Path(__file__).resolve().parents[2] / "agent.yaml.example"
 
 
 def _example_signal_block() -> dict:
@@ -392,7 +392,7 @@ class TestShippedExampleConfig:
     async def test_example_signal_block_is_accepted_by_on_init(self):
         """on_init must accept the example's block as-is and store the
         values it parsed, not just tolerate the keys."""
-        from corvidae.channels.signal import SignalPlugin
+        from corvidae_signal import SignalPlugin
         plugin = SignalPlugin(pm=None)
         await plugin.on_init(None, _example_signal_block())
         assert plugin._socket_path == "/run/corvidae/signal.sock"

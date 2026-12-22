@@ -19,6 +19,7 @@ members = [
     "corvidae-irc",
     "corvidae-planning",
     "corvidae-restart",
+    "corvidae-signal",
     "corvidae-timepiece",
     "corvidae-vision",
     "corvidae-whatsapp",
@@ -540,6 +541,7 @@ dependencies = [
     { name = "click" },
     { name = "corvidae-cli" },
     { name = "corvidae-irc" },
+    { name = "corvidae-signal" },
     { name = "corvidae-zulip" },
     { name = "ddgs" },
     { name = "jsonschema" },
@@ -638,6 +640,7 @@ requires-dist = [
     { name = "corvidae-irc", editable = "packages/corvidae-irc" },
     { name = "corvidae-planning", marker = "extra == 'planning'", editable = "packages/corvidae-planning" },
     { name = "corvidae-restart", marker = "extra == 'restart'", editable = "packages/corvidae-restart" },
+    { name = "corvidae-signal", editable = "packages/corvidae-signal" },
     { name = "corvidae-timepiece", marker = "extra == 'timepiece'", editable = "packages/corvidae-timepiece" },
     { name = "corvidae-vision", marker = "extra == 'vision'", editable = "packages/corvidae-vision" },
     { name = "corvidae-whatsapp", marker = "extra == 'whatsapp'", editable = "packages/corvidae-whatsapp" },
@@ -790,6 +793,17 @@ requires-dist = [
 name = "corvidae-restart"
 version = "0.0.1"
 source = { editable = "packages/corvidae-restart" }
+dependencies = [
+    { name = "corvidae" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "corvidae", editable = "." }]
+
+[[package]]
+name = "corvidae-signal"
+version = "0.1.0"
+source = { editable = "packages/corvidae-signal" }
 dependencies = [
     { name = "corvidae" },
 ]

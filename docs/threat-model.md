@@ -1597,7 +1597,7 @@ line is plain text in the result, with no kernel header at all.
   policy, so held text is admitted unbudgeted (finding 3).
 
 - The Signal inbound path logs a drop at INFO when a text-less, attachment-less
-  envelope falls out of Rule 4 (`corvidae/channels/signal.py`, #1378, #1380).
+  envelope falls out of Rule 4 (`packages/corvidae-signal`, #1378, #1380).
   The envelope's sender is untrusted input reaching the log for the first time,
   so the line carries `_mask_number` only — the last four digits of the E.164,
   or `***` when that is all there is — and never the number itself, the message

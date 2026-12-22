@@ -9,6 +9,7 @@ dependencies = [
     "click>=8.0",
     "corvidae-cli",
     "corvidae-zulip",
+    "corvidae-signal",
     "jsonschema>=4.0",
     "ddgs>=9.0",
     "mcp>=2.0",
@@ -31,8 +32,9 @@ acp = [
 discord = [
     "corvidae-discord",
 ]
-# The Signal transport's emoji table (#780). The transport is in corvidae/,
-# but the RGI table it judges reactions against is an extra.
+# The Signal transport's emoji table (#780). The transport is in the base
+# install (packages/corvidae-signal), but the RGI table it judges reactions
+# against is an extra.
 signal = [
     "emoji>=2.14,<3",
 ]
@@ -119,7 +121,6 @@ jsonl_log = "corvidae.jsonl_log:JsonlLogPlugin"
 shell_tools = "corvidae.tools:ShellToolPlugin"
 file_tools = "corvidae.tools:FileToolsPlugin"
 web_tools = "corvidae.tools:WebToolsPlugin"
-signal = "corvidae.channels.signal:SignalPlugin"
 web = "corvidae.channels.web:WebPlugin"
 webhook = "corvidae.channels.webhook:WebhookPlugin"
 acp = "corvidae.channels.acp:AcpPlugin"
@@ -219,4 +220,5 @@ corvidae-discord = { workspace = true }
 corvidae-cli = { workspace = true }
 corvidae-zulip = { workspace = true }
 corvidae-irc = { workspace = true }
+corvidae-signal = { workspace = true }
 corvidae-alignment = { workspace = true }

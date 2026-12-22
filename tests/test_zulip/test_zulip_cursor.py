@@ -136,7 +136,7 @@ def test_an_item_with_no_timestamp_is_left_alone():
 def test_signal_still_renders_the_same_prefix():
     """The move must not change Signal's wording, which users have read since
     the transport existed."""
-    from corvidae.channels.signal import _format_stale_prefix
+    from corvidae_signal.plugin import _format_stale_prefix
     from corvidae.channels.stale import format_stale_prefix
 
     assert _format_stale_prefix(1_700_000_000_000) == format_stale_prefix(1_700_000_000_000)

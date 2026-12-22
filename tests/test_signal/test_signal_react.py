@@ -25,7 +25,7 @@ import pytest
 pytest.importorskip("emoji")
 
 from corvidae.attribution import reset_attribution, set_attribution
-from tests.test_signal_plugin import (
+from tests.test_signal.test_signal_plugin import (
     AUTH_ACI,
     OTHER_ACI,
     Harness,

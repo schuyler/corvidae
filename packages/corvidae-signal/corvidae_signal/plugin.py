@@ -159,7 +159,7 @@ ATTACHMENT_TYPE_NAMES = {
 # while a turn is outstanding. Signal clients expire an indicator after
 # roughly 15s with no refresh. Read by name (not bound as a default
 # argument) so that tests patching this module attribute take effect --
-# see tests/test_signal_plugin.py's _fast_typing_refresh.
+# see _fast_typing_refresh in the plugin tests.
 TYPING_REFRESH_SECONDS = 10
 
 # An inbound envelope older than this (wall-clock at decode time, vs. the
@@ -215,7 +215,7 @@ _MAX_TARGET_TS_MS = 253402300800000
 # (#780). Two hand-written grammars were each found to let something through:
 # tag characters in a subdivision flag carry hidden ASCII, and ZWJ-joined
 # enclosed letters or regional-indicator pairs spell words. The transport is
-# in corvidae/, but the table is its own extra (`signal`), so
+# in the base install, but the table is its own extra (`signal`), so
 # the import is guarded and a configured transport refuses to start without
 # it — the base job installs no `signal` extra and must still import this module.
 try:  # pragma: no cover - the base job takes the ImportError branch
@@ -251,7 +251,7 @@ def _is_single_emoji(value: str) -> bool:
 
     ``emoji.is_emoji`` is what the 2.x series makes it: the *whole string* is
     one emoji, so this is a membership test rather than a scan.
-    ``tests/test_signal_reaction_events.py::test_the_table_is_what_decides``
+    ``test_the_table_is_what_decides`` in the reaction-events tests
     pins that semantics, so a version bump that changed it fails there instead
     of quietly widening what reaches the prompt.
     """

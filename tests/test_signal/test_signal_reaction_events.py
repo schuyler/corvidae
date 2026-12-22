@@ -6,7 +6,7 @@ from an allowlisted sender must reach the agent's context as a framed
 ``before_agent_turn``, without starting a turn (no on_message, no on_notify).
 
 Everything runs through the real plugin manager and a real SignalPlugin
-against the fake daemon from tests/test_signal_plugin.py. The plugin manager
+against the fake daemon from tests/test_signal/test_signal_plugin.py. The plugin manager
 has no Agent, so there is no queue; "no turn" is a spy on the two hooks that
 would start one.
 """
@@ -26,7 +26,7 @@ pytest.importorskip("emoji")
 
 from corvidae.context import ContextWindow, MessageType
 from corvidae.hooks import hookimpl
-from tests.test_signal_plugin import (
+from tests.test_signal.test_signal_plugin import (
     AUTH_ACI,
     BOT_ACI,
     OTHER_ACI,
@@ -333,7 +333,7 @@ REJECTED_EMOJI = [
 @pytest.mark.parametrize("emoji", ACCEPTED_EMOJI)
 def test_is_single_emoji_accepts_one_emoji(emoji):
     """A single symbol, a skin tone, a flag, a keycap or a ZWJ sequence passes."""
-    from corvidae.channels.signal import _is_single_emoji
+    from corvidae_signal.plugin import _is_single_emoji
 
     assert _is_single_emoji(emoji) is True, repr(emoji)
 
@@ -341,7 +341,7 @@ def test_is_single_emoji_accepts_one_emoji(emoji):
 @pytest.mark.parametrize("emoji", REJECTED_EMOJI)
 def test_is_single_emoji_rejects_everything_else(emoji):
     """Words, hidden text, non-RGI joins and stray modifiers fail."""
-    from corvidae.channels.signal import _is_single_emoji
+    from corvidae_signal.plugin import _is_single_emoji
 
     assert _is_single_emoji(emoji) is False, repr(emoji)
 
@@ -354,7 +354,7 @@ def test_the_table_is_what_decides():
     """
     import emoji as table
 
-    from corvidae.channels.signal import _is_single_emoji
+    from corvidae_signal.plugin import _is_single_emoji
 
     assert table.is_emoji("\U0001f937\u200d\u2640\ufe0f") is True
     assert _is_single_emoji("\U0001f937\u200d\u2640\ufe0f") is True
@@ -365,9 +365,9 @@ def test_the_table_is_what_decides():
 async def test_configured_transport_without_the_table_fails_on_init():
     """A signal: block and no emoji package is refused at startup, naming the
     package and the install line, rather than dropping every reaction later."""
-    from corvidae.channels import signal as signal_module
-    from corvidae.channels.signal import SignalPlugin
-    from tests.test_signal_config import _malformed_config
+    from corvidae_signal import plugin as signal_module
+    from corvidae_signal import SignalPlugin
+    from tests.test_signal.test_signal_config import _malformed_config
 
     original = signal_module._emoji
     signal_module._emoji = None

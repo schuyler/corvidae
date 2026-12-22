@@ -1,4 +1,4 @@
-"""Tests for corvidae.channels.signal.SignalPlugin.
+"""Tests for corvidae_signal.plugin.SignalPlugin.
 
 Drives a real SignalPlugin against a FakeSignalServer (tests/signal_fake.py)
 -- a stdlib-asyncio double of signal-cli's JSON-RPC daemon on a unix socket
@@ -56,10 +56,7 @@ from corvidae.hooks import (
 )
 from corvidae.outbound import OutboundMessage
 
-# The transport under test does not exist yet -- this import is expected to
-# fail until the green phase creates corvidae/channels/signal.py. That
-# failure is the point of this file.
-from corvidae.channels.signal import SignalPlugin
+from corvidae_signal import SignalPlugin
 
 from signal_fake import FakeSignalServer, frame_contains
 
@@ -86,7 +83,7 @@ OTHER_NUMBER = "+15559998888"
 # roughly 15s without a refresh); running the tests at that cadence would
 # cost a minute and a half of wall clock and would never exercise the
 # shortening hook at all. The hook is a module-level constant,
-# corvidae.channels.signal.TYPING_REFRESH_SECONDS, which the transport must
+# corvidae_signal.plugin.TYPING_REFRESH_SECONDS, which the transport must
 # consult no earlier than plugin construction so that patching it here takes
 # effect. patch() raises AttributeError if the constant is absent, so an
 # implementation that hardcodes its interval fails these tests.
@@ -104,7 +101,7 @@ def _fast_typing_refresh():
     Must wrap plugin construction, not just the body, so an implementation
     that reads the constant once in __init__ still sees the short value.
     """
-    return patch("corvidae.channels.signal.TYPING_REFRESH_SECONDS", TYPING_REFRESH_FOR_TESTS)
+    return patch("corvidae_signal.plugin.TYPING_REFRESH_SECONDS", TYPING_REFRESH_FOR_TESTS)
 
 
 def _now_ms() -> int:
@@ -437,7 +434,7 @@ class TestConnectionLifecycle:
                 delays.append(delay)
                 await real_sleep(0.01 if delay > 0.5 else delay)
 
-            with patch("corvidae.channels.signal.asyncio.sleep", side_effect=tracking_sleep):
+            with patch("corvidae_signal.plugin.asyncio.sleep", side_effect=tracking_sleep):
                 await h.server.drop_connection()
                 # Poll with the captured, unpatched sleep -- asyncio.sleep is
                 # patched process-wide for the duration of this block, so
@@ -467,7 +464,7 @@ class TestConnectionLifecycle:
                 delays.append(delay)
                 await real_sleep(0.001 if delay > 0.5 else delay)
 
-            with patch("corvidae.channels.signal.asyncio.sleep", side_effect=tracking_sleep):
+            with patch("corvidae_signal.plugin.asyncio.sleep", side_effect=tracking_sleep):
                 # Take the socket away entirely so every reconnect fails and
                 # the ladder is allowed to climb to its cap.
                 await h.server.stop()
@@ -2005,7 +2002,7 @@ class TestLiveness:
         behind it. The bound is patched down here so the test costs a fraction
         of a second; production uses the module constant.
         """
-        with patch("corvidae.channels.signal.LIVENESS_RPC_TIMEOUT", 0.2):
+        with patch("corvidae_signal.plugin.LIVENESS_RPC_TIMEOUT", 0.2):
             h = await _start_plugin(tmp_path)
             try:
                 # Accept and swallow the start frame; nothing answers it.
@@ -2042,7 +2039,7 @@ class TestLiveness:
         so an unanswered one holds the next inbound message. The call has to
         give up and log rather than wait on a daemon that never replies.
         """
-        with patch("corvidae.channels.signal.LIVENESS_RPC_TIMEOUT", 0.2):
+        with patch("corvidae_signal.plugin.LIVENESS_RPC_TIMEOUT", 0.2):
             h = await _start_plugin(tmp_path)
             try:
                 ts = _now_ms()
@@ -2658,7 +2655,7 @@ class TestDropVisibility:
 
     def test_mask_number_keeps_last_four(self):
         """The drop line identifies a sender without publishing an E.164."""
-        from corvidae.channels.signal import _mask_number
+        from corvidae_signal.plugin import _mask_number
 
         assert _mask_number("+15551234567") == "***4567"
         assert _mask_number(None) == "unknown sender"

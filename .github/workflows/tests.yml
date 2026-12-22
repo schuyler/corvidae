@@ -57,7 +57,7 @@ jobs:
                                  "corvidae_planning", "corvidae_alignment")
                      if importlib.util.find_spec(m) is not None]
           assert not present, f"base job has optional packages: {present}"
-          import corvidae.channels.signal  # must import without its table
+          import corvidae_signal.plugin  # must import without its table
           print("base job: none of the checked optional packages")
           PY
 
