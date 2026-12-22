@@ -2335,12 +2335,13 @@ What this does not cover:
   its own write connection uses its own database file.
 - **A hung disk is not a plugin stall.** A statement that ignores `interrupt()`
   keeps the revoker waiting, and shutdown waits with it.
-- **Out-of-process writers keep `busy_timeout`.** `reconsolidate` and the
-  `goals` CLI open their own connections and hold the write lock for their own
-  transactions; the daemon's writer waits up to its `busy_timeout`
+- **Out-of-process writers keep `busy_timeout`.** The `goals` CLI opens its
+  own connection and holds the write lock for its own transactions; the
+  daemon's writer waits up to its `busy_timeout`
   (`daemon.sqlite_busy_timeout_ms`, 30 s by default) at `BEGIN`, then the unit
-  fails. Keep their transactions short; `reconsolidate` already refuses the
-  live database.
+  fails. Keep its transactions short. `reconsolidate` writes only to a marked
+  copy, and refuses the `daemon.session_db` its `--config` names and a copy
+  swapped in at the path it was snapshotted from.
 - **Non-WAL journal modes.** With `daemon.sqlite_journal_mode` other than
   `wal`, an open reader cursor can block the writer's `COMMIT`.
 
