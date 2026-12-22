@@ -558,7 +558,8 @@ The contract every transport meets:
     reply bookkeeping tolerate a reply that answers no outstanding
     message.
 
-Each transport's own requirements are in its package's README under
+The requirements specific to the CLI, IRC, Signal, Zulip, ACP, Web and
+Discord transports are in the README of each one's package under
 `packages/`.
 
 ### 3.3 Context window, compaction, prompt construction
