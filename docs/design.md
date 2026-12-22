@@ -4077,9 +4077,13 @@ below name them as that transport's methods. The base class also declares
 are not filtered by the base class; each transport's implementations open
 with their own ownership check.
 
-### CLI (`channels/cli.py`)
+### CLI (`packages/corvidae-cli`)
 
-`CLIPlugin` — stdin/stdout transport. Routes to the `cli:local` channel,
+`CLIPlugin` — stdin/stdout transport, in `corvidae_cli/plugin.py`; its
+requirements are in the package's `README.md`. It is its own distribution,
+`corvidae-cli`, which the `corvidae` package depends on, so a bare `uv sync`
+installs it; `corvidae cli` is registered by the same package. Routes to the
+`cli:local` channel,
 or to another channel when `attach(ch)` was called (#1059): stdin then reads
 for `ch` (the channel is resolved when a line is dispatched, so an attach applies
 from the next dispatch on: a line the loop has not yet dispatched, even one
@@ -4107,7 +4111,7 @@ at a TTY, or with an open pipe that never sent a line, ended as exit 1 after
 `ThreadPoolExecutor-0_0` — a leak report for a thread that had done nothing
 wrong. A daemon thread cannot hold the process open: it stays blocked in
 `readline` and dies with the process, which is the right shape for a read that
-has no cancel. `tests/test_cli_sigint.py` runs a real daemon in a subprocess
+has no cancel. `tests/test_cli/test_cli_sigint.py` runs a real daemon in a subprocess
 with an open pipe on stdin and asserts exit 0 within the bound, with no
 watchdog line.
 
@@ -5905,7 +5909,6 @@ corvidae/
 ├── mcp_client.py         # McpClientPlugin (MCP server bridge)
 ├── main.py               # daemon entry point
 ├── channels/
-│   ├── cli.py            # CLIPlugin
 │   ├── irc.py            # IRCPlugin
 │   ├── signal.py         # SignalPlugin (signal-cli JSON-RPC transport)
 │   ├── web.py            # WebPlugin (browser chat UI over aiohttp)
@@ -5923,6 +5926,9 @@ corvidae/
     ├── subagent.py       # SubagentPlugin, subagent tool, run_agent_loop()
     ├── settings.py       # RuntimeSettingsPlugin, set_settings tool
     └── task_pipeline.py  # TaskPipelinePlugin, task_pipeline tool
+
+packages/corvidae-cli/         # in the base install: CLIPlugin and the corvidae cli command
+└── corvidae_cli/plugin.py
 
 packages/corvidae-discord/     # the discord extra: DiscordPlugin (discord.py gateway transport)
 └── corvidae_discord/plugin.py

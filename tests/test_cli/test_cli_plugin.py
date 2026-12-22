@@ -1,4 +1,4 @@
-"""Tests for corvidae.channels.cli.CLIPlugin."""
+"""Tests for corvidae_cli.plugin.CLIPlugin."""
 
 import asyncio
 import sys
@@ -10,7 +10,7 @@ from corvidae.channel import Channel, ChannelConfig, ChannelRegistry
 from corvidae.hooks import create_plugin_manager
 from corvidae.outbound import OutboundMessage
 
-from corvidae.channels.cli import CLIPlugin
+from corvidae_cli.plugin import CLIPlugin
 
 
 # ---------------------------------------------------------------------------
@@ -133,7 +133,7 @@ class TestReadLoop:
         with patch.object(loop, "run_in_executor", side_effect=fake_executor), \
              patch("sys.stdin") as mock_stdin, \
              patch("sys.stdout"), \
-             patch("corvidae.channels.cli.os.kill") as mock_kill:
+             patch("corvidae_cli.plugin.os.kill") as mock_kill:
             mock_stdin.readline = fake_readline
             # Run the read loop directly (not via create_task) so we can await it.
             await plugin._read_loop()
@@ -171,7 +171,7 @@ class TestReadLoop:
         with patch.object(loop, "run_in_executor", side_effect=fake_executor), \
              patch("sys.stdin") as mock_stdin, \
              patch("sys.stdout"), \
-             patch("corvidae.channels.cli.os.kill") as mock_kill:
+             patch("corvidae_cli.plugin.os.kill") as mock_kill:
             mock_stdin.readline = fake_readline
             await plugin._read_loop()
 
@@ -202,7 +202,7 @@ class TestReadLoop:
         with patch.object(loop, "run_in_executor", side_effect=fake_executor), \
              patch("sys.stdin") as mock_stdin, \
              patch("sys.stdout"), \
-             patch("corvidae.channels.cli.os.kill"):
+             patch("corvidae_cli.plugin.os.kill"):
             mock_stdin.readline = fake_readline
             await plugin._read_loop()
 
@@ -227,7 +227,7 @@ class TestNonInteractiveStdin:
         with patch.object(loop, "run_in_executor", side_effect=fake_executor), \
              patch("sys.stdin") as mock_stdin, \
              patch("sys.stdout", stdout or MagicMock()), \
-             patch("corvidae.channels.cli.os.kill") as mock_kill:
+             patch("corvidae_cli.plugin.os.kill") as mock_kill:
             mock_stdin.readline = lambda: next(it)
             mock_stdin.isatty.return_value = isatty
             await plugin._read_loop()
@@ -297,10 +297,10 @@ class TestNonInteractiveStdin:
                 pass
 
     def test_cli_command_requests_exit_on_eof(self):
-        from corvidae.channels.cli import cli_command
+        from corvidae_cli.plugin import cli_command
 
-        with patch("corvidae.channels.cli.Runtime") as runtime_cls, \
-             patch("corvidae.channels.cli.asyncio.run"):
+        with patch("corvidae_cli.plugin.Runtime") as runtime_cls, \
+             patch("corvidae_cli.plugin.asyncio.run"):
             cli_command.main(["--config", "x.yaml"], standalone_mode=False)
         overrides = runtime_cls.call_args.kwargs["overrides"]
         assert overrides["_cli_exit_on_eof"] is True

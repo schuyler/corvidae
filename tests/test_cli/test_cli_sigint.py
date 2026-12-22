@@ -69,7 +69,7 @@ async def test_the_stdin_reader_is_a_daemon_thread_and_stop_is_prompt(monkeypatc
     import os
 
     from corvidae.channel import ChannelRegistry
-    from corvidae.channels.cli import CLIPlugin
+    from corvidae_cli.plugin import CLIPlugin
     from corvidae.hooks import create_plugin_manager, hookimpl
 
     read_end, write_end = os.pipe()

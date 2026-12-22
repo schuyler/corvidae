@@ -65,7 +65,7 @@ class TestServeAndCliDoNotImportAcp:
                 del sys.modules[key]
 
         importlib.import_module("corvidae.commands.serve")
-        importlib.import_module("corvidae.channels.cli")
+        importlib.import_module("corvidae_cli.plugin")
 
         assert "acp" not in sys.modules
 

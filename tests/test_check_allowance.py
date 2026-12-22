@@ -551,7 +551,7 @@ class TestTransportDefaults:
         "module, name",
         [("corvidae.channels.web", "WebPlugin"),
          ("corvidae.channels.acp", "AcpPlugin"),
-         ("corvidae.channels.cli", "CLIPlugin")],
+         ("corvidae_cli.plugin", "CLIPlugin")],
     )
     def test_interactive_transports(self, module, name):
         cls = getattr(pytest.importorskip(module), name)

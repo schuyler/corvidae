@@ -1,5 +1,3 @@
-# corvidae/channels/cli.py
-
 import asyncio
 import logging
 import os
@@ -20,7 +18,7 @@ from corvidae.outbound import (
 from corvidae.runtime import Runtime, run_daemon
 from corvidae.trace import mint_trace_id
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("corvidae.channels.cli")
 
 
 class CLIPlugin(TransportPlugin):

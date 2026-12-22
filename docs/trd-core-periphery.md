@@ -341,7 +341,7 @@ it when a fork starts and clears it at the switch of TRD §7.2.
 ### K9. The CLI can be attached to another channel (§3.1.1)
 
 `CLIPlugin` routes stdin to `cli:local` always
-(`corvidae/channels/cli.py`, `_read_loop`), and `TransportPlugin.owns`
+(`corvidae_cli/plugin.py`, `_read_loop`), and `TransportPlugin.owns`
 matches a transport's own channels only (`corvidae/hooks.py`), so the
 CLI neither reads for a `core:*` channel nor writes to one.
 

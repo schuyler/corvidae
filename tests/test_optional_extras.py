@@ -483,7 +483,13 @@ def _extra_import_names() -> set[str]:
     keys = {k.replace("-", "_") for k in cfg["project"]["optional-dependencies"]} - {"dev"}
     keys -= set(sys.stdlib_module_names) | _tree_local_names()
     keys.add("emoji")
-    return names | keys
+    # A workspace member the root package depends on is in every install, so an
+    # unguarded import of it cannot fail.
+    required = {
+        re.split(r"[ <>=!~;@\[]", dep, maxsplit=1)[0].replace("-", "_")
+        for dep in cfg["project"]["dependencies"]
+    }
+    return (names | keys) - required
 
 
 def _tree_local_names() -> set[str]:

@@ -2159,7 +2159,7 @@ held back for one revision. Nothing is withheld on a lens's say-so.
   `test_r6_a_decline_on_the_revising_turn_sends_nothing_and_clears_the_span` pins.
   Wherever either half is missing — the transports that declare a
   ``check_allowance`` without ``conversational`` (`channels/web.py`,
-  `channels/cli.py`, `channels/acp.py`), a channel no loaded transport claims, or
+  `corvidae_cli/plugin.py`, `channels/acp.py`), a channel no loaded transport claims, or
   an operator who disabled `silence` — `REVISION_STUB_REVISE_ONLY` states the one
   outcome
   that is available, because offering a decline there would either point at an

@@ -126,7 +126,7 @@ def test_builtin_tool_plugins_no_arg_constructor(class_name):
 
 def test_cli_plugin_no_arg_constructor():
     """CLIPlugin() must work with no arguments."""
-    from corvidae.channels.cli import CLIPlugin
+    from corvidae_cli.plugin import CLIPlugin
     plugin = CLIPlugin()
     assert plugin is not None
 
@@ -241,7 +241,7 @@ def test_builtin_tool_plugins_subclass_corvidae_plugin(class_name):
 
 def test_cli_plugin_subclasses_corvidae_plugin():
     from corvidae.hooks import CorvidaePlugin
-    from corvidae.channels.cli import CLIPlugin
+    from corvidae_cli.plugin import CLIPlugin
     assert issubclass(CLIPlugin, CorvidaePlugin), (
         "CLIPlugin must subclass CorvidaePlugin"
     )
@@ -382,7 +382,7 @@ def test_corvidae_entry_points_load_correct_classes():
         "shell_tools": "corvidae.tools:ShellToolPlugin",
         "file_tools": "corvidae.tools:FileToolsPlugin",
         "web_tools": "corvidae.tools:WebToolsPlugin",
-        "cli": "corvidae.channels.cli:CLIPlugin",
+        "cli": "corvidae_cli:CLIPlugin",
         "irc": "corvidae.channels.irc:IRCPlugin",
         "task": "corvidae.task:TaskPlugin",
         "subagent": "corvidae.tools.subagent:SubagentPlugin",

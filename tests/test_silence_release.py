@@ -227,7 +227,7 @@ class TestAcpRelease:
 
 class TestCliRelease:
     async def test_unsent_final_prints_the_prompt_once(self, capsys):
-        from corvidae.channels.cli import CLIPlugin
+        from corvidae_cli.plugin import CLIPlugin
 
         plugin = CLIPlugin()
         plugin._interactive = True
@@ -238,7 +238,7 @@ class TestCliRelease:
         assert capsys.readouterr().out.count("> ") == 1
 
     async def test_sent_final_prints_the_prompt_once_in_kernel_order(self, capsys):
-        from corvidae.channels.cli import CLIPlugin
+        from corvidae_cli.plugin import CLIPlugin
 
         plugin = CLIPlugin()
         plugin._interactive = True
@@ -252,7 +252,7 @@ class TestCliRelease:
     async def test_unsent_final_on_a_channel_cli_does_not_own_prints_nothing(self, capsys):
         """The owns() guard: on_agent_response reaches every transport, and
         CLI is the one whose missing guard would show on a terminal."""
-        from corvidae.channels.cli import CLIPlugin
+        from corvidae_cli.plugin import CLIPlugin
 
         plugin = CLIPlugin()
         plugin._interactive = True

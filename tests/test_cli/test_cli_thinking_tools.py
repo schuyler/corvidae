@@ -7,7 +7,7 @@ import pytest
 from corvidae.channel import ChannelRegistry
 from corvidae.hooks import create_plugin_manager
 from corvidae.outbound import OutboundProgress, OutboundThinking, OutboundToolStatus
-from corvidae.channels.cli import CLIPlugin
+from corvidae_cli.plugin import CLIPlugin
 
 
 # ---------------------------------------------------------------------------

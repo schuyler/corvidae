@@ -195,7 +195,7 @@ _REGISTERED_PLUGIN_CLASSES = [
     "corvidae.tools.ShellToolPlugin",
     "corvidae.tools.FileToolsPlugin",
     "corvidae.tools.WebToolsPlugin",
-    "corvidae.channels.cli.CLIPlugin",
+    "corvidae_cli.plugin.CLIPlugin",
     "corvidae.channels.irc.IRCPlugin",
     "corvidae.task.TaskPlugin",
     "corvidae.tools.subagent.SubagentPlugin",

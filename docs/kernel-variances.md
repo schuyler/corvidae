@@ -12,7 +12,7 @@ command (`commands/redact.py`, `scaffold.py`), or is a helper those import.
 They are plugins.
 
 - `channels/signal.py`, `zulip.py`, `web.py`, `acp.py`, `irc.py`,
-  `webhook.py`, `cli.py`: the transports, with the `registers/` and
+  `webhook.py`: the transports, with the `registers/` and
   `web_static/` files beside them. `webhook.py` imports `web.py`.
 - `channels/split.py`, `channels/stale.py`, `channels/_registers.py`,
   `attachments.py`: helpers transports import. The cognition package's

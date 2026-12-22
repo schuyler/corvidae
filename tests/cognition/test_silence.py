@@ -116,7 +116,7 @@ async def _prompt_pm(config: dict | None = None):
     from corvidae_cognition.silence import SilencePlugin
 
     from corvidae.channels.acp import AcpPlugin
-    from corvidae.channels.cli import CLIPlugin
+    from corvidae_cli.plugin import CLIPlugin
     from corvidae.channels.irc import IRCPlugin
     from corvidae.channels.signal import SignalPlugin
     from corvidae.channels.web import WebPlugin
@@ -393,7 +393,7 @@ async def _tool_pm(mode: str | None = "tool", outcome_log=None, instruction=None
     plus the plugin and the tools it registered, keyed by name."""
     from corvidae_cognition.silence import SilencePlugin
 
-    from corvidae.channels.cli import CLIPlugin
+    from corvidae_cli.plugin import CLIPlugin
     from corvidae.channels.irc import IRCPlugin
     from corvidae.channels.web import WebPlugin
 

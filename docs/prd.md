@@ -559,11 +559,6 @@ The contract every transport meets:
 
 Per transport:
 
-- **CLI**: `cli:local`; stdin line by line; EOF at a terminal ends the
-  session; EOF on a non-TTY under the daemon command stops only the
-  transport, so a service-managed config may keep a `cli:` channel. Banner
-  and prompt print only at a terminal. Tool activity is shown as it
-  happens.
 - **IRC**: channel and private messages, in chunks that fit an IRC line.
   Private messages are off by default or gated by an operator allowlist
   (services-authenticated accounts where the network offers them), because

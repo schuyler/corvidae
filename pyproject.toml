@@ -7,6 +7,7 @@ dependencies = [
     "aiosqlite>=0.19",
     "apluggy @ git+https://github.com/schuyler/apluggy.git@main",
     "click>=8.0",
+    "corvidae-cli",
     "jsonschema>=4.0",
     "ddgs>=9.0",
     "mcp>=2.0",
@@ -106,7 +107,6 @@ alignment = [
 corvidae = "corvidae.main:corvidae"
 
 [project.entry-points."corvidae.commands"]
-cli = "corvidae.channels.cli:cli_command"
 serve = "corvidae.commands.serve:serve_command"
 scaffold = "corvidae.scaffold:scaffold_command"
 redact = "corvidae.commands.redact:redact_command"
@@ -118,7 +118,6 @@ jsonl_log = "corvidae.jsonl_log:JsonlLogPlugin"
 shell_tools = "corvidae.tools:ShellToolPlugin"
 file_tools = "corvidae.tools:FileToolsPlugin"
 web_tools = "corvidae.tools:WebToolsPlugin"
-cli = "corvidae.channels.cli:CLIPlugin"
 irc = "corvidae.channels.irc:IRCPlugin"
 signal = "corvidae.channels.signal:SignalPlugin"
 zulip = "corvidae.channels.zulip:ZulipPlugin"
@@ -218,4 +217,5 @@ corvidae-core-periphery = { workspace = true }
 corvidae-planning = { workspace = true }
 corvidae-whatsapp = { workspace = true }
 corvidae-discord = { workspace = true }
+corvidae-cli = { workspace = true }
 corvidae-alignment = { workspace = true }

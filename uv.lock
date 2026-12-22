@@ -11,6 +11,7 @@ members = [
     "context-panel",
     "corvidae",
     "corvidae-alignment",
+    "corvidae-cli",
     "corvidae-cognition",
     "corvidae-core-periphery",
     "corvidae-discord",
@@ -535,6 +536,7 @@ dependencies = [
     { name = "aiosqlite" },
     { name = "apluggy" },
     { name = "click" },
+    { name = "corvidae-cli" },
     { name = "ddgs" },
     { name = "jsonschema" },
     { name = "mcp" },
@@ -625,6 +627,7 @@ requires-dist = [
     { name = "click", specifier = ">=8.0" },
     { name = "context-panel", marker = "extra == 'context-panel'", editable = "packages/context-panel" },
     { name = "corvidae-alignment", marker = "extra == 'alignment'", editable = "packages/corvidae-alignment" },
+    { name = "corvidae-cli", editable = "packages/corvidae-cli" },
     { name = "corvidae-cognition", extras = ["vec"], marker = "extra == 'cognition'", editable = "packages/corvidae-cognition" },
     { name = "corvidae-core-periphery", marker = "extra == 'core-periphery'", editable = "packages/corvidae-core-periphery" },
     { name = "corvidae-discord", marker = "extra == 'discord'", editable = "packages/corvidae-discord" },
@@ -675,6 +678,21 @@ dependencies = [
 requires-dist = [
     { name = "corvidae", editable = "." },
     { name = "corvidae-cognition", editable = "packages/corvidae-cognition" },
+]
+
+[[package]]
+name = "corvidae-cli"
+version = "0.1.0"
+source = { editable = "packages/corvidae-cli" }
+dependencies = [
+    { name = "click" },
+    { name = "corvidae" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "click", specifier = ">=8.0" },
+    { name = "corvidae", editable = "." },
 ]
 
 [[package]]

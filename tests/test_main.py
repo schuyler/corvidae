@@ -104,9 +104,9 @@ class TestDiscoverCommands:
 
 
 # ---------------------------------------------------------------------------
-# Tests for CLI subcommand: corvidae.channels.cli.cli_command
+# Tests for CLI subcommand: corvidae_cli.plugin.cli_command
 #
-# Patch targets: corvidae.channels.cli.run_daemon
+# Patch targets: corvidae_cli.plugin.run_daemon
 # (run_daemon is imported at module level from corvidae.runtime, so
 # mock.patch can replace the name the command calls.)
 # ---------------------------------------------------------------------------
@@ -116,22 +116,22 @@ class TestCliCommand:
     """cli_command is a click.Command that passes the correct overrides to Runtime."""
 
     def test_cli_command_exists_and_is_click_command(self):
-        """corvidae.channels.cli exposes cli_command as a click.BaseCommand."""
+        """corvidae_cli.plugin exposes cli_command as a click.BaseCommand."""
         import click
-        from corvidae.channels.cli import cli_command
+        from corvidae_cli.plugin import cli_command
 
         assert isinstance(cli_command, click.BaseCommand)
 
     def test_cli_command_name_is_cli(self):
         """cli_command.name is 'cli'."""
-        from corvidae.channels.cli import cli_command
+        from corvidae_cli.plugin import cli_command
 
         assert cli_command.name == "cli"
 
     def test_cli_command_passes_channel_override_to_runtime(self):
         """cli_command instantiates Runtime with channels.cli:local in overrides."""
         from click.testing import CliRunner
-        from corvidae.channels.cli import cli_command
+        from corvidae_cli.plugin import cli_command
 
         captured_overrides: list[dict] = []
 
@@ -143,8 +143,8 @@ class TestCliCommand:
                 pass  # stub — run_daemon is patched below
 
         # run_daemon is patched so no event loop starts.
-        with patch("corvidae.channels.cli.Runtime", _CapturingRuntime), patch(
-            "corvidae.channels.cli.run_daemon", side_effect=lambda runtime: None
+        with patch("corvidae_cli.plugin.Runtime", _CapturingRuntime), patch(
+            "corvidae_cli.plugin.run_daemon", side_effect=lambda runtime: None
         ):
             runner = CliRunner()
             runner.invoke(cli_command, ["--config", "test.yaml"])
@@ -159,7 +159,7 @@ class TestCliCommand:
     def test_cli_command_passes_logging_file_override(self):
         """cli_command passes logging.file override to Runtime."""
         from click.testing import CliRunner
-        from corvidae.channels.cli import cli_command
+        from corvidae_cli.plugin import cli_command
 
         captured_overrides: list[dict] = []
 
@@ -171,8 +171,8 @@ class TestCliCommand:
                 pass
 
         # run_daemon is patched so no event loop starts.
-        with patch("corvidae.channels.cli.Runtime", _CapturingRuntime), patch(
-            "corvidae.channels.cli.run_daemon", side_effect=lambda runtime: None
+        with patch("corvidae_cli.plugin.Runtime", _CapturingRuntime), patch(
+            "corvidae_cli.plugin.run_daemon", side_effect=lambda runtime: None
         ):
             runner = CliRunner()
             runner.invoke(cli_command, [])

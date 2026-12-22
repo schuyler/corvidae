@@ -221,8 +221,8 @@ def _assert_minted(kwargs: dict) -> None:
 class TestTransportCallSites:
     async def test_cli_passes_trace_id(self):
         """O1: the CLI read loop passes a minted trace_id."""
-        from corvidae.channels.cli import CLIPlugin
-        from test_cli_plugin import _make_pm_with_registry
+        from corvidae_cli.plugin import CLIPlugin
+        from test_cli.test_cli_plugin import _make_pm_with_registry
 
         pm, registry = _make_pm_with_registry(transport="cli")
         plugin = CLIPlugin(pm)
@@ -239,7 +239,7 @@ class TestTransportCallSites:
         with patch.object(loop, "run_in_executor", side_effect=fake_executor), \
              patch("sys.stdin") as mock_stdin, \
              patch("sys.stdout"), \
-             patch("corvidae.channels.cli.os.kill"):
+             patch("corvidae_cli.plugin.os.kill"):
             mock_stdin.readline = lambda: next(lines)
             await plugin._read_loop()
 

@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from corvidae.channel import ChannelRegistry
-from corvidae.channels.cli import CLIPlugin
+from corvidae_cli.plugin import CLIPlugin
 from corvidae.hooks import CorvidaePlugin, create_plugin_manager, hookimpl
 from corvidae.outbound import OutboundMessage
 
@@ -50,7 +50,7 @@ async def test_attach_routes_stdin_to_the_attached_channel():
     fake_stdin = MagicMock()
     fake_stdin.isatty.return_value = False  # a pipe, not a terminal
     with patch("sys.stdin", fake_stdin), patch("sys.stdout"), \
-         patch("corvidae.channels.cli.os.kill") as kill:
+         patch("corvidae_cli.plugin.os.kill") as kill:
         await plugin._read_loop()
 
     kill.assert_not_called()  # a non-TTY EOF ends the transport, not the daemon
@@ -133,7 +133,7 @@ async def test_attach_after_the_loop_started_moves_stdin_too():
     plugin._lines.put_nowait("")
 
     with patch("sys.stdin", fake_stdin), patch("sys.stdout"), \
-         patch("corvidae.channels.cli.os.kill"):
+         patch("corvidae_cli.plugin.os.kill"):
         await task
 
     assert [c["channel"] for c in recorder.calls] == [core]
