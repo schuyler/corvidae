@@ -271,7 +271,7 @@ class TestOffer:
 
     async def test_a_subagent_call_is_offered_and_refused(self, env):
         """run_agent_loop's dispatch goes through the Agent's check, with the
-        calling channel and the parent turn's trace. (The subagent and fork
+        calling channel and the parent turn's trace. (The subagent and fork_self
         tools hand it the check: test_subagent.py, test_fork_tool.py.)"""
         plugin, channel, clock, metrics, calls = env
         veto = Veto(Refusal("no shell for subagents here"))

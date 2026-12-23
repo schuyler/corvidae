@@ -1,8 +1,8 @@
-"""Fork tool — a background task that is *me*, fresh and focused.
+"""The ``fork_self`` tool — a background task that is *me*, fresh and focused.
 
 Unlike the subagent (a blank-context task with a generic system prompt) and
-the view fork (``corvidae/fork.py``, a single no-tools KV-prefix call), the
-fork tool runs the multi-turn agent loop with **the agent's own system prompt**
+the view fork (``corvidae/fork.py``, a single no-tools KV-prefix call),
+``fork_self`` runs the multi-turn agent loop with **the agent's own system prompt**
 — my identity, standards, voice — in a **fresh** window (no history from the
 invoking channel), with my query as the first user turn and the full tool set.
 It is "me, before I started writing this": same judgment, a different vantage.
@@ -50,14 +50,14 @@ logger = logging.getLogger(__name__)
 
 
 class ForkToolPlugin(CorvidaePlugin):
-    """Registers the ``fork`` tool: a background task that is me, fresh.
+    """Registers the ``fork_self`` tool: a background task that is me, fresh.
 
     Mirrors SubagentPlugin, but the system prompt is the agent's own identity
     (via ``Agent.channel_system_prompt``), not a generic subagent prompt. The
-    fork runs the subagent's multi-turn loop with the full tool set (minus the
-    fork tool itself; nesting is bounded by tools.max_agent_depth) and is enqueued as a background
-    Task; its result arrives as a notification on the calling channel
-    (TaskPlugin -> on_notify -> Agent).
+    run uses the subagent's multi-turn loop with the full tool set (minus
+    ``fork_self`` itself; nesting is bounded by tools.max_agent_depth) and is
+    enqueued as a background Task; its result arrives as a notification on
+    the calling channel (TaskPlugin -> on_notify -> Agent).
 
     Depends on "llm" (shared client), "tools" (registry), and "agent"
     (the system prompt).
@@ -77,7 +77,7 @@ class ForkToolPlugin(CorvidaePlugin):
 
     @hookimpl
     def register_llm_stages(self, stages: dict[str, str]) -> None:
-        stages["fork"] = "chat"
+        stages["fork_self"] = "chat"
 
     @hookimpl
     def register_tools(self, tool_registry: list) -> None:
@@ -85,10 +85,10 @@ class ForkToolPlugin(CorvidaePlugin):
 
         plugin = self  # captured by closure
 
-        async def fork(task: str, _ctx: ToolContext) -> str:
+        async def fork_self(task: str, _ctx: ToolContext) -> str:
             """Fork a fresh instance of me to work a task in the background.
 
-            Unlike the subagent (a blank agent), the fork runs with my own
+            Unlike the subagent (a blank agent), fork_self runs with my own
             system prompt — my identity and standards — in a fresh context, so
             it has my judgment with fresh eyes. Use it for focused second-
             opinion work: reviewing a draft, fact-checking claims, re-deriving
@@ -96,7 +96,7 @@ class ForkToolPlugin(CorvidaePlugin):
             """
             return await plugin._launch(task, _ctx)
 
-        tool_registry.append(Tool.from_function(fork))
+        tool_registry.append(Tool.from_function(fork_self))
 
     async def _launch(self, task: str, ctx: ToolContext) -> str:
         """Build and enqueue a Task that runs a fork (me, fresh) loop.
@@ -124,14 +124,14 @@ class ForkToolPlugin(CorvidaePlugin):
         agent = get_dependency(self.pm, "agent", Agent)
         my_prompt = await agent.channel_system_prompt(channel)
 
-        # The full tool set, minus the fork tool itself (nesting is bounded by depth) and
+        # The full tool set, minus fork_self itself (nesting is bounded by depth) and
         # minus any the calling channel has disabled.
         from corvidae.tool_policy import disabled_on
         from corvidae.tool_collection import ToolCollectionPlugin
         from corvidae.llm_plugin import LLMPlugin
 
         tools_plugin = get_dependency(self.pm, "tools", ToolCollectionPlugin)
-        registry = tools_plugin.get_registry().exclude("fork", *disabled_on(channel))
+        registry = tools_plugin.get_registry().exclude("fork_self", *disabled_on(channel))
         max_result_chars = tools_plugin.max_result_chars
         call_timeouts = tools_plugin.call_timeouts
         max_agent_depth = getattr(
@@ -148,7 +148,7 @@ class ForkToolPlugin(CorvidaePlugin):
         refusal = await offer_work(
             self.pm,
             channel=channel,
-            kind="fork",
+            kind="fork_self",
             source_channel=channel.id,
             trace_id=attr.get("trace_id"),
             annotations=attr.get("annotations") or {},
@@ -158,9 +158,9 @@ class ForkToolPlugin(CorvidaePlugin):
         tools_dict = registry.as_dict()
         tool_schemas = registry.schemas()
 
-        # The shared fork-stage client from LLMPlugin (do NOT call start/stop).
+        # The shared fork_self-stage client from LLMPlugin (do NOT call start/stop).
         llm = get_dependency(self.pm, "llm", LLMPlugin)
-        client = llm.get_client("fork")
+        client = llm.get_client("fork_self")
 
         # Fresh window: my prompt + the task. No channel history.
         messages = [
@@ -169,9 +169,9 @@ class ForkToolPlugin(CorvidaePlugin):
         ]
 
         async def work():
-            # Attribute the fork's LLM calls to the fork stage.
+            # Attribute the run's LLM calls to the fork_self stage.
             attribution_token = set_attribution(
-                stage="fork", channel_id=channel.id, agent_depth=depth
+                stage="fork_self", channel_id=channel.id, agent_depth=depth
             )
             try:
                 # A fork takes the channel's key even when a subagent spawned

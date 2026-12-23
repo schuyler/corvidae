@@ -474,10 +474,10 @@ channel. The rest of the daemon keeps its tools, the channel's schemas
 never show the disabled ones, dispatch refuses them even when the model
 names one anyway, and a `subagent` launched from that channel inherits
 the restriction. A nested background agent runs with the spawning
-channel's tool set (a nested `fork` carries the window's identity prompt;
+channel's tool set (a nested `fork_self` carries the window's identity prompt;
 a nested `subagent` keeps its persona-neutral prompt, PRD §3.5.7), and
 `tools.max_agent_depth` (default 2) is what bounds how far one may spawn
-another: a chain of subagents and forks is refused at that depth, which caps
+another: a chain of `subagent` and `fork_self` runs is refused at that depth, which caps
 how many fresh task budgets one chain can start. Cheap wins beyond that: make the dangerous tools opt-in rather than
 opt-out, deny private address ranges and non-HTTP schemes in `web_fetch`,
 root the file tools in a directory, and have `agent.yaml` and the prompt
@@ -632,7 +632,7 @@ unfenced on reload. Unfenced today:
 `search_memory` results, which are the agent's own record summaries but can
 paraphrase text that was untrusted when it first arrived; and the results
 inside a subagent's own loop, which reach the subagent's model with no frame.
-The final report of a `subagent` or `fork` reaches the main model as a
+The final report of a `subagent` or `fork_self` reaches the main model as a
 notification, under the notification header and inside the payload fence. The
 header names the spill source for a read-back when the log
 still holds the row that cut it (#576), cleaned like any header value, and
@@ -2022,14 +2022,14 @@ Four things are new.
 
 Nothing bounded how much work one turn could start or how many messages a
 channel could hold. A looping turn, or an injected instruction, could call
-`subagent`, `fork` or `notify_other_channel` repeatedly and fill the
+`subagent`, `fork_self` or `notify_other_channel` repeatedly and fill the
 TaskQueue and other channels' queues, and a sender could pile messages onto
 one channel without limit, each one a turn's worth of compute (see finding 14).
 
 The kernel now offers internal work to plugins before it starts
 (`should_start_work`, PRD §3.1 item 20), and `LimitsPlugin` (`core-periphery`
 extra) answers it. It bounds two things: the internal work waiting across
-all channels, by refusing new `subagent`, `fork` and `notify_other_channel` work
+all channels, by refusing new `subagent`, `fork_self` and `notify_other_channel` work
 at `limits.max_waiting`, and the messages one channel may have waiting, by
 rejecting at `should_process_message` at `limits.inbound_per_channel`.
 
@@ -2087,7 +2087,7 @@ a flood that provokes fan-out still meets the ceiling.
 Critique used to judge only user and reminder turns. It now judges every
 main-loop turn that has a trace (PRD §3.7 Critique 3): heartbeat turns,
 turns a notification started (`webhook:*`, GitHub events, `rss:*`,
-`restart`, `inotify`, notes from other channels), subagent and fork results
+`restart`, `inotify`, notes from other channels), `subagent` and `fork_self` results
 landing in the launcher's window, and corrections. Two routes are new:
 
 - **Notification text reaches the critics.** On a notification turn the
@@ -2216,7 +2216,7 @@ new reach for code, because the code was already installed and trusted
 ### 29. `should_execute_tool`: plugins see and can refuse every tool call (#148)
 
 The kernel now offers every dispatched tool call to a veto hook before it
-runs: the main turn's, a subagent's and the fork tool's. This is a new place
+runs: the main turn's, a subagent's and `fork_self`'s. This is a new place
 where untrusted text arrives, and a new way to stop a tool. It is not a new
 trust boundary. Plugin code was already trusted (principle 9), and the hook
 lets a plugin narrow what a call can do, never widen it.

@@ -311,7 +311,7 @@ class SubagentPlugin(CorvidaePlugin):
             tools_plugin, "max_agent_depth", DEFAULT_MAX_AGENT_DEPTH
         )
         # Nesting is bounded by the kernel, not by excluding this tool from the
-        # set: a subagent may spawn a fork, and a fork may spawn a subagent,
+        # set: a subagent may spawn fork_self, and fork_self may spawn a subagent,
         # up to tools.max_agent_depth (#816).
         depth = next_agent_depth(max_agent_depth)
         if depth is None:

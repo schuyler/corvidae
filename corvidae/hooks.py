@@ -1203,7 +1203,7 @@ class AgentSpec:
         Grammar class: veto (broadcast; the first WorkRefusal wins).
 
         Called by the tool that starts work, before it enqueues anything:
-        ``subagent`` (kind "task"), ``fork`` (kind "fork") and
+        ``subagent`` (kind "task"), ``fork_self`` (kind "fork_self") and
         ``notify_other_channel`` (kind "note"), through
         ``corvidae.admission.offer_work``, which calls each implementation
         itself so one failure cannot discard its siblings' verdicts. Return a
@@ -1223,7 +1223,7 @@ class AgentSpec:
 
         Args:
             channel: The channel whose queue the work would land on.
-            kind: "task", "fork" or "note".
+            kind: "task", "fork_self" or "note".
             source_channel: Id of the channel the work comes from, if any.
             trace_id: The starting turn's trace id, if any.
             annotations: The starting turn's annotations.
@@ -1300,7 +1300,7 @@ class AgentSpec:
 
         Grammar class: veto (broadcast; resolved with resolve_reject_wins).
 
-        Offered for every dispatched call, a subagent's and the fork tool's
+        Offered for every dispatched call, a subagent's and ``fork_self``'s
         included, once its arguments have parsed and validated against the
         tool's schema, and before it runs. Return a ``Refusal(reason)`` to
         refuse (a bare ``False`` refuses too, but gives no reason), None for no
@@ -1326,7 +1326,7 @@ class AgentSpec:
         catches an impl that re-declares one with a default.
 
         Args:
-            channel: The calling channel (a subagent's or fork tool's calls
+            channel: The calling channel (a subagent's or ``fork_self``'s calls
                 carry the channel that started it).
             tool_name: The tool being called.
             arguments: The call's arguments, validated against the tool's

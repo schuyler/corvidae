@@ -1,7 +1,7 @@
 """LimitsPlugin: bounds on waiting work and inbound messages (issue #1050).
 
-``limits.max_waiting`` refuses new internal work (a subagent, a fork, a note
-to another channel) once the accepted, unfinished internal work across all
+``limits.max_waiting`` refuses new internal work (a subagent, a
+``fork_self`` run, a note to another channel) once the accepted, unfinished internal work across all
 channels reaches the ceiling; messages from users are bounded per channel
 instead and never count toward it (#1052). Results of work already started
 are never refused.

@@ -5,7 +5,7 @@ Covers the kernel half of the acceptance criteria in
 attribution field (AC1, AC2), propagation into TaskQueue workers (AC3), the
 unleased warning (AC4, AC5), the usage_log column and the on_metrics tag
 (AC6, AC7), and the kernel call sites of the AC8 sweep (turn, Agent.fork,
-compaction, the fork and subagent tools). The cognition call sites live in
+compaction, the fork_self and subagent tools). The cognition call sites live in
 tests/cognition/test_lease_scopes.py (base-suite tests must not import
 corvidae_cognition) and the vision one in packages/corvidae-vision/tests.
 
@@ -50,7 +50,7 @@ from corvidae.task import Task
 STAGES = {
     "compaction": "chat",
     "subagent": "chat",
-    "fork": "chat",
+    "fork_self": "chat",
     "consolidation": "chat",
     "appraisal": "chat",
 }
@@ -561,7 +561,7 @@ async def test_compaction_view_fallback_is_keyed_by_channel(
 
 
 async def install_spawn_tools(stack: Stack) -> None:
-    """Register the real subagent and fork tools, and make them the Agent's
+    """Register the real subagent and fork_self tools, and make them the Agent's
     tool set, so a scripted model can call them."""
     from corvidae.tool import ToolRegistry
     from corvidae.tool_collection import ToolCollectionPlugin
@@ -600,13 +600,13 @@ def script_tool_calls(stack: Stack) -> None:
         if last.get("role") != "user":
             return _make_text_response("ok")
         if TURN_SPAWNS_FORK in text:
-            call = _make_tool_call("c-fork", "fork", {"task": "review it"})
+            call = _make_tool_call("c-fork", "fork_self", {"task": "review it"})
         elif TURN_SPAWNS_SUBAGENT in text:
             call = _make_tool_call(
                 "c-sub", "subagent", {"instructions": SUBAGENT_SPAWNS_FORK, "description": "nested"}
             )
         elif SUBAGENT_SPAWNS_FORK in text:
-            call = _make_tool_call("c-nested-fork", "fork", {"task": "review it"})
+            call = _make_tool_call("c-nested-fork", "fork_self", {"task": "review it"})
         else:
             return _make_text_response("ok")
         return _make_tool_call_response([call])
@@ -629,7 +629,7 @@ def subagent_task_id(stack: Stack) -> str:
 async def test_fork_tool_from_turn_is_keyed_by_channel(
     stack: Stack, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """AC8: the fork tool's loop, run from a turn, carries the channel id."""
+    """AC8: the fork_self tool's loop, run from a turn, carries the channel id."""
     caplog.set_level(logging.WARNING)
     await install_spawn_tools(stack)
     script_tool_calls(stack)
@@ -638,14 +638,14 @@ async def test_fork_tool_from_turn_is_keyed_by_channel(
     await settle(stack)
 
     rows = await usage_rows(stack.db)
-    assert keys_of(rows, "fork") == [stack.channel.id]
+    assert keys_of(rows, "fork_self") == [stack.channel.id]
     assert loud_unleased_records(caplog) == []
 
 
 async def test_fork_tool_from_subagent_is_keyed_by_channel_not_subagent(
     stack: Stack, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """AC8: the fork tool, run from inside a subagent, carries the channel id,
+    """AC8: the fork_self tool, run from inside a subagent, carries the channel id,
     not subagent:<id>; the subagent's own calls carry subagent:<id>."""
     caplog.set_level(logging.WARNING)
     await install_spawn_tools(stack)
@@ -655,7 +655,7 @@ async def test_fork_tool_from_subagent_is_keyed_by_channel_not_subagent(
     await settle(stack)
 
     rows = await usage_rows(stack.db)
-    assert keys_of(rows, "fork") == [stack.channel.id]
+    assert keys_of(rows, "fork_self") == [stack.channel.id]
     assert set(keys_of(rows, "subagent")) == {f"subagent:{subagent_task_id(stack)}"}
     assert loud_unleased_records(caplog) == []
 

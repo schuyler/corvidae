@@ -72,7 +72,7 @@ def agent_depth() -> int:
 def next_agent_depth(max_depth: int) -> int | None:
     """The depth a newly spawned background agent runs at, or None at the limit.
 
-    Every spawning tool (subagent, fork, and anything added later) asks this
+    Every spawning tool (subagent, fork_self, and anything added later) asks this
     before it builds a Task, so nesting is bounded by one kernel rule instead
     of a per-tool exclusion list.
     """

@@ -136,7 +136,7 @@ package's `pyproject.toml`, and CI gains a job as
 |---|---|
 | `heartbeat` (cognition) | Must not be loaded. If it is, `core.on_init` aborts startup with `Config error: core_periphery is configured and the heartbeat plugin is loaded — add "heartbeat" to plugins.disabled in agent.yaml`. Its trigger and diff logic move to a shared module that both import (TRD §5.3). |
 | `subagent` (kernel tool) | Becomes the task-bound peripheral, extended (TRD §6.6). |
-| `fork` tool (kernel) | Unchanged but for its call to the admission seam (K1). It starts from a fresh window (`corvidae/tools/fork_tool.py`), so it is neither of §3.5's two forks. |
+| `fork_self` tool (kernel) | Unchanged but for its call to the admission seam (K1). It starts from a fresh window (`corvidae/tools/fork_tool.py`), so it is neither of §3.5's two forks. |
 | cross-channel-send | Optional. `notify_other_channel` calls the admission seam and carries the chain (TRD §9.3). |
 | `goals`, `memory`, `critique`, `appraisal`, `outcome_log` | Changed: TRD §6.4 (`outcome_log`), §10.1 (`goals`), §10.3 (the rest). |
 
@@ -164,7 +164,7 @@ class WorkRefusal:
 async def should_start_work(
     self,
     channel: Channel,          # the queue the work would land on
-    kind: str,                 # "task" | "fork" | "instruction" | "escalation" | "note"
+    kind: str,                 # "task" | "fork_self" | "instruction" | "escalation" | "note"
     source_channel: str | None,
     trace_id: str | None,
     annotations: dict,
@@ -173,7 +173,7 @@ async def should_start_work(
 ```
 
 - **Who calls it.** The tool that starts the work, before it enqueues
-  anything: `subagent`, `fork`, the strategy's `escalate`, `instruct`
+  anything: `subagent`, `fork_self`, the strategy's `escalate`, `instruct`
   and `fork_context`, and `notify_other_channel`. The Task that carries
   an ordinary tool call (base §3.1.2) is not offered.
 - **What is never offered.** The result of work already started: a
@@ -193,7 +193,7 @@ async def should_start_work(
   of accepted items not yet finished, per channel id: items queued on
   the channel's queue, the item in flight, and tasks queued or running
   on the TaskQueue that the channel started (owner, 2026-11-17: a
-  subagent or fork sits on the TaskQueue until it finishes, and its
+  subagent or `fork_self` run sits on the TaskQueue until it finishes, and its
   result can never be refused, so a count of channel queues alone never
   sees fan-out from one turn). It reads the queues until #318 lands and
   the write-ahead log after.
@@ -333,7 +333,7 @@ lets a plugin name another key. A fork channel would always lease as
 itself, never under its parent's key.
 
 `Channel.lease_key: str | None`. When it is set, the Agent uses it in
-place of the channel's id at both sites, as does the kernel `fork` tool
+place of the channel's id at both sites, as does the kernel `fork_self` tool
 at its own (`corvidae/tools/fork_tool.py`), and reads it at each model
 call, so a change takes effect at the channel's next call. `forks` sets
 it when a fork starts and clears it at the switch of TRD §7.2.

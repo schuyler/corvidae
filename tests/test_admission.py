@@ -334,7 +334,7 @@ class TestWaitingWork:
 
 
 # ---------------------------------------------------------------------------
-# Callers: subagent and fork
+# Callers: subagent and fork_self
 # ---------------------------------------------------------------------------
 
 _LLM_CONFIG = {
@@ -393,13 +393,13 @@ class TestCallersOffer:
         task_queue.enqueue.assert_not_awaited()
         assert [(o["kind"], o["channel"]) for o in gate.offers] == [("task", channel)]
 
-    async def test_fork_refused_returns_text_and_enqueues_nothing(self):
-        """A refusal is fork's result; nothing is enqueued; the offer is
-        kind "fork" on the calling channel."""
+    async def test_fork_self_refused_returns_text_and_enqueues_nothing(self):
+        """A refusal is fork_self's result; nothing is enqueued; the offer is
+        kind "fork_self" on the calling channel."""
         from corvidae.agent import Agent
         from corvidae.tools.fork_tool import ForkToolPlugin
 
-        pm = _base_pm("fork")
+        pm = _base_pm("fork_self")
         mock_agent = Agent.__new__(Agent)
         mock_agent.channel_system_prompt = AsyncMock(return_value="I am Lex.")
         pm.register(mock_agent, name="agent")
@@ -414,4 +414,4 @@ class TestCallersOffer:
 
         assert result == "Not started: limits.max_waiting reached — wait"
         task_queue.enqueue.assert_not_awaited()
-        assert [(o["kind"], o["channel"]) for o in gate.offers] == [("fork", channel)]
+        assert [(o["kind"], o["channel"]) for o in gate.offers] == [("fork_self", channel)]

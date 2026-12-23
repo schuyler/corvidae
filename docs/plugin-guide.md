@@ -509,11 +509,11 @@ guidance:
 |------|------|------|
 | `on_message(channel, sender: str, text: str, trace_id: str)` | async broadcast | Inbound message arrives; the transport mints and passes the id (see [Traces](#traces)) |
 | `should_process_message(channel, sender: str, text: str, trace_id: str \| None)` | async broadcast, reject-wins | Gate: decide whether to process a message. Return False to reject, True to accept, None for no opinion. |
-| `should_start_work(channel, kind: str, source_channel: str \| None, trace_id: str \| None, annotations: dict)` | async or sync, called by `offer_work`, first `WorkRefusal` wins | Gate on internal work about to start (`subagent` kind `task`, `fork` kind `fork`, `notify_other_channel` kind `note`). Return a `corvidae.admission.WorkRefusal(limit, remedy)` to refuse, anything else for no opinion. See [Refusing internal work](#refusing-internal-work). |
+| `should_start_work(channel, kind: str, source_channel: str \| None, trace_id: str \| None, annotations: dict)` | async or sync, called by `offer_work`, first `WorkRefusal` wins | Gate on internal work about to start (`subagent` kind `task`, `fork_self` kind `fork_self`, `notify_other_channel` kind `note`). Return a `corvidae.admission.WorkRefusal(limit, remedy)` to refuse, anything else for no opinion. See [Refusing internal work](#refusing-internal-work). |
 | `on_message_admitted(channel, trace_id: str, sender: str, text: str)` | async broadcast | After should_process_message admits a USER message |
 | `on_message_rejected(channel, trace_id: str, sender: str, text: str)` | async broadcast | After should_process_message vetoes a USER message |
 | `should_send_response(channel, text: str, emission: str, trace_id: str \| None, annotations: dict)` | async broadcast, reject-wins | Outbound gate, before each emission (`final`, `progress`, `thinking`, `error`). Return False or a `Refusal(reason)` to withhold, None for no opinion. The `final` firing waits no longer than the channel's check allowance. See [Output gating](#output-gating). |
-| `should_execute_tool(channel, tool_name: str, arguments: dict, trace_id: str \| None)` | async broadcast, reject-wins | Before each tool call runs, on every dispatch path (a subagent's and the fork tool's included). Return a `Refusal(reason)` to refuse, None for no opinion. Waits no longer than the channel's check allowance. See [Refusing a tool call](#refusing-a-tool-call). |
+| `should_execute_tool(channel, tool_name: str, arguments: dict, trace_id: str \| None)` | async broadcast, reject-wins | Before each tool call runs, on every dispatch path (a subagent's and `fork_self`'s included). Return a `Refusal(reason)` to refuse, None for no opinion. Waits no longer than the channel's check allowance. See [Refusing a tool call](#refusing-a-tool-call). |
 | `on_message_persisted(channel, trace_id: str, rowid: int \| None, text: str, annotations: dict)` | async broadcast | After the trace-originating message is persisted to the database. Fires once per originating item regardless of persistence outcome (`rowid` may be None). |
 | `send(channel, event: Outbound)` | async broadcast | Outbound delivery: `event` is an `OutboundMessage`, `OutboundThinking`, `OutboundToolStatus` or `OutboundProgress` (`corvidae/outbound.py`). Transports receive it through `TransportPlugin` (see [Writing a transport](#writing-a-transport)). A non-transport plugin may implement `send` to observe every channel's events, as the context panel does |
 | `on_notify(channel, source: str, text: str, tool_call_id: str \| None, annotations: dict \| None)` | async broadcast | Notification injected into channel |
@@ -672,14 +672,14 @@ with lease_scope(f"myplugin:digest:{run_id}"):   # one key per run
 With no key, `lease_scope()` inherits the enclosing scope's key. With a
 key it overrides, and on exit restores the parent's key. Contextvars carry
 it into tasks, so a task started inside a scope belongs to it. Two kinds
-of work open their own scope instead: forks (`Agent.fork` and the `fork`
+of work open their own scope instead: forks (`Agent.fork` and the `fork_self`
 tool always run under the channel id, whatever key the caller holds) and
 subagent runs (`subagent:<task_id>`).
 
 Three key formats:
 
 - the channel id, for channel work: the turn, its forks (appraisal,
-  critique, and the consolidation fork at compaction), and the `fork` tool;
+  critique, and the consolidation fork at compaction), and the `fork_self` tool;
 - `subagent:<task_id>` for a subagent run;
 - `<plugin>:<process tag>:<UID>` for work a plugin owns, such as
   `memory:consolidation:<channel id>:<id>` for catch-up consolidation
@@ -695,7 +695,7 @@ Three key formats:
   run; no in-tree sink aggregates by tag today (#366 should account for it).
 
 Five built-in sites open a scope: the channel turn, `Agent.fork`,
-the subagent `work()`, the `fork` tool's `work()` and
+the subagent `work()`, the `fork_self` tool's `work()` and
 `MemoryPlugin._consolidate_range`. Everything else, vision included,
 inherits the caller's key. A plugin must open its own scope when it makes
 model calls outside a channel turn (a timer, a background loop, a startup
@@ -1800,7 +1800,7 @@ class FilterPlugin(CorvidaePlugin):
 
 `should_start_work` is the gate for work the agent starts itself, as
 `should_process_message` is for work a sender starts. `subagent` (kind
-`task`), `fork` (kind `fork`) and `notify_other_channel` (kind `note`) offer
+`task`), `fork_self` (kind `fork_self`) and `notify_other_channel` (kind `note`) offer
 their work before they enqueue anything; `channel` is the queue it would land
 on and `source_channel` where it comes from. Return a `WorkRefusal` to
 refuse:
@@ -2168,7 +2168,7 @@ If you write a transport with history replay, skip `message_type == "unsent"` ro
 
 ## Refusing a tool call
 
-`should_execute_tool(channel, tool_name, arguments, trace_id)` (#148) is offered every tool call before it runs: the main turn's, a subagent's and the fork tool's. `arguments` has already validated against the tool's schema, so a call with bad arguments never reaches you. `channel` is the calling channel; a subagent's calls carry the channel that started it. Return `corvidae.hooks.Refusal(reason)` to refuse, None for no opinion. A bare `False` refuses too, but the model is told no reason was given.
+`should_execute_tool(channel, tool_name, arguments, trace_id)` (#148) is offered every tool call before it runs: the main turn's, a subagent's and `fork_self`'s. `arguments` has already validated against the tool's schema, so a call with bad arguments never reaches you. `channel` is the calling channel; a subagent's calls carry the channel that started it. Return `corvidae.hooks.Refusal(reason)` to refuse, None for no opinion. A bare `False` refuses too, but the model is told no reason was given.
 
 Any refusal wins. The call does not run, and the model gets `Error: tool '<name>' was refused before it ran: <your reason>. It did not run. Don't retry it unchanged; use another approach, or ask the user.` as its result, so the turn goes on. Write `reason` for the model: say what you found and what would be allowed instead.
 

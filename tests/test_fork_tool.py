@@ -1,7 +1,7 @@
 """Tests for corvidae.tools.fork_tool — ForkToolPlugin.
 
-The fork tool is the subagent pattern with one load-bearing difference: the
-system prompt is the agent's own identity (``Agent.channel_system_prompt``),
+The ``fork_self`` tool is the subagent pattern with one load-bearing difference:
+the system prompt is the agent's own identity (``Agent.channel_system_prompt``),
 not a generic subagent prompt. These tests verify that, plus the shared
 subagent machinery (registration, launch, tool exclusion, LLM stage).
 """
@@ -48,7 +48,7 @@ def _make_pm_with_agent(*tool_names: str):
 
     mock_llm = LLMPlugin(pm)
     mock_llm._stages = dict(KERNEL_LLM_STAGES)
-    mock_llm._stages["fork"] = "chat"
+    mock_llm._stages["fork_self"] = "chat"
     mock_llm._clients["main"] = MagicMock(name="main")
     stub_llm_config(mock_llm)
     pm.register(mock_llm, name="llm")
@@ -77,7 +77,7 @@ def _make_pm_with_agent(*tool_names: str):
 async def _make_started_plugin(config=None) -> ForkToolPlugin:
     if config is None:
         config = BASE_CONFIG
-    pm, _ = _make_pm_with_agent("shell", "fork")
+    pm, _ = _make_pm_with_agent("shell", "fork_self")
     plugin = ForkToolPlugin(pm)
     await plugin.on_start(config=config)
     return plugin
@@ -89,8 +89,7 @@ class TestToolRegistration:
         plugin = ForkToolPlugin(pm)
         tool_list = []
         plugin.register_tools(tool_registry=tool_list)
-        tool_names = [t.name for t in tool_list]
-        assert "fork" in tool_names
+        assert [t.name for t in tool_list] == ["fork_self"]
 
     async def test_register_tools_appends_tool_instances(self):
         pm = create_plugin_manager()
@@ -102,10 +101,29 @@ class TestToolRegistration:
             assert isinstance(item, Tool)
 
 
+class TestEntryPoint:
+    def test_plugins_disabled_fork_self_leaves_the_tool_out(self):
+        """``plugins.disabled: [fork_self]`` keeps the plugin that registers the
+        tool from loading."""
+        from importlib.metadata import entry_points
+
+        from corvidae.plugin_loader import parse_plugins_section, plan_plugins
+
+        eps = list(entry_points(group="corvidae"))
+
+        def planned(disabled: list[str]) -> list[str]:
+            cfg = parse_plugins_section({"plugins": {"disabled": disabled}})
+            return [e.ep.value for e in plan_plugins(eps, cfg, frozenset())]
+
+        target = "corvidae.tools.fork_tool:ForkToolPlugin"
+        assert target in planned([])
+        assert target not in planned(["fork_self"])
+
+
 class TestLLMStage:
     async def test_fork_registers_its_stage_as_chat(self):
         plugin = ForkToolPlugin(create_plugin_manager())
-        assert collect_llm_stages(plugin, "fork") == {"fork": "chat"}
+        assert collect_llm_stages(plugin, "fork_self") == {"fork_self": "chat"}
 
 
 class TestSystemPrompt:
@@ -183,8 +201,8 @@ class TestSystemPrompt:
 
 
 class TestToolExclusion:
-    async def test_work_excludes_fork_from_tool_registry(self):
-        """The tool registry passed to run_agent_loop does not contain 'fork'."""
+    async def test_work_excludes_fork_self_from_tool_registry(self):
+        """The tool registry passed to run_agent_loop does not contain 'fork_self'."""
         plugin = await _make_started_plugin()
         channel = _make_channel()
         task_queue = MagicMock(spec=TaskQueue)
@@ -203,8 +221,8 @@ class TestToolExclusion:
             enqueued_task = task_queue.enqueue.call_args[0][0]
             await enqueued_task.work()
 
-        assert "fork" not in captured_tools, (
-            "fork must not appear in the tool registry passed to run_agent_loop "
+        assert "fork_self" not in captured_tools, (
+            "fork_self must not appear in the tool registry passed to run_agent_loop "
             "(no recursion)"
         )
         assert "shell" in captured_tools, (
@@ -212,7 +230,7 @@ class TestToolExclusion:
         )
 
     async def test_work_hands_run_agent_loop_the_agents_tool_check(self):
-        """Every call the fork tool's loop dispatches is offered to
+        """Every call fork_self's loop dispatches is offered to
         should_execute_tool (#148, PRD §3.5.12): work() passes the Agent's
         check_tool_call."""
         plugin = await _make_started_plugin()
@@ -271,8 +289,8 @@ class TestLaunch:
         enqueued_task = task_queue.enqueue.call_args[0][0]
         assert enqueued_task.task_id in result
 
-    async def test_launch_asks_for_the_fork_stage(self):
-        """The fork call site requests the 'fork' stage client."""
+    async def test_launch_asks_for_the_fork_self_stage(self):
+        """The call site requests the 'fork_self' stage client."""
         plugin = await _make_started_plugin()
         llm_plugin = plugin.pm.get_plugin("llm")
         llm_plugin.get_client = MagicMock(side_effect=llm_plugin.get_client)
@@ -281,7 +299,7 @@ class TestLaunch:
         ctx = ToolContext(channel=_make_channel(), tool_call_id="call-stage-01",
                           task_queue=task_queue)
         await plugin._launch("task", ctx)
-        llm_plugin.get_client.assert_called_once_with("fork")
+        llm_plugin.get_client.assert_called_once_with("fork_self")
 
 
 async def _async_done() -> str:

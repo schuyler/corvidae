@@ -1,7 +1,7 @@
-"""A ``subagent`` or ``fork`` tool's background result reaches the calling model (#1498).
+"""A ``subagent`` or ``fork_self`` tool's background result reaches the calling model (#1498).
 
 The real path: a real ``Agent``, ``TaskPlugin``, ``LLMPlugin`` and the real
-``subagent`` and ``fork`` tools, with only the HTTP session faked
+``subagent`` and ``fork_self`` tools, with only the HTTP session faked
 (``tests/test_lease_integration.py``). The model call the result starts ends
 on the result row, so "the next model call sees the result" is asserted on
 the last message of a call that starts after the background task finishes.
@@ -31,10 +31,10 @@ TOOLS = pytest.mark.parametrize(
     ("tool", "args"),
     [
         pytest.param("subagent", {"instructions": WORK, "description": "bg"}, id="subagent"),
-        pytest.param("fork", {"task": WORK}, id="fork"),
+        pytest.param("fork_self", {"task": WORK}, id="fork_self"),
     ],
 )
-CONFIRMATION = {"subagent": "Subagent task ", "fork": "Fork task "}
+CONFIRMATION = {"subagent": "Subagent task ", "fork_self": "Fork task "}
 
 
 def launch(tool: str, args: dict) -> dict:

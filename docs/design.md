@@ -199,7 +199,7 @@ Text that reaches a channel without being a message or a tool result (a late che
 
 **Not kept across a restart.** Held text is in memory only (#318). `on_stop` logs one WARNING per channel naming the count and sources it will lose.
 
-**A late finding about a launched channel.** A subagent or fork is a `Task` whose `channel` is the launching channel, its tool checks run with that channel, and it never runs a turn of its own, so a late finding is already held for the launcher. No launched channel that will not run again exists in the tree, so nothing more is built; a future transport that creates one inherits the requirement that a late finding goes to the launcher and that other held entries for it are dropped with a WARNING.
+**A late finding about a launched channel.** A subagent or `fork_self` run is a `Task` whose `channel` is the launching channel, its tool checks run with that channel, and it never runs a turn of its own, so a late finding is already held for the launcher. No launched channel that will not run again exists in the tree, so nothing more is built; a future transport that creates one inherits the requirement that a late finding goes to the launcher and that other held entries for it are dropped with a WARNING.
 
 ### The funnel and `ponder`
 
@@ -272,13 +272,13 @@ owner's plugin name after the prefix.
 | `on_idle` | broadcast, awaited | the Agent's idle tick, once every `daemon.idle_interval` seconds while no channel has an item queued or in flight (tool calls may still be running); no arguments ([The idle tick](#the-idle-tick-on_idle)). `MemoryPlugin`, `HeartbeatPlugin`, `CacheWarmPlugin` and `MarkdownRecallPlugin` implement it |
 | `should_process_message` | broadcast / resolve_reject_wins | `on_message`, before enqueue, carrying the transport-minted `trace_id`; no kernel implementation (`LimitsPlugin`, `core-periphery` extra, rejects at `limits.inbound_per_channel`); None from empty broadcast allows all messages |
 | `should_send_response` | broadcast / resolve_reject_wins | the [output gate](#the-output-gate): before each outbound emission, with `emission` in `final`, `progress`, `thinking`, `error` and the item's `trace_id` and `annotations`; a veto of `final` stores the row as `UNSENT`; the `final` firing runs under the channel's [check allowance](#the-check-allowance), so a raising implementation there is no opinion and its siblings' verdicts stand; `CritiquePlugin` vetoes a critique-origin `final` that is exactly `NO_REPLY` and, with no appraisal plugin loaded, runs one random before-send lens on `critique.fallback_rate` of finals (on objections it refuses the draft, as below); `AppraisalPlugin` scores a final draft's lenses in one fork and, on objections, refuses the draft too. Either refusal holds the draft for one revision, and neither checks while a hold is outstanding on the channel; and `SilencePlugin` vetoes any `final` of any origin that contains `NO_REPLY` (a containment check, not an exact match) (cognition extra); a raising implementation fails open (logged, sent); `OutboundCapPlugin` vetoes every emission on a channel once the agent has sent `outbound_cap.max_messages` there since the last admitted human message, and likewise once it has sent `outbound_cap.max_messages_per_window` in the last `outbound_cap.window_seconds` — a sliding window a human message does not reset, shipped unset (`outbound-cap` extra, #791, #821, threat-model finding 19); no kernel implementation, so with none registered everything is sent |
-| `should_start_work` | veto, called by hand / first `WorkRefusal` wins | the [admission seam](#the-admission-seam-should_start_work) (K1, #1050): `subagent` (kind `task`), `fork` (kind `fork`) and `notify_other_channel` (kind `note`) call `offer_work` before they enqueue anything; `channel` is the queue the work would land on, `source_channel` the channel it comes from; a raising implementation is logged and treated as no opinion; `LimitsPlugin` refuses past `limits.max_waiting` (`core-periphery` extra); no kernel implementation, so with none registered everything starts |
+| `should_start_work` | veto, called by hand / first `WorkRefusal` wins | the [admission seam](#the-admission-seam-should_start_work) (K1, #1050): `subagent` (kind `task`), `fork_self` (kind `fork_self`) and `notify_other_channel` (kind `note`) call `offer_work` before they enqueue anything; `channel` is the queue the work would land on, `source_channel` the channel it comes from; a raising implementation is logged and treated as no opinion; `LimitsPlugin` refuses past `limits.max_waiting` (`core-periphery` extra); no kernel implementation, so with none registered everything starts |
 | `on_message_admitted` | broadcast | `on_message`, after a USER message is admitted; fires exactly once per admitted message |
 | `on_message_rejected` | broadcast | `on_message`, after a USER message is vetoed; fires exactly once per rejected message |
 | `on_message_persisted` | broadcast | dequeue, after the trace-originating row is persisted; fires once per originating item regardless of outcome (`rowid` may be None). Each message of a coalesced burst fires it under its own trace, in arrival order, before the turn's model call |
 | `resolve_llm_error` | firstresult=True | `_run_turn`, after LLM exception; return error string or None for default |
 | `resolve_compaction` | firstresult=True | `_process_queue_item`, step 6; the first non-None return stops the chain (`CompactionPlugin` is `trylast`, so a default-priority replacement runs first); the caller ignores the value |
-| `should_execute_tool` | broadcast / resolve_reject_wins, under the [check allowance](#the-check-allowance) | `dispatch_tool_call`, once a call's arguments parse and validate and before it runs, on every dispatch path (main turn, subagent, fork tool), with the calling channel, the tool name, the validated arguments and the trace id; any `False` or `Refusal` refuses and the [refusal text](#the-tool-veto) is the call's result; a raising implementation is no refusal; no kernel implementation, so with none registered nothing is refused (#148) |
+| `should_execute_tool` | broadcast / resolve_reject_wins, under the [check allowance](#the-check-allowance) | `dispatch_tool_call`, once a call's arguments parse and validate and before it runs, on every dispatch path (main turn, subagent, `fork_self`), with the calling channel, the tool name, the validated arguments and the trace id; any `False` or `Refusal` refuses and the [refusal text](#the-tool-veto) is the call's result; a raising implementation is no refusal; no kernel implementation, so with none registered nothing is refused (#148) |
 | `transform_tool_result` | firstresult=True wrapper chain | `dispatch_tool_call` (both subagent and main agent paths), after tool execution; return replacement string or None for default |
 | `before_agent_turn` | broadcast | `_process_queue_item`, before LLM call; plugins inject context into conversation log |
 | `before_compose` | gathered under the [check allowance](#the-check-allowance) by `corvidae.checks.gather` (`phase="before_compose"`), never through `pm.ahook` | `Agent._compose_held`, right after `before_agent_turn` and the persist loop for its injections, on every turn but a retry; each implementation returns a `corvidae.held.Contribution` or `None` and runs concurrently. An answer in time is admitted into this turn's prompt (or held for the next turn that can append, when a tool call is outstanding); a late one is held and wakes nothing. Anything else non-`None` is logged at WARNING and dropped. `MemoryPlugin` and `RecallSourceMixin` sources implement it. See [Held text](#held-text-and-before_compose) |
@@ -612,7 +612,7 @@ captures `contextvars.copy_context()` at creation and the worker runs
 `lease_key` names the queue a call belongs to (#363). `lease_scope(key=None)`
 sets it: no key inherits the enclosing one, a key overrides and the parent's
 is restored on exit. Keys are the channel id (turn, forks, appraisal,
-critique, the consolidation fork at compaction, the `fork` tool),
+critique, the consolidation fork at compaction, the `fork_self` tool),
 `subagent:<task_id>`, and `<plugin>:<process tag>:<UID>` (one id per run, so a
 scheduler can tell runs apart; the work's trace id when it has one, a minted
 id when it doesn't — catch-up consolidation is
@@ -620,7 +620,7 @@ id when it doesn't — catch-up consolidation is
 the key rather than assumed unique per trace: two runs sharing a trace id would
 otherwise share a queue, and nothing in the code makes that impossible.
 Five sites open a scope: the channel turn in
-`_process_queue_item`, `Agent.fork`, the subagent `work()`, the `fork` tool's
+`_process_queue_item`, `Agent.fork`, the subagent `work()`, the `fork_self` tool's
 `work()` and `MemoryPlugin._consolidate_range`; everything else inherits.
 `LLMClient.chat` with no key is a plugin bug, but the call is not refused:
 it runs under the synthetic key `unleased:<stage>`, so on a provider with
@@ -701,7 +701,7 @@ A main turn runs at depth 0; `next_agent_depth(tools.max_agent_depth)` in
 the current task instead.`). `SubagentPlugin._launch` and
 `ForkToolPlugin._launch` both ask it before building a Task and set the depth
 they were given in their `work()` attribution, so a subagent that calls
-`fork` (or the reverse) is bounded by the same rule rather than by each tool
+`fork_self` (or the reverse) is bounded by the same rule rather than by each tool
 excluding itself from the set. The value rides the contextvars snapshot into
 every Task a spawned loop creates, so no tool signature carries it. The key is
 `tools.max_agent_depth` (positive integer, default 2), validated at startup
@@ -1336,11 +1336,11 @@ ID with zero entries omitted.
   (queued, plus the item in flight, plus any item a coalesced turn absorbed
   that is still unanswered; see `SerialQueue.pending_items`) and the
   `TaskQueue` tasks, queued or running, whose `Task.channel` is that channel
-  (`TaskQueue.pending_by_channel`). A subagent or fork stays on the TaskQueue
+  (`TaskQueue.pending_by_channel`). A subagent or `fork_self` run stays on the TaskQueue
   until it finishes, so fan-out from one turn is visible even though its
   result can never be refused. The task that carries the starting tool's own
   call is running on the TaskQueue when the tool offers its work, so it
-  counts: for `subagent`, `fork` and `notify_other_channel` the effective
+  counts: for `subagent`, `fork_self` and `notify_other_channel` the effective
   ceiling of a `max_waiting` check is at most `max_waiting - 1` (the
   response's other tool calls count too). `LimitsPlugin` subtracts
   `waiting_messages()` before comparing, so messages from users never
@@ -1689,7 +1689,7 @@ scope, so time spent checking never counts against `tools.call_timeout`.
   `late_tool_check_text(tool_name, arguments, plugin, reason)`. That is a
   `[late check: <plugin>]` row saying the call ran unchecked, quoting the
   arguments as JSON cut to 40 characters, framed as CONTEXT. It is admitted
-  like a reply's late row (above). A subagent or fork-tool call's row goes to
+  like a reply's late row (above). A row for a call from a subagent or a `fork_self` run goes to
   the calling channel's next main turn. A late bare `False` gets the reason
   `no reason given`, as in time, and so does a reply's.
 
@@ -1749,7 +1749,7 @@ cognition's `GatePlugin` does ([cognition.md](cognition.md#gateplugin)).
 `should_start_work(channel, kind, source_channel, trace_id, annotations)` is
 offered internal work that is about to start, so a plugin can bound fan-out
 (K1, #1050; PRD §3.1 item 20). Callers, each before it builds a `Task` or
-enqueues anything: `subagent` (kind `task`), `fork` (kind `fork`), both with
+enqueues anything: `subagent` (kind `task`), `fork_self` (kind `fork_self`), both with
 the calling channel as `channel` (the result lands there), and
 `notify_other_channel` (kind `note`, `channel` the target, `source_channel`
 the sender). The starting turn's `trace_id` and `annotations` ride along.
@@ -2108,7 +2108,7 @@ the task's `[Task <id>] <result>`, so the prefix counts toward the cap and is
 in the file.
 
 A task that answers no tool call has no `tool_call_id`, so the Agent does not
-cut it. The background tasks of `subagent` and `fork` are such tasks: the
+cut it. The background tasks of `subagent` and `fork_self` are such tasks: the
 call is answered by the confirmation the tool returns, so the final report
 is a result with no call to answer. The Agent's own tool dispatch passes its
 call's id, `task_pipeline` runs inline inside its own call, and the cognition

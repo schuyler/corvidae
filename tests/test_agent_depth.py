@@ -2,7 +2,7 @@
 
 The bound is kernel attribution: ``agent_depth`` lives in the attribution
 dict, which snapshots into every Task created under it, so a subagent that
-calls ``fork`` (or a fork that calls ``subagent``) is refused at
+calls ``fork_self`` (or a ``fork_self`` run that calls ``subagent``) is refused at
 ``tools.max_agent_depth`` instead of running forever.
 """
 
@@ -53,7 +53,7 @@ def _pm():
 
     llm = LLMPlugin(pm)
     llm._stages = dict(KERNEL_LLM_STAGES)
-    llm._stages["fork"] = "chat"
+    llm._stages["fork_self"] = "chat"
     llm._clients["main"] = MagicMock(name="main")
     stub_llm_config(llm)
     pm.register(llm, name="llm")
@@ -63,7 +63,7 @@ def _pm():
     pm.register(agent, name="agent")
 
     registry = ToolRegistry()
-    for name in ("shell", "subagent", "fork"):
+    for name in ("shell", "subagent", "fork_self"):
         async def _placeholder() -> str:
             """Placeholder tool."""
             return "ok"
@@ -193,7 +193,7 @@ class TestSpawningToolsRefuse:
 
     @pytest.mark.parametrize(
         "cls,module", [(SubagentPlugin, subagent), (ForkToolPlugin, fork_tool)],
-        ids=["subagent", "fork"],
+        ids=["subagent", "fork_self"],
     )
     async def test_a_main_turn_may_spawn_and_the_spawned_loop_is_one_deep(
         self, cls, module, monkeypatch
@@ -243,7 +243,7 @@ class TestSpawningToolsRefuse:
 
 
 # ---------------------------------------------------------------------------
-# The chain, end to end (acceptance: main -> subagent -> fork works, a third
+# The chain, end to end (acceptance: main -> subagent -> fork_self works, a third
 # level is refused). Depth is not preset: it propagates through each Task's
 # captured context exactly as the queue worker would run it.
 # ---------------------------------------------------------------------------
@@ -251,15 +251,15 @@ class TestSpawningToolsRefuse:
 
 @pytest.mark.parametrize(
     "first,second",
-    [("subagent", "fork"), ("fork", "subagent")],
-    ids=["subagent-fork-subagent", "fork-subagent-fork"],
+    [("subagent", "fork_self"), ("fork_self", "subagent")],
+    ids=["subagent-fork_self-subagent", "fork_self-subagent-fork_self"],
 )
 async def test_chain_spawns_two_levels_and_refuses_the_third(first, second, monkeypatch):
     plugins = {
         "subagent": await _started(SubagentPlugin, max_depth=2),
-        "fork": await _started(ForkToolPlugin, max_depth=2),
+        "fork_self": await _started(ForkToolPlugin, max_depth=2),
     }
-    modules = {"subagent": subagent, "fork": fork_tool}
+    modules = {"subagent": subagent, "fork_self": fork_tool}
     enqueued: list[Task] = []
     queue = _queue()
 

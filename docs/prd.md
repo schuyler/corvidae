@@ -779,7 +779,7 @@ Discord transports are in the README of each one's package under
 
 1. Built-in tools: the shell, file read, write and edit, web fetch and web
    search, the task pipeline and its status, the agent's settings tool,
-   subagent, fork, the scheduler's reminder tools (set, list, cancel) and
+   subagent, fork_self, the scheduler's reminder tools (set, list, cancel) and
    job tools (add, update), memory's search, transcript search and raw recall,
    and the send, note and read tools (§3.5.9–11). Schemas
    are generated from type hints and docstrings; parameters that carry
@@ -861,8 +861,8 @@ Discord transports are in the README of each one's package under
    persona-neutral prompt as shipped, which is one of the agent's prompts
    under principle 15; it returns a task id at once and its result arrives
    as a notification like any other tool.
-   Nested background agents are allowed — a subagent may launch a
-   fork and a fork a subagent — and their depth is bounded by
+   Nested background agents are allowed — a subagent may launch
+   fork_self and fork_self a subagent — and their depth is bounded by
    an operator-set limit (the default allows a main turn to spawn one
    level, and that level one more; a third is refused), so recursion
    cannot exhaust the daemon. Past the bound
