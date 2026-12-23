@@ -138,13 +138,12 @@ at startup; see [Declaring hooks in a plugin](#declaring-hooks-in-a-plugin).
 | `transform_` | `firstresult=True` wrapper chain with a seed in `_SeedHooksPlugin` | chain | yes | any number, LIFO |
 | bare imperative | broadcast | caller-defined over the result list | sometimes | any number; the docstring states what the caller does with results |
 
-The observe class has three prefixes because `before_agent_turn`,
-`before_compaction` and `after_persist_assistant` are observations placed
-relative to a stage. All three mean the same thing to pluggy.
+The observe class has three prefixes so that a hook's name can place it
+relative to a stage, as `before_agent_turn` and `before_compaction` do. All
+three mean the same thing to pluggy.
 
-An observe hook may mutate an object it was handed (`after_persist_assistant`
-strips `reasoning_content` in place; `before_agent_turn` appends to
-`channel.conversation`), but its return value is never read. A transform
+An observe hook may mutate an object it was handed (`before_agent_turn`
+appends to `channel.conversation`), but its return value is never read. A transform
 returns the replacement and the core uses it. `before_compose` is the one
 observe hook whose return value the kernel does read: it never broadcasts it
 through `pm.ahook`, and instead gathers each implementation's `Contribution`
@@ -533,15 +532,10 @@ Any plugin can send: `await self.pm.ahook.send(channel=channel, event=OutboundMe
 | `before_compose(channel, trace_id: str \| None, annotations: dict) -> Contribution \| None` | gathered under the check allowance (never `pm.ahook`) | Right after `before_agent_turn`, on every turn but a retry; return a `corvidae.held.Contribution` for this turn's prompt, or `None`. See [Contributing text for the next turn](#contributing-text-for-the-next-turn) |
 | `transform_held_admission(channel, conversation, batches: list[HeldBatch]) -> list[BatchPlan] \| None` | async `firstresult=True` wrapper chain with a seed in `_SeedHooksPlugin` | Once per admitting turn, with every held batch due; return one `BatchPlan` per batch. The seed admits everything. The kernel frames what is admitted whatever you return |
 | `on_held_admitted(channel, source: str, trace_id: str \| None, admitted_keys: list[str], duplicate_keys: list[str])` | async broadcast | Once per offered batch, after its plan is applied, one with nothing admitted included |
-| `after_persist_assistant(channel, message: dict)` | async broadcast | After assistant message is written to DB; plugins may mutate the in-memory dict |
 | `persist_message(channel, message: dict, message_type: MessageType) -> int \| None` | async broadcast | After every `conv.append()` call; message is the untagged dict (no `_message_type` key). Persistence returns the inserted `message_log` rowid; **exactly one implementation may return non-None** (all others return None). Callers resolve with `resolve_single_result` and attach the rowid to the in-window message as `_db_id`. |
 | `before_compaction(channel, compacted_ids: list[int], cut: int)` | async broadcast, awaited | After the compaction summary succeeded and before `replace_with_summary`. The window still holds the messages about to be dropped (`channel.conversation.messages[:cut]`; `cut` is moved off tool cycles where compaction can afford it, see design.md), so this is where to fork over that prefix (see "Forking the window"). Runs on the response path; failures are logged and never block compaction. |
 | `on_compaction(channel, summary_msg: dict, retain_count: int, compacted_ids: list[int])` | async broadcast | After compaction replaces older messages with a summary; `summary_msg` is the untagged summary dict. `compacted_ids` carries the `message_log` rowids of exactly the removed messages (empty when unknown) — the consolidation range consumed by `MemoryPlugin`. |
 | `resolve_channel(channel_id: str) -> Channel \| None` | async firstresult | A caller holding only a persisted `transport:scope` id (`SchedulerPlugin` firing a row after a restart) asks transports for the live channel. Return it for ids your transport owns, else None. Return None for your own id only when it cannot be built yet; the scheduler then retries. See [Channels](#channels). |
-
-`after_persist_assistant` — the DB row is already written when this
-hook fires. Mutations to `message` affect in-memory prompt construction
-only; they do not update the persisted record.
 
 `transform_system_prompt` — `text` is the identity and register as composed, or the identity alone when the register is empty. It runs on the composed prompt whatever the register's source, so a channel with its own `register_prompt`, or with `register_prompt: ""`, still goes through it. A wrapper that raises is logged at WARNING with the channel and the untransformed prompt is used. A transform that modifies the identity+register prefix is rejected with a WARNING; the untransformed prompt is used. Appending is the expected use. The result is re-resolved at compaction boundaries, so a plugin's section persists across compactions as long as the wrapper remains registered. To act only on chats, read `owning_transport(self.pm, channel)` and its `conversational` (`SilencePlugin` does this; [Plugin boundaries](#plugin-boundaries)).
 
@@ -1067,7 +1061,7 @@ plugin has no special standing (#1026).
 | `corvidae.held` | `HeldContext`, `Contribution`, `HeldBatch`, `BatchPlan`, `STUB_ANNOTATION`, `FRAME_HEADER`, `frame` (see [Contributing text for the next turn](#contributing-text-for-the-next-turn)) |
 | `corvidae.checks` | `gather`, `Gathered`, `resolve_check_allowance` (see [Say which phase a plugin acts in](#say-which-phase-a-plugin-acts-in)) |
 | `corvidae.spill` | `NotificationSpill` (see [Spilling a long notification](#spilling-a-long-notification)) |
-| `corvidae.llm`, `corvidae.thinking` | `LLMClient`; `apply_reasoning_history`: for offline operator commands that build the daemon's clients and apply its reasoning policy without a running plugin manager (`corvidae reconsolidate`). An ordinary plugin gets its client from `LLMPlugin` |
+| `corvidae.llm` | `LLMClient`: for offline operator commands that build the daemon's clients without a running plugin manager (`corvidae reconsolidate`). An ordinary plugin gets its client from `LLMPlugin` |
 | `corvidae.runtime` | `Runtime`: `load_config`, `setup_logging` and `load_plugins`, the startup steps the daemon and the restart pre-flight share, plus `arm_exit_bound()` — the exit watchdog with the configured `daemon.exit_timeout`, for a process whose exit is not `run()`'s to bound (the restart pre-flight, #757). For tools that check a config the way the daemon boots, not for ordinary plugins |
 | `corvidae.outbound` | `OutboundMessage`, `OutboundThinking`, `OutboundToolStatus`, `OutboundProgress` (for senders and transports) |
 
@@ -1778,14 +1772,14 @@ messages, extra_body=...)` on a client you bind once
 (`llm.get_client("<your stage>")`, a stage you registered with `register_llm_stages`). It sends no tools, raises `ForkRefused` on
 a reply with tool calls (structured or written out), and tags the call
 `mode="standalone"`; set your own `stage`, channel and trigger attribution
-around it. Get the channel's system prompt, budget (`max_tokens`),
-mid-conversation role and `reasoning_history` policy from
+around it. Get the channel's system prompt, budget (`max_tokens`) and
+mid-conversation role from
 `view_agent(self.pm).view_inputs(channel_id)`, which returns a `ViewInputs`
 (`view_agent` is None when no agent can supply one; it ignores
 `agent.forks`). `view_rows` and `decodable_summaries` in
 `corvidae.persistence` read the rows a reload would load under a summary.
-Trim the rebuilt window to `max_tokens` with `ContextWindow.fit_to_budget`
-and apply the policy, as the live loop does. Do not use the view for judgment
+Trim the rebuilt window to `max_tokens` with `ContextWindow.fit_to_budget`,
+as the live loop does. Do not use the view for judgment
 of an exchange: that must fork the live window (PRD §3.8.2). Memory's
 `build_catchup_segments` is the worked example.
 
@@ -2405,27 +2399,18 @@ if the `mcp:` config key is absent — the plugin no-ops.
 
 ### ThinkingPlugin (`corvidae/thinking.py`)
 
-Strips `<think>...</think>` blocks and `reasoning_content` from LLM
-output. Entry point name: `"thinking"`.
+Strips `<think>...</think>` blocks from a final's display text. Entry
+point name: `"thinking"`.
 
-Implements three hooks, driven by the resolved `reasoning_history`
-(`drop` | `exchange` | `keep`):
+Implements one hook:
 
-- `before_agent_turn` — applies the policy to the whole in-memory window
-  before each LLM call: `drop` strips every assistant message's
-  `reasoning_content`, `exchange` only those before the last `role: user`
-  message, `keep` none.
-- `after_persist_assistant` — under `drop`, strips the just-appended
-  message. The DB copy is already written; this only affects subsequent
-  prompt builds.
 - `transform_display_text` (`@hookimpl(wrapper=True)`) — receives the
   chain result and calls `strip_thinking` on it unconditionally. Returns
   the stripped string. Operates as a sync wrapper; does not take
   `channel`, `text`, or `result_message` parameters directly.
 
 **Without this plugin:** `<think>` blocks pass through to the channel
-verbatim, and `reasoning_content` remains in in-memory history
-regardless of the `reasoning_history` config value.
+verbatim.
 
 ### CompactionPlugin (`corvidae/compaction.py`)
 
@@ -2676,8 +2661,7 @@ Implements one hook:
 The `set_settings` tool accepts a `settings` dict. Supported keys include
 LLM inference parameters (`temperature`, `top_p`, `top_k`,
 `frequency_penalty`, `presence_penalty`, `max_tokens`, `seed`), framework
-parameters (`max_turns`, `max_context_tokens`, `reasoning_history`,
-`tool_turn_text`),
+parameters (`max_turns`, `max_context_tokens`, `tool_turn_text`),
 and dotted plugin tunables (`critique.*`, `appraisal.*`; see
 configuration.md). Pass `null` for a key to clear the override and revert to
 the static config value. `system_prompt` is always blocked. Additional keys

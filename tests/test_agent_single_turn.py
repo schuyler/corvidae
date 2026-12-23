@@ -39,7 +39,6 @@ from llm_response_fixtures import (
 AGENT_DEFAULTS = {
     "system_prompt": "You are a test assistant.",
     "max_context_tokens": 8000,
-    "reasoning_history": "drop",
 }
 
 

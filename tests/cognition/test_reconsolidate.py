@@ -31,7 +31,6 @@ with optional_extra("corvidae_cognition"):
         prompt_hash,
     )
 
-from corvidae.fork import ViewInputs
 from corvidae.persistence import init_db
 
 CHAN = "irc:#lex"
@@ -132,15 +131,6 @@ class FakeClient:
         return {"choices": [{"message": {"content": text}}]}
 
 
-def inputs_for(_budget: int):
-    """The per-channel view inputs the CLI resolves. Their budget is the
-    channel's max_context_tokens (large here); the run must replace it with the
-    --segment-budget flag, so the tests' small budget is the flag's alone."""
-    def make(channel_id: str) -> ViewInputs:
-        return ViewInputs(SYSTEM, 24000, "system", lambda messages: None, b"k" * 32)
-    return make
-
-
 def settings(**kw) -> rc.RunSettings:
     base = dict(segment_budget=420, instruction=INSTRUCTION, system_prompt=SYSTEM,
                 channels=(CHAN,))
@@ -154,7 +144,7 @@ async def run(path: Path, *, client=None, dry_run=False, **kw):
     lines: list[str] = []
     async with aiosqlite.connect(path) as db:
         report = await rc.run_reconsolidation(
-            db, settings=settings(**kw), inputs_for=inputs_for(kw.get("segment_budget", 420)),
+            db, settings=settings(**kw), mid_role="system",
             clients=rc.Clients(consolidation=client, rubric=client),
             dry_run=dry_run, echo=lines.append,
         )
@@ -455,7 +445,7 @@ async def test_a_failure_inside_a_segment_leaves_nothing_of_it(copy):
     async with aiosqlite.connect(copy) as db:
         with pytest.raises(sqlite3.IntegrityError):
             await rc.run_reconsolidation(
-                db, settings=settings(), inputs_for=inputs_for(420),
+                db, settings=settings(), mid_role="system",
                 clients=rc.Clients(FakeClient(reply), FakeClient(reply)), echo=lambda _: None,
             )
         # Read on the failing connection itself: nothing of the segment is left.
@@ -531,7 +521,7 @@ async def run_embedding(path: Path, embedder, identity=IDENTITY):
     client = FakeClient()
     async with aiosqlite.connect(path) as db:
         return await rc.run_reconsolidation(
-            db, settings=settings(), inputs_for=inputs_for(420),
+            db, settings=settings(), mid_role="system",
             clients=rc.Clients(client, client, embedder, identity), echo=lambda _: None,
         )
 
@@ -603,7 +593,7 @@ async def test_a_reply_without_importance_is_rated_by_the_rubric(copy):
     rubric = FakeClient(lambda n: json.dumps({"importance": 0.9}))
     async with aiosqlite.connect(copy) as db:
         report = await rc.run_reconsolidation(
-            db, settings=settings(), inputs_for=inputs_for(420),
+            db, settings=settings(), mid_role="system",
             clients=rc.Clients(consolidation, rubric), echo=lambda _: None,
         )
     assert len(rubric.calls) == report.segments_done
@@ -851,35 +841,26 @@ def test_cli_exits_non_zero_listing_segments_with_no_usable_reply(tmp_path, monk
     assert rows(copy, "SELECT indexed FROM memory WHERE id = ?", old) == [(1,)]
 
 
-def test_per_channel_config_reaches_the_view_inputs():
-    # The reasoning policy is resolved per channel the way the daemon layers
-    # it: exact entry > transport-wide entry > agent:. The three layers choose
-    # three different policies, and the two probes tell all three apart:
-    #   completed exchange (user, assistant+reasoning, user): kept only by keep
-    #   current exchange   (user, assistant+reasoning):       dropped only by drop
-    config = {
-        "agent": {"reasoning_history": "keep"},
-        "channels": {
-            "irc:*": {"reasoning_history": "exchange"},
-            "irc:#lex": {"reasoning_history": "drop"},
-        },
-    }
-    resolve = rc._inputs_resolver(config, SYSTEM)
+def test_cli_view_carries_stored_reasoning(tmp_path, monkeypatch):
+    # An assistant row's stored reasoning reaches the model with the row.
+    live, prompt = _cli_setup(tmp_path, monkeypatch, FakeLLMClient)
+    conn = sqlite3.connect(live)
+    reasoned = conn.execute(
+        "INSERT INTO message_log (channel_id, message, timestamp, message_type) "
+        "VALUES (?, ?, ?, 'message')",
+        (CHAN, json.dumps({"role": "assistant", "content": "ANSWER",
+                           "reasoning_content": "STORED THINKING"}), 2000.0),
+    ).lastrowid
+    conn.commit()
+    conn.close()
+    add_record(live, CHAN, 1, reasoned)
+    FakeLLMClient.instances.clear()
 
-    def survivors(channel_id: str) -> tuple[bool, bool]:
-        """(completed exchange keeps its reasoning, current exchange does)."""
-        done = [{"role": "user", "content": "a"},
-                {"role": "assistant", "content": "b", "reasoning_content": "t"},
-                {"role": "user", "content": "c"}]
-        current = [{"role": "user", "content": "a"},
-                   {"role": "assistant", "content": "b", "reasoning_content": "t"}]
-        view = resolve(channel_id)
-        view.apply_reasoning_history(done)
-        view.apply_reasoning_history(current)
-        return "reasoning_content" in done[1], "reasoning_content" in current[1]
+    result = invoke("--db", str(tmp_path / "c.db"), "--snapshot-from", str(live),
+                    "--config", str(tmp_path / "agent.yaml"), "--system-prompt", str(prompt),
+                    "--segment-budget", "420", "--channel", CHAN)
 
-    assert survivors("irc:#lex") == (False, False)    # exact entry: drop
-    assert survivors("irc:#other") == (False, True)   # transport-wide entry: exchange
-    assert survivors("signal:+1") == (True, True)     # no entry: agent keep
-    # The prompt is the operator's file, the budget the flag's (set by the run).
-    assert resolve("irc:#lex").system_prompt == SYSTEM
+    assert result.exit_code == 0, result.output
+    sent = [m for c in FakeLLMClient.instances for call in c.calls for m in call
+            if m.get("content") == "ANSWER"]
+    assert sent and all(m["reasoning_content"] == "STORED THINKING" for m in sent)

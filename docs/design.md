@@ -95,7 +95,6 @@ class AgentSpec:
     async def before_compose(self, channel: Channel, trace_id: str | None, annotations: dict) -> Contribution | None  # corvidae/held.py; gathered by corvidae.checks.gather, never fired through pm.ahook
     async def transform_held_admission(self, channel: Channel, conversation: ContextWindow, batches: list[HeldBatch]) -> list[BatchPlan] | None  # corvidae/held.py types
     async def on_held_admitted(self, channel: Channel, source: str, trace_id: str | None, admitted_keys: list[str], duplicate_keys: list[str]) -> None
-    async def after_persist_assistant(self, channel: Channel, message: dict) -> None
     async def transform_display_text(self, channel: Channel, text: str, result_message: dict) -> str | None
     async def transform_system_prompt(self, channel: Channel, text: str) -> str | None
     async def resolve_conversation(self, channel: Channel) -> list[dict] | None
@@ -285,7 +284,6 @@ owner's plugin name after the prefix.
 | `before_compose` | gathered under the [check allowance](#the-check-allowance) by `corvidae.checks.gather` (`phase="before_compose"`), never through `pm.ahook` | `Agent._compose_held`, right after `before_agent_turn` and the persist loop for its injections, on every turn but a retry; each implementation returns a `corvidae.held.Contribution` or `None` and runs concurrently. An answer in time is admitted into this turn's prompt (or held for the next turn that can append, when a tool call is outstanding); a late one is held and wakes nothing. Anything else non-`None` is logged at WARNING and dropped. `MemoryPlugin` and `RecallSourceMixin` sources implement it. See [Held text](#held-text-and-before_compose) |
 | `transform_held_admission` | firstresult=True, with a `trylast` seed | `HeldContext.admit_for_turn`, once per admitting turn with every batch due; returns one `BatchPlan` per batch it decides on, and the order of the list is the order rows are appended. The seed admits every entry as offered. A policy plugin's plain hookimpl (the cognition `funnel`) runs before the seed, and its list wins; it dedupes, budgets and orders. A raise or a malformed plan is logged at WARNING and every entry is admitted. The kernel frames what is admitted whatever this returns |
 | `on_held_admitted` | broadcast | `HeldContext`, once per offered batch after its plan is applied, one with nothing admitted included, so a source can close its records; carries the batch's source, the producing `trace_id` and the admitted and duplicate keys. `MemoryPlugin` writes its retrieval records from it |
-| `after_persist_assistant` | broadcast | `_process_queue_item`, after assistant message is persisted; plugins may mutate the in-memory dict |
 | `transform_display_text` | firstresult=True wrapper chain | `_resolve_display_text`, before the reply is sent; return transformed text or None to leave unchanged |
 | `transform_system_prompt` | firstresult=True wrapper chain | `Agent.channel_system_prompt`, when the identity and register are composed: a new conversation, a restart, a compaction boundary, and the background views that share it. Return the transformed prompt or None to leave unchanged. A raising wrapper is logged at WARNING with the channel and the untransformed prompt is used. A transform that modifies the identity+register prefix is rejected with a WARNING; the untransformed prompt is used. Appending is the expected use. `SilencePlugin` appends its instruction on conversational channels |
 | `resolve_conversation` | firstresult=True | `_process_queue_item`, when `channel.conversation is None`; return list of tagged message dicts or None to defer |
@@ -319,7 +317,6 @@ is byte-identical (principle 2).
 class ChannelConfig:
     register_prompt: str | list[str] | None = None   # appended after agent.system_prompt
     max_context_tokens: int | None = None
-    reasoning_history: str | None = None   # drop | exchange | keep
     tool_turn_text: str | None = None      # progress | reasoning
     max_turns: int | None = None
 ```
@@ -328,14 +325,13 @@ class ChannelConfig:
 values resolved. Resolution order: built-in defaults → agent-level YAML →
 matching transport-wide entries, least specific first → per-channel YAML →
 runtime overrides (set by `set_settings` tool).
-Defaults: `max_context_tokens=24000`, `reasoning_history="drop"`,
-`tool_turn_text="reasoning"`, `max_turns=10`. `resolve` normalizes
-`reasoning_history` to the `ReasoningHistory` enum and `tool_turn_text` to
-the `ToolTurnText` enum, and raises `ValueError` on any other value.
+Defaults: `max_context_tokens=24000`, `tool_turn_text="reasoning"`,
+`max_turns=10`. `resolve` normalizes `tool_turn_text` to the `ToolTurnText`
+enum, and raises `ValueError` on any other value.
 `validate_agent_config` (startup and config reload) and `load_channel_config`
-reject an invalid value or the removed `keep_thinking_in_history` key up front.
+reject an invalid value up front.
 The same holds on the override path: `set_settings` validates a
-`reasoning_history` or `tool_turn_text`, which would otherwise make every
+`tool_turn_text`, which would otherwise make every
 later config resolve raise, and both framework integers (`max_turns`,
 `max_context_tokens`, through `parse_positive_int`, #755) before it writes
 any override.
@@ -856,8 +852,6 @@ Also in `turn.py`:
 
 In `thinking.py` (alongside `ThinkingPlugin`):
 - `strip_thinking(text)` — removes `<think>...</think>` blocks
-- `strip_reasoning_content(messages)` — removes `reasoning_content`
-  from message dicts in place
 
 ## Tool System
 
@@ -1091,14 +1085,12 @@ timestamps fall below the boundary), exactly as they leave the in-memory window.
 - Display: `ThinkingPlugin.transform_display_text` calls `strip_thinking()`
   to remove `<think>` blocks before text is sent to the channel
 - Persistent log: full message dict preserved (including `reasoning_content`)
-- Active prompt: `ThinkingPlugin.before_agent_turn` applies the channel's
-  `reasoning_history` policy to the whole in-memory window before each LLM
-  call (`drop`: strip all; `exchange`: strip assistant messages before the
-  last `role: user` message; `keep`: nothing). Under `drop`,
-  `after_persist_assistant` also strips the just-appended message.
+- Active prompt: a window row carries its `reasoning_content` into the
+  request (a newest row too large for the budget is cut in memory, reasoning
+  included); whether earlier turns' reasoning reaches the model is the
+  server's chat template's choice
 
-If `ThinkingPlugin` is not registered, `<think>` blocks pass through to the channel
-and `reasoning_content` remains in the in-memory history.
+If `ThinkingPlugin` is not registered, `<think>` blocks pass through to the channel.
 
 ### Message types
 
@@ -1542,9 +1534,7 @@ that trace.
    `OutboundThinking` for `reasoning_content`, unless the final was vetoed
    (the reasoning goes with it) or `should_send_response(emission="thinking")`
    vetoes it
-10. Calls `after_persist_assistant` hook (broadcast); `ThinkingPlugin`
-    uses this to strip `reasoning_content` from the in-memory copy. Then
-    appends a not-sent marker for each vetoed emission
+10. Appends a not-sent marker for each vetoed emission
 11. **`_handle_response`** — decision point:
     - **Tool calls, under limit** (`turn_counter < max_turns`):
       increment counter, send the intermediate text (under
@@ -1736,7 +1726,7 @@ said. Only the progress marker quotes its text (40 characters): `build_prompt`
 defers an uninterrupted tool-calls block to its last result, so a progress
 marker renders before the block it describes and needs the excerpt to say
 which text it means. The final marker sits right below its row; the thinking marker quotes
-nothing, so reasoning never outlives `reasoning_history: drop` inside one.
+nothing, since the reasoning it covers sits on the row right above it.
 
 **Transports never see a vetoed emission, including on replay.** The web
 transport's history skips `UNSENT` rows and drops the progress or thinking
@@ -2485,27 +2475,16 @@ advance time without sleeping.
 
 ## ThinkingPlugin
 
-`thinking.py` — strips `<think>` blocks and `reasoning_content` for
-display. Registered as the `"thinking"` entry point.
+`thinking.py` — strips `<think>` blocks for display. Registered as the
+`"thinking"` entry point.
 
-Implements three hooks, driven by the resolved `reasoning_history`:
+Implements one hook:
 
-- `before_agent_turn`: applies the policy to the whole in-memory window.
-  `drop` strips every assistant message; `exchange` strips those before
-  `completed_exchange_end()` (the last `role: user` message; tool results
-  and system notifications do not end an exchange); `keep` is a no-op.
-  Covering the whole window is what makes the policy hold for history
-  reloaded from the DB, which always carries `reasoning_content`.
-- `after_persist_assistant`: under `drop`, strips the just-appended
-  message. The DB copy is already written; this only affects subsequent
-  prompt builds.
-- `transform_display_text`: calls `strip_thinking` on the response text.
-  Returns the stripped string if it differs from the input, or `None`
-  if no `<think>` tags were present.
+- `transform_display_text`: calls `strip_thinking` on the response text
+  and returns the stripped string.
 
 **Graceful degradation:** without `ThinkingPlugin`, `<think>` blocks
-pass through to the channel and `reasoning_content` remains in the
-in-memory history regardless of `reasoning_history`.
+pass through to the channel.
 
 ## CompactionPlugin
 
@@ -2645,8 +2624,7 @@ profile's when the stage is unmapped).
 
 **View API (kernel, `corvidae.fork` and the Agent).** Cognition gets
 everything channel-specific from one value, `ViewInputs` (`system_prompt`,
-`max_tokens`, `mid_role`, and `apply_reasoning_history`, the channel's
-policy bound to a callable), returned by `view_agent(pm).view_inputs(channel_id)`.
+`max_tokens` and `mid_role`), returned by `view_agent(pm).view_inputs(channel_id)`.
 `view_agent` is duck-typed like `fork_agent` but ignores `agent.forks`, so
 forks off still gets a view. `Agent.view_inputs` resolves a persisted channel
 id with `resolve_persisted_channel` (the registry, then the owning
@@ -2654,9 +2632,8 @@ transport's `resolve_channel`, then a bare channel; it raises `ChannelNotReady`
 when a transport cannot build the channel yet, so a Signal alias unresolved
 after a restart retries on the next trigger), then fills the system prompt
 (the live conversation's own, else `Agent.channel_system_prompt`: identity,
-blank line, register), the resolved `max_context_tokens`, the
-`mid_conversation_system_role` property, and `apply_reasoning_history`
-(`thinking.py`) bound to the channel's `reasoning_history`. The conversation
+blank line, register), the resolved `max_context_tokens` and the
+`mid_conversation_system_role` property. The conversation
 init block calls `channel_system_prompt` too, so the two can't drift.
 `persistence.view_rows` (the rows reload loads under a summary, or the
 whole history) and `decodable_summaries` (every summary row that decodes,
@@ -2852,11 +2829,9 @@ with a late result, #1046, is no cycle: a segment may end between them and
 render the call as still running), and a
 unit that alone overflows is its own segment), so every range row lands in
 some view. Each segment's view is trimmed oldest-first with
-`ContextWindow.fit_to_budget` to the budget less the instruction's size, then
-put under the channel's `reasoning_history` policy (the live loop's order),
+`ContextWindow.fit_to_budget` to the budget less the instruction's size,
 and ends with the consolidation instruction (`memory.consolidation_fork_prompt`
-plus the entry size sentence and the range sentence). Row dicts are copied per segment so the policy's
-stripping can't alter rows a later segment reuses as context. Warnings, each
+plus the entry size sentence and the range sentence). Warnings, each
 naming the channel and message ids: the budget trim dropped a segment's own
 rows (they commit without reaching a view); a row was truncated; the
 finished request still measures over budget (it is sent anyway). Each
@@ -3798,7 +3773,7 @@ The `settings` dict is intended for:
   `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`, `max_tokens`,
   `seed`
 - Framework keys (`TUNABLE_FRAMEWORK_KEYS`, `tools/settings.py`):
-  `max_turns`, `max_context_tokens`, `reasoning_history`, `tool_turn_text`
+  `max_turns`, `max_context_tokens`, `tool_turn_text`
 - Dotted plugin tunables (`critique.*`, `appraisal.*`; see configuration.md)
 
 Undotted keys are allowlisted (GitHub issue #206): any undotted key outside
@@ -3808,9 +3783,8 @@ conversation (`messages`), repoint the server (`model`) or rewrite the
 tool list (`tools`, `tool_choice`), and a blocklist can't name every key a
 server honors; see [threat-model.md](threat-model.md), finding 1. As a
 second line, `Agent._llm_overrides` forwards only `INFERENCE_KEYS` into
-the request body. Values are not validated, except `reasoning_history` and
-`tool_turn_text`, which are rejected unless they are `drop`, `exchange`, or
-`keep` and `progress` or `reasoning` respectively (a stored bad value would
+the request body. Values are not validated, except `tool_turn_text`, which
+is rejected unless it is `progress` or `reasoning` (a stored bad value would
 make every later config resolve raise), and `max_turns` and
 `max_context_tokens`, which must be positive integers.
 
@@ -5083,13 +5057,12 @@ recomputes the digest over the same prefix of the current window. A match
 means the client's rows are still the window's prefix, so the reply is the
 rows after `count`. A mismatch, or a `count` past the window, replies
 `resync: true` and the client reopens the window. Content is compared, not
-identity, because trims and reasoning stripping fire no hook:
+identity, because trims fire no hook:
 
 | Window change | Poll answer |
 |---|---|
 | rows appended | the new rows |
 | head trim, compaction (`replace_with_summary`), newest-row truncation | resync |
-| interior row rewritten (reasoning stripped under `drop` or `exchange`) | resync |
 | system prompt or tool view changed (late prompt refresh) | resync |
 
 **Live events.** `send` runs for every channel; while the panel is serving
@@ -5484,7 +5457,6 @@ llm:
 agent:
   system_prompt: "..."          # string or list of file paths
   max_context_tokens: 24000
-  reasoning_history: drop       # drop | exchange | keep
   max_turns: 10
   mid_conversation_system_role: system  # system | user — role for non-leading system messages
   immutable_settings:           # keys the agent must not change (system_prompt always added)
@@ -5717,7 +5689,7 @@ AcpPlugin           → "registry"    (ChannelRegistry)
 SubagentPlugin      → "llm", "tools"
 McpClientPlugin     → "clock"       (background reconnect loop)
 CompactionPlugin    → "llm"         (LLMPlugin); soft-uses "agent" for forks
-ThinkingPlugin      → "registry"    (ChannelRegistry)
+ThinkingPlugin      → (none)
 MemoryPlugin        → "persistence", "llm", "clock", "trace", "registry"; soft-uses "agent" for forks  (cognition extra)
 MemoryToolsPlugin   → "memory"      (MemoryPlugin)                                (cognition extra)
 CritiquePlugin      → "task", "llm", "trace", "held", "persistence"; soft-uses "agent" for forks                  (cognition extra)
@@ -5770,7 +5742,7 @@ corvidae/
 ├── persistence.py        # PersistencePlugin (DB lifecycle, conversation init)
 ├── clock.py              # Clock, Timer (kernel clock: now, sleep, call_later, call_at, call_soon)
 ├── spill.py              # NotificationSpill (cut notifications spilled to files), Cut, current_cut
-├── thinking.py           # ThinkingPlugin, strip_thinking(), strip_reasoning_content()
+├── thinking.py           # ThinkingPlugin, strip_thinking()
 ├── compaction.py         # CompactionPlugin
 ├── fork.py               # fork prompt builder, cut snap, agent.forks parser (#51)
 ├── task.py               # Task, TaskQueue, TaskPlugin

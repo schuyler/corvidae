@@ -71,7 +71,6 @@ with optional_extra("corvidae_discord"):
 AGENT_DEFAULTS = {
     "system_prompt": "You are a test assistant.",
     "max_context_tokens": 8000,
-    "reasoning_history": "drop",
 }
 
 TOKEN = "SECRET-TOKEN-abc123.xyz"

@@ -640,7 +640,7 @@ async def test_config_watcher_handles_missing_file(tmp_path, caplog):
 
 async def test_config_watcher_rejects_invalid_agent_config(tmp_path, caplog):
     """_reload_config must reject a reload whose agent section fails
-    validate_agent_config (here: the removed keep_thinking_in_history key)
+    validate_agent_config (here: an invalid tool_turn_text)
     without touching the registry's agent_defaults or dispatching."""
     from corvidae.channel import ChannelRegistry
     from corvidae.config_watcher import ConfigWatcherPlugin
@@ -648,10 +648,10 @@ async def test_config_watcher_rejects_invalid_agent_config(tmp_path, caplog):
     config_file = tmp_path / "agent.yaml"
     config_file.write_text(
         "llm:\n  providers:\n    main: {base_url: http://localhost}\n  profiles:\n    main: {model: m}\n"
-        "agent:\n  keep_thinking_in_history: true\n"
+        "agent:\n  tool_turn_text: sometimes\n"
     )
 
-    registry = ChannelRegistry({"reasoning_history": "drop"})
+    registry = ChannelRegistry({"max_turns": 5})
     pm = MagicMock()
     pm.hook.on_config_reload.get_hookimpls.return_value = []
     pm.get_plugin.return_value = registry
@@ -679,7 +679,7 @@ async def test_config_watcher_rejects_invalid_agent_config(tmp_path, caplog):
         await plugin._reload_config()
 
     assert not dispatched
-    assert registry.agent_defaults == {"reasoning_history": "drop"}
+    assert registry.agent_defaults == {"max_turns": 5}
     assert any("invalid agent config" in r.getMessage() for r in caplog.records)
 
 
@@ -803,6 +803,80 @@ async def test_reload_with_unknown_channel_key_changes_nothing(tmp_path, caplog)
                for m in errors), errors
 
 
+async def _reload(tmp_path, body: str, registry):
+    """Write agent.yaml with ``body`` after a minimal llm section, run one
+    reload against ``registry``, and return the configs it dispatched."""
+    from corvidae.config_watcher import ConfigWatcherPlugin
+
+    config_file = tmp_path / "agent.yaml"
+    config_file.write_text(
+        "llm:\n  providers:\n    main: {base_url: http://localhost}\n  profiles:\n    main: {model: m}\n"
+        + body
+    )
+    pm = MagicMock()
+    pm.hook.on_config_reload.get_hookimpls.return_value = []
+    pm.get_plugin.return_value = registry
+    plugin = ConfigWatcherPlugin()
+    await plugin.on_init(
+        pm=pm,
+        config={
+            "_config_path": config_file,
+            "_cli_overrides": {},
+            "llm": {
+                "providers": {"main": {"base_url": "http://localhost"}},
+                "profiles": {"main": {"model": "m"}},
+            },
+        },
+    )
+    dispatched = []
+
+    async def capture_dispatch(config: dict) -> None:
+        dispatched.append(config)
+
+    plugin._dispatch_config_reload = capture_dispatch
+    await plugin._reload_config()
+    return dispatched
+
+
+async def test_reload_accepts_retired_agent_reasoning_keys(tmp_path):
+    """A reload whose agent: section still sets the retired reasoning keys applies."""
+    from corvidae.channel import ChannelRegistry
+
+    saved_class_defaults = ChannelRegistry.agent_defaults
+    registry = ChannelRegistry({"max_turns": 5})
+    try:
+        dispatched = await _reload(
+            tmp_path,
+            "agent:\n  max_turns: 9\n  reasoning_history: keep\n  keep_thinking_in_history: true\n",
+            registry,
+        )
+        assert len(dispatched) == 1
+        assert registry.agent_defaults["max_turns"] == 9
+    finally:
+        ChannelRegistry.agent_defaults = saved_class_defaults
+
+
+@pytest.mark.parametrize("key", ["reasoning_history", "keep_thinking_in_history"])
+async def test_reload_rejects_retired_reasoning_key_in_a_channel_entry(tmp_path, caplog, key):
+    """A reload whose channels: entry sets a retired reasoning key is refused
+    with the unknown-key error naming channels.<id>.<key>."""
+    from corvidae.channel import ChannelRegistry
+
+    saved_class_defaults = ChannelRegistry.agent_defaults
+    registry = ChannelRegistry({"max_turns": 5})
+    try:
+        with caplog.at_level(logging.ERROR, logger="corvidae.config_watcher"):
+            dispatched = await _reload(
+                tmp_path, f"channels:\n  'irc:#lex':\n    {key}: keep\n", registry
+            )
+        assert dispatched == []
+    finally:
+        ChannelRegistry.agent_defaults = saved_class_defaults
+    errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert any(f"unknown key(s) channels.irc:#lex.{key} = 'keep'" in m
+               and "reload skipped" in m for m in errors), errors
+
+
 @pytest.mark.parametrize(
     "daemon_yaml,expected",
     [
@@ -828,7 +902,7 @@ async def test_reload_with_bad_daemon_idle_key_is_rejected(
         f"daemon:\n  {daemon_yaml}\n"
     )
 
-    registry = ChannelRegistry({"reasoning_history": "drop"})
+    registry = ChannelRegistry({"max_turns": 5})
     pm = MagicMock()
     pm.hook.on_config_reload.get_hookimpls.return_value = []
     pm.get_plugin.return_value = registry
@@ -857,7 +931,7 @@ async def test_reload_with_bad_daemon_idle_key_is_rejected(
 
     # The reload is rejected before anything is applied or dispatched.
     assert not dispatched
-    assert registry.agent_defaults == {"reasoning_history": "drop"}
+    assert registry.agent_defaults == {"max_turns": 5}
     # The log names the removed key so the operator can delete it.
     assert any(r.levelno >= logging.ERROR for r in caplog.records)
     for text in expected:
@@ -1475,7 +1549,7 @@ async def test_reload_with_bad_tools_timeouts_is_rejected(tmp_path, caplog):
         "tools:\n  timeouts: [a]\n"
     )
 
-    registry = ChannelRegistry({"reasoning_history": "drop"})
+    registry = ChannelRegistry({"max_turns": 5})
     pm = MagicMock()
     pm.hook.on_config_reload.get_hookimpls.return_value = []
     pm.get_plugin.return_value = registry
@@ -1504,7 +1578,7 @@ async def test_reload_with_bad_tools_timeouts_is_rejected(tmp_path, caplog):
 
     # Rejected before anything is applied or dispatched.
     assert not dispatched
-    assert registry.agent_defaults == {"reasoning_history": "drop"}
+    assert registry.agent_defaults == {"max_turns": 5}
     assert any(r.levelno >= logging.ERROR for r in caplog.records)
     # R6: the refusal names the key, the rejected value and what is accepted.
     assert "tools.timeouts" in caplog.text

@@ -36,7 +36,6 @@ from __future__ import annotations
 import copy
 import json
 import re
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -113,15 +112,12 @@ class ViewInputs:
         system_prompt: Heads the view (the channel's identity + register).
         max_tokens: The channel's context budget (``max_context_tokens``).
         mid_role: ``build_prompt``'s ``mid_conversation_system_role``.
-        apply_reasoning_history: The channel's ``reasoning_history`` policy,
-            bound; mutates a message list in place.
         fence_key: The key fenced payloads' nonces derive from.
     """
 
     system_prompt: str
     max_tokens: int
     mid_role: str
-    apply_reasoning_history: Callable[[list[dict]], None]
     fence_key: bytes
 
 

@@ -2,11 +2,10 @@
 
 A consolidation range that has left the live window is written from the
 view the agent had: the channel's system prompt, the summary in force plus
-the rows after its boundary (trimmed to the channel's budget, under its
-reasoning_history policy), and the consolidation instruction, sent on the
-consolidation stage's client (main) with no tools. A range spanning more
-than one window, or more than one budget, is split into one view and one
-record per segment.
+the rows after its boundary (trimmed to the channel's budget), and the
+consolidation instruction, sent on the consolidation stage's client (main)
+with no tools. A range spanning more than one window, or more than one
+budget, is split into one view and one record per segment.
 
 Summaries are created the way the daemon creates them: rows are persisted,
 then ``PersistencePlugin.on_compaction`` writes the summary row (never an
@@ -336,28 +335,22 @@ async def test_record_embedding_asks_for_the_embedding_stage(env):
 
 
 # ---------------------------------------------------------------------------
-# R7: the channel's reasoning_history policy
+# Reasoning
 # ---------------------------------------------------------------------------
 
 
-async def test_catchup_view_applies_reasoning_history_drop(env):
-    """R7: with ``drop``, reasoning stored on an assistant row never reaches
-    the request, though the row's content does."""
-    env.agent.reasoning_history = "drop"
+async def test_catchup_view_carries_reasoning(env):
+    """Reasoning stored on an assistant row reaches the request with the row."""
     rows = await env.rows([
         user("what is the capital of France?"),
-        {"role": "assistant", "content": "ANSWER: Paris", "reasoning_content": "SECRET THINKING"},
+        {"role": "assistant", "content": "ANSWER: Paris", "reasoning_content": "STORED THINKING"},
     ])
 
     await env.consolidate(rows[-1])
 
     [call] = env.main.chat_calls
-    messages = call["messages"]
-    # A view (system prompt first) that carries the stored row's content.
-    assert messages[0] == {"role": "system", "content": SYSTEM}
-    assert any(m.get("content") == "ANSWER: Paris" for m in messages[1:])
-    assert "SECRET THINKING" not in dump(messages)
-    assert not any("reasoning_content" in m for m in messages)
+    [assistant] = [m for m in call["messages"] if m.get("content") == "ANSWER: Paris"]
+    assert assistant["reasoning_content"] == "STORED THINKING"
 
 
 # ---------------------------------------------------------------------------

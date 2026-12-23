@@ -422,7 +422,6 @@ class TestRequestLogprobsInRequestBody:
             agent_defaults={
                 "system_prompt": "You are a test assistant.",
                 "max_context_tokens": 8000,
-                "reasoning_history": "drop",
             },
         )
         plugin._client = MagicMock()
@@ -458,7 +457,6 @@ class TestRequestLogprobsInRequestBody:
             agent_defaults={
                 "system_prompt": "You are a test assistant.",
                 "max_context_tokens": 8000,
-                "reasoning_history": "drop",
             },
         )
         plugin._client = MagicMock()

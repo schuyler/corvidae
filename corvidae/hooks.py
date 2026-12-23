@@ -1902,22 +1902,6 @@ class AgentSpec:
         """
 
     @hookspec
-    async def after_persist_assistant(self, channel: "Channel", message: dict) -> None:
-        """Called after the assistant message has been persisted to the conversation log.
-
-        Grammar class: observe (broadcast; return value ignored).
-
-        Plugins may mutate the in-memory message dict (e.g., to strip
-        reasoning_content). The DB copy is already written at call time;
-        mutations affect only subsequent prompt builds. No return value is used.
-
-        Args:
-            channel: The Channel where the conversation is happening.
-            message: The in-memory assistant message dict just appended to the
-                conversation log. Mutations affect subsequent prompt builds only.
-        """
-
-    @hookspec
     async def on_turn_ended_without_final(
         self, channel: "Channel", trace_id: str | None
     ) -> None:

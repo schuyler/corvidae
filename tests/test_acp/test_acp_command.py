@@ -127,25 +127,6 @@ class TestAcpConfigErrors:
         assert str(bad) in combined
         assert "Traceback" not in combined
 
-    def test_removed_config_key_reports_the_key(self, tmp_path):
-        bad = tmp_path / "agent.yaml"
-        bad.write_text(
-            "agent:\n"
-            "  system_prompt: hi\n"
-            "  max_context_tokens: 8000\n"
-            "  keep_thinking_in_history: true\n"
-        )
-
-        result, combined = self._invoke(bad)
-
-        assert result.exit_code != 0
-        # Runtime.start reports agent/channels validation itself, as the
-        # same "Config error: ... — check <path>" line serve prints.
-        assert "config error" in combined.lower()
-        assert str(bad) in combined
-        assert "reasoning_history" in combined
-        assert "Traceback" not in combined
-
     def test_directory_as_config_reports_that(self, tmp_path):
         result, combined = self._invoke(tmp_path)
 

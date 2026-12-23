@@ -39,7 +39,6 @@ import aiohttp
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, fields as dc_fields, replace
 from enum import Enum
-from functools import partial
 from pathlib import Path
 
 from corvidae.clock import Clock, Timer
@@ -93,7 +92,6 @@ from corvidae.fork import (
     looks_like_tool_call,
     parse_forks_config,
 )
-from corvidae.thinking import apply_reasoning_history
 from corvidae.checks import gather, resolve_check_allowance
 from corvidae.held import LATE_CHECK_SOURCE, STUB_ANNOTATION, Contribution, HeldContext
 from corvidae.hooks import (
@@ -2107,8 +2105,7 @@ class Agent(CorvidaePlugin):
                 logger.warning("persist_message hook failed", exc_info=True)
 
             # 8b. Send an OutboundThinking event if the LLM produced
-            # reasoning_content, unless the thinking gate vetoes it. The marker
-            # waits until after step 9, which works on the assistant message.
+            # reasoning_content, unless the thinking gate vetoes it.
             unsent_markers: list[tuple[str, str]] = []
             if unsent:
                 unsent_markers.append(("final", display_text or ""))
@@ -2127,11 +2124,7 @@ class Agent(CorvidaePlugin):
                 else:
                     unsent_markers.append(("thinking", reasoning_text))
 
-            # 9. Let plugins post-process the in-memory assistant message (e.g., strip reasoning_content)
-            # Observe hook, as above (#1094, #1097).
-            await self.pm.ahook.after_persist_assistant(channel=channel, message=assistant_in_window)
-
-            # 9b. Mark each vetoed emission in the window (persisted, so the
+            # 9. Mark each vetoed emission in the window (persisted, so the
             # marker reloads beside the row it describes).
             for emission, text in unsent_markers:
                 await self._append_unsent_marker(channel, emission, text)
@@ -2296,7 +2289,6 @@ class Agent(CorvidaePlugin):
                 "in message_log for this range"
             )
         resolved = self._registry.resolve_config(channel)
-        policy = resolved["reasoning_history"]
         # The live conversation's own prompt is the one the agent had (D17).
         conv = channel.conversation
         system_prompt = conv.system_prompt if conv is not None else await self.channel_system_prompt(channel)
@@ -2304,7 +2296,6 @@ class Agent(CorvidaePlugin):
             system_prompt=system_prompt,
             max_tokens=resolved["max_context_tokens"],
             mid_role=self._mid_conversation_system_role,
-            apply_reasoning_history=partial(apply_reasoning_history, policy=policy),
             fence_key=self._fence_key,
         )
 

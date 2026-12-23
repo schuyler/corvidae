@@ -142,12 +142,11 @@ class TestPrecedence:
         forgets fails here."""
         from dataclasses import fields
 
-        from corvidae.channel import ReasoningHistory, ToolTurnText
+        from corvidae.channel import ToolTurnText
 
         values = {
             "register_prompt": "WIDE",
             "max_context_tokens": 4000,
-            "reasoning_history": "keep",
             "max_turns": 2,
             "max_tool_calls_per_turn": 4,
             "tool_turn_text": "progress",
@@ -162,7 +161,6 @@ class TestPrecedence:
         resolved = _resolved(registry, "signal", "aci-15")
         assert resolved["register_prompt"] == "WIDE"
         assert resolved["max_context_tokens"] == 4000
-        assert resolved["reasoning_history"] is ReasoningHistory.KEEP
         assert resolved["max_turns"] == 2
         assert resolved["max_tool_calls_per_turn"] == 4
         assert resolved["tool_turn_text"] is ToolTurnText.PROGRESS
@@ -275,7 +273,7 @@ class TestValidation:
         registry = ChannelRegistry(dict(AGENT))
         with pytest.raises(ValueError, match=r"channels\.signal:\*"):
             load_channel_config(
-                {"channels": {"signal:*": {"reasoning_history": "sometimes"}}}, registry
+                {"channels": {"signal:*": {"tool_turn_text": "sometimes"}}}, registry
             )
 
     def test_invalid_tools_in_a_wide_entry_names_the_wide_key(self):
@@ -297,7 +295,7 @@ class TestValidation:
         config = {
             "channels": {
                 "irc:#lex": {"max_turns": 3},
-                "signal:*": {"reasoning_history": "sometimes"},
+                "signal:*": {"tool_turn_text": "sometimes"},
             }
         }
         with pytest.raises(ValueError):
@@ -313,7 +311,7 @@ class TestValidation:
                 {
                     "channels": {
                         "signal:*": {"register_prompt": "NEW"},
-                        "irc:#lex": {"reasoning_history": "sometimes"},
+                        "irc:#lex": {"tool_turn_text": "sometimes"},
                     }
                 },
                 registry,

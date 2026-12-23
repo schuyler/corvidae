@@ -38,7 +38,6 @@ measurement needs one.
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import inspect
 import json
 import logging
@@ -54,14 +53,13 @@ import aiosqlite
 import click
 import yaml
 
-from corvidae.channel import ChannelRegistry, apply_channel_config, parse_channel_config
+from corvidae.agent import _resolve_mid_conversation_system_role
 from corvidae.context import message_tokens
 from corvidae.fork import ViewInputs
 from corvidae.llm import LLMClient
 from corvidae.llm_plugin import parse_llm_config
 from corvidae.persistence import add_column_if_missing
 from corvidae.prompts import resolve_prompt
-from corvidae.thinking import apply_reasoning_history
 from corvidae_cognition.memory import (
     CONSOLIDATION_EXTRA_BODY,
     RUBRIC_PROMPT,
@@ -585,7 +583,7 @@ async def _run_segment(
 
 async def run_reconsolidation(
     db: aiosqlite.Connection, *, settings: RunSettings,
-    inputs_for: Callable[[str], ViewInputs], clients: Clients,
+    mid_role: str, clients: Clients,
     dry_run: bool = False, echo: Callable[[str], None] = click.echo,
 ) -> RunReport:
     """Re-consolidate the selected stretches of each channel on the copy ``db``.
@@ -600,6 +598,10 @@ async def run_reconsolidation(
             extension, or an unknown ``--channel``.
     """
     report = RunReport()
+    # No daemon key file offline; prompts here are not compared across runs.
+    inputs = ViewInputs(
+        settings.system_prompt, settings.segment_budget, mid_role, os.urandom(32)
+    )
     vec = await _prepare(db, dry_run)
     width = None if dry_run else await _vector_width(db, clients, vec)
 
@@ -642,8 +644,6 @@ async def run_reconsolidation(
         else:
             intervals = stored
 
-        # The segment budget replaces the channel's max_context_tokens.
-        inputs = dataclasses.replace(inputs_for(channel_id), max_tokens=settings.segment_budget)
         done: set[tuple[int, int]] = set()
         if await _table_exists(db, "memory_reply"):
             async with db.execute(
@@ -725,42 +725,13 @@ def _build_client(llm_config, stage: str, kind: str = "chat") -> tuple[LLMClient
     return LLMClient(**{k: cfg[k] for k in _LLM_CLIENT_KEYS if k in cfg}), cfg
 
 
-def _inputs_resolver(config: dict, system_prompt: str) -> Callable[[str], ViewInputs]:
-    """Per-channel ViewInputs from ``agent.yaml``, layered as the daemon layers
-    them (exact ``channels:`` entry, transport-wide entries, ``agent:``)."""
-    agent_cfg = config.get("agent") or {}
-    registry = ChannelRegistry(agent_defaults=agent_cfg)
-    try:
-        apply_channel_config(parse_channel_config(config), registry)
-    except ValueError as exc:
-        raise click.ClickException(f"{exc} — check the channels: section of agent.yaml") from exc
-    mid_role = agent_cfg.get("mid_conversation_system_role", "system")
-    if mid_role not in ("system", "user"):
-        logger.warning("agent.mid_conversation_system_role %r is not 'system' or 'user'; "
-                       "using 'system'", mid_role)
-        mid_role = "system"
-    # No daemon key file offline; prompts here are not compared across runs.
-    fence_key = os.urandom(32)
-
-    def resolve(channel_id: str) -> ViewInputs:
-        transport, _, scope = channel_id.partition(":")
-        resolved = registry.resolve_config(registry.get_or_create(transport, scope))
-        policy = resolved["reasoning_history"]
-        return ViewInputs(
-            system_prompt, resolved["max_context_tokens"], mid_role,
-            lambda messages: apply_reasoning_history(messages, policy), fence_key,
-        )
-
-    return resolve
-
-
 @click.command("reconsolidate")
 @click.option("--db", "db_path", required=True, type=click.Path(path_type=Path),
               help="The copy to rewrite (never the daemon's live sessions.db).")
 @click.option("--snapshot-from", type=click.Path(path_type=Path), default=None,
               help="Snapshot this sessions.db into a new --db first and mark it a copy.")
 @click.option("--config", "config_path", type=click.Path(path_type=Path), default="agent.yaml",
-              show_default=True, help="agent.yaml: llm profiles, channels, memory settings.")
+              show_default=True, help="agent.yaml: llm profiles, memory settings.")
 @click.option("--system-prompt", "system_prompt_file", required=True,
               type=click.Path(exists=True, dir_okay=False, path_type=Path),
               help="The identity + register that heads every view (recorded per segment).")
@@ -821,7 +792,7 @@ def reconsolidate_command(
             segment_budget, instruction, system_prompt, tuple(channels) or None,
             since_ts, until_ts, min_source_tokens, rubric_prompt,
         )
-        inputs_for = _inputs_resolver(config, system_prompt)
+        mid_role = _resolve_mid_conversation_system_role(config.get("agent") or {})
 
         clients = [consolidation, rubric] + ([embedding] if embedding is not None else [])
         for client in clients:
@@ -831,7 +802,7 @@ def reconsolidate_command(
                 await db.execute("PRAGMA busy_timeout = 5000")
                 try:
                     report = await run_reconsolidation(
-                        db, settings=settings, inputs_for=inputs_for,
+                        db, settings=settings, mid_role=mid_role,
                         clients=Clients(consolidation, rubric, embedding, identity), dry_run=dry_run,
                     )
                 except click.ClickException:

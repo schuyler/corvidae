@@ -41,7 +41,6 @@ async def _build_harness(
     registry.agent_defaults = {
         "system_prompt": "You are a test assistant.",
         "max_context_tokens": 8000,
-        "reasoning_history": "drop",
         "max_turns": 3,
     }
     pm.register(registry, name="registry")
@@ -692,7 +691,6 @@ class TestIntegration:
         registry.agent_defaults = {
             "system_prompt": "You are a test assistant.",
             "max_context_tokens": 8000,
-            "reasoning_history": "drop",
             "max_turns": 3,
         }
         pm.register(registry, name="registry")
@@ -781,7 +779,6 @@ class TestIntegration:
         registry.agent_defaults = {
             "system_prompt": "You are a test assistant.",
             "max_context_tokens": 8000,
-            "reasoning_history": "drop",
             "max_turns": 2,  # low limit to test exhaustion
         }
         pm.register(registry, name="registry")
@@ -867,7 +864,6 @@ class TestIntegration:
         registry.agent_defaults = {
             "system_prompt": "You are a test assistant.",
             "max_context_tokens": 8000,
-            "reasoning_history": "drop",
             "max_turns": 3,
         }
         pm.register(registry, name="registry")
@@ -1097,7 +1093,6 @@ class TestHopPropagation:
         registry.agent_defaults = {
             "system_prompt": "You are a test assistant.",
             "max_context_tokens": 8000,
-            "reasoning_history": "drop",
             "max_turns": 3,
         }
         pm.register(registry, name="registry")
@@ -1177,7 +1172,6 @@ class TestHopPropagation:
         registry.agent_defaults = {
             "system_prompt": "You are a test assistant.",
             "max_context_tokens": 8000,
-            "reasoning_history": "drop",
             "max_turns": 3,
         }
         pm.register(registry, name="registry")

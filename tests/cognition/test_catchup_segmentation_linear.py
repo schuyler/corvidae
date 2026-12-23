@@ -39,7 +39,6 @@ from corvidae.fork import (
     snap_cut_to_tool_boundary,
 )
 from corvidae.persistence import decodable_summaries, view_rows
-from corvidae.thinking import strip_reasoning_content
 
 CHANNEL = "irc:#segments"
 SYSTEM = "IDENTITY\n\nREGISTER"
@@ -71,9 +70,8 @@ FORK_PROMPT = (
 
 
 def inputs(max_tokens: int) -> ViewInputs:
-    """A channel's view inputs: a fixed system prompt, the given budget, and
-    the "drop" reasoning policy, which edits the segment's copies in place."""
-    return ViewInputs(SYSTEM, max_tokens, "system", strip_reasoning_content, b"k" * 32)
+    """A channel's view inputs: a fixed system prompt and the given budget."""
+    return ViewInputs(SYSTEM, max_tokens, "system", b"k" * 32)
 
 
 async def seed(rows: list[tuple[str, dict]]) -> aiosqlite.Connection:
@@ -99,7 +97,7 @@ async def seed(rows: list[tuple[str, dict]]) -> aiosqlite.Connection:
 def chat(rng: random.Random, n: int, tag: str) -> list[tuple[str, dict]]:
     """``n`` alternating user/assistant rows of varied length, so cuts and fit
     starts don't fall on a regular grid; some assistant rows carry
-    reasoning_content for the drop policy to strip."""
+    reasoning_content."""
     out = []
     for i in range(n):
         role = "user" if i % 2 == 0 else "assistant"
@@ -522,8 +520,7 @@ async def _oracle_build_catchup_segments(
     the rows reload would load under it, capped at the run's last row. A run
     is cut into segments that each fit ``inputs.max_tokens`` (see
     ``_segment_run``); each segment's view is trimmed oldest-first to the
-    budget, put under ``inputs.apply_reasoning_history``, and ends with the
-    consolidation instruction. The request body is always
+    budget and ends with the consolidation instruction. The request body is always
     ``CONSOLIDATION_EXTRA_BODY`` with no tools. The daemon and the replay
     harness both call this, so they cannot diverge (R10).
     """
@@ -614,11 +611,9 @@ async def _oracle_build_catchup_segments(
             return fork_prompt + "\n\n" + _fork_range_sentence(window.messages, dialog_ids)
 
         # I0: the instruction's size on the untrimmed window, reserved by
-        # fitting the window to what is left. Then the live loop's order:
-        # fit, then the reasoning_history policy.
+        # fitting the window to what is left.
         reserve = message_tokens({"role": "user", "content": instruction()})
         dropped, truncated = window.fit_to_budget(inputs.max_tokens - reserve)
-        inputs.apply_reasoning_history(window.messages)
 
         # 8. Warnings: rows the view lost, truncation, residual overage.
         lost = sorted(

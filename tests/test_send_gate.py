@@ -467,7 +467,7 @@ class TestProgressAndThinkingVetoes:
         assert [t for m, t in rows if m.get("role") == "assistant"] == ["message"]
         markers = _markers(channel.conversation.messages)
         assert [unsent_marker_emission(m["content"]) for m in markers] == ["thinking"]
-        # Reasoning must not outlive reasoning_history: drop in a marker.
+        # The marker quotes none of the vetoed reasoning.
         assert "pondering deeply" not in markers[0]["content"]
 
     async def test_both_vetoes_reload_identically(self, env):
@@ -481,11 +481,7 @@ class TestProgressAndThinkingVetoes:
 
         live = [{k: v for k, v in m.items() if k != "_db_id"} for m in channel.conversation.messages]
         reloaded = await plugin.pm.get_plugin("persistence").resolve_conversation(channel=channel)
-        # reasoning_history: drop strips reasoning from the live window only.
-        reloaded_clean = [
-            {k: v for k, v in m.items() if k not in ("_db_id", "reasoning_content")}
-            for m in reloaded
-        ]
+        reloaded_clean = [{k: v for k, v in m.items() if k != "_db_id"} for m in reloaded]
         assert reloaded_clean == live
         assert [unsent_marker_emission(m["content"]) for m in _markers(reloaded)] == ["progress", "thinking"]
 

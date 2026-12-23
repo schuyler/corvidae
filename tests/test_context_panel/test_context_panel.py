@@ -1,7 +1,7 @@
 """Server-side tests for the context panel plugin (issue #687).
 
-Real ContextWindows and the kernel's own fit_to_budget, replace_with_summary
-and apply_reasoning_history drive the change cases; requests go through a real
+Real ContextWindows, the kernel's own fit_to_budget and replace_with_summary,
+and an in-place row edit drive the change cases; requests go through a real
 WebPlugin, so the panel's routes sit behind the console's authentication.
 """
 
@@ -16,12 +16,11 @@ with optional_extra("context_panel"):
     from context_panel import ContextPanelPlugin
 
 from corvidae.agent import Agent
-from corvidae.channel import ChannelRegistry, ReasoningHistory
+from corvidae.channel import ChannelRegistry
 from corvidae_web.web import WebPlugin
 from corvidae.context import ContextWindow, MessageType, count_tokens, message_tokens
 from corvidae.hooks import TransportPlugin, create_plugin_manager, install_plugin_hookspecs
 from corvidae.outbound import OutboundProgress, OutboundThinking, OutboundToolStatus
-from corvidae.thinking import apply_reasoning_history
 from corvidae.tool_policy import ToolView
 from tests.test_web.test_web_plugin import (  # noqa: F401
     TOKEN,
@@ -497,9 +496,7 @@ class TestTail:
             {"role": "assistant", "content": "a2", "reasoning_content": "think 2"},
         ])
         cursor = (await open_window(env, "web:main"))["cursor"]
-        apply_reasoning_history(win.messages, ReasoningHistory.EXCHANGE)
-        assert "reasoning_content" not in win.messages[1]
-        assert "reasoning_content" in win.messages[3]
+        del win.messages[1]["reasoning_content"]
         assert (await poll(env, "web:main", cursor))["resync"] is True
 
     async def test_tail_unloaded_channel_reported(self, make_env):
@@ -562,8 +559,7 @@ class TestLive:
         win.append({"role": "assistant", "content": "reply", "reasoning_content": "secret thought"})
         channel = env.registry.get("web:main")
         await env.pm.ahook.send(channel=channel, event=OutboundThinking(text="secret thought"))
-        apply_reasoning_history(win.messages, ReasoningHistory.DROP)
-        assert "reasoning_content" not in win.messages[-1]
+        del win.messages[-1]["reasoning_content"]
         live = (await poll(env, "web:main"))["live"]
         assert [e["text"] for e in live] == ["secret thought"]
 

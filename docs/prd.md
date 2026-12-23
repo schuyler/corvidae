@@ -621,18 +621,10 @@ Discord transports are in the README of each one's package under
    speaks, or the agent takes a turn, before a result arrives, the
    placeholder stays and the result renders where it arrived, labelled as
    the result of that earlier call.
-6. Reasoning history is a per-channel mode: drop it from history, keep only
-   the current exchange's, or keep all of it. It is resolved per channel
-   and applied to the whole in-memory window before every call, so reloaded
-   history obeys it. An agent override of it takes effect at the next
-   compaction boundary or conversation start (§3.5.6, principle 15).
-   Keeping the current exchange's strips assistant messages before the last
-   `role: user` message, matching the Qwen template boundary; the database
-   always keeps reasoning. Any other value, or the retired setting, fails
-   at startup and on reload. The text of a turn whose tool calls dispatch
-   is stored and emitted as reasoning by default, so it is not kept as
-   visible content, where it becomes an in-context example; per channel,
-   it can instead be sent as progress and stored as content.
+6. The text of a turn whose tool calls dispatch is stored and emitted as
+   reasoning by default, so it is not kept as visible content, where it
+   becomes an in-context example; per channel, it can instead be sent as
+   progress and stored as content.
 7. The operator sets, to `system` or `user`, the role under which every
    non-leading system message is sent (held CONTEXT, notifications
    without a tool-call id, framed orphan results, framed late results). It
@@ -842,8 +834,8 @@ Discord transports are in the README of each one's package under
    per channel (except the identity, which is agent-wide, §3.3.8):
    model and inference parameters (`model` and `logprobs` among them),
    which go into the request body; the framework's own settings (the turn
-   limit, the context-token limit, reasoning-history handling and the
-   handling of a tool-call turn's text, validated); and dotted plugin
+   limit, the context-token limit and the handling of a tool-call turn's
+   text, validated); and dotted plugin
    tunables. The request-body keys the agent loop builds itself
    (`messages`, `tools`, `tool_choice`, `stream`) are never overridden: an
    override there would replace the loop's work on every turn rather than
@@ -859,7 +851,7 @@ Discord transports are in the README of each one's package under
    and an override of a channel's register to that channel (§3.3.8). An
    override that changes already-rendered content (the identity, a
    register, the
-   mid-conversation system-role choice, reasoning-history handling) takes
+   mid-conversation system-role choice) takes
    effect at
    the channel's next compaction boundary or conversation start, as plugin
    sections do (§3.3.8; principle 2). The settings tool can't lift a lock or
@@ -1392,9 +1384,8 @@ channel's system prompt, then the window as the agent held it, then one
 `user` instruction. When the range is still in the live window the view is
 that window. When it has left the window the view is rebuilt from
 the conversation log: the summary then in force and the rows after its boundary,
-trimmed oldest-first to the channel's budget as the live window is, under
-the channel's reasoning-history setting; a range too long for one budget is
-written as several views. A fork is the view of the live window sent with
+trimmed oldest-first to the channel's budget as the live window is; a range
+too long for one budget is written as several views. A fork is the view of the live window sent with
 the agent's tools under the stage's profile, which is what lets it
 reuse the cache, as long as that profile renders the prompt as the
 profile of the window's main turns does. A compaction's consolidation may
@@ -1867,7 +1858,6 @@ record that holds the reasoning.
 | Same repository, second distribution for cognition; no compatibility aliases on renamed hooks | principle 1; §1 |
 | Observe hooks (`on_`/`before_`/`after_`) fail soft by prefix, applied once by the kernel's plugin manager, which wraps each implementation as it is registered so that during fail-soft dispatch a raise comes back as a value, not at each call site; dispatch is stock apluggy, and the apluggy fork carries only behaviour pluggy implies and bug fixes, not features corvidae alone needs; only `on_init` and `on_start` fail hard (`on_web_console_init` is not exempt). This retires the `collect_` class, which bypassed apluggy dispatch to isolate failures for one hook | §3.1.10; owner, 2026-11-19, 2026-11-20; #1094; #1104 |
 | No typed event bus unless the observe class passes 20 hooks or a third `send`-shaped consolidation appears | §3.1.11 |
-| `thinking.py` is kernel | principle 1 |
 | A hook only one plugin calls is owned by that plugin, not `AgentSpec`; names are `<prefix><owner>_<name>`, one owner per hook, checked at startup; the admission criterion (§3.1.11) still applies | #229 |
 | Review findings gate on consequence for inputs a real source can deliver, not on likelihood; tests derive from acceptance criteria, not the design's test list; new capability goes through requirements | principle 12 |
 | Summary role: `assistant` from the agent's own view, `user` only when the retained tail has no user message, or for a neutral summary written without the view (evals), with data framing | §3.3.3; `threat-model.md` finding 3; #380; #388 |

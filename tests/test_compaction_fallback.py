@@ -111,7 +111,6 @@ async def make_rig(*, max_tokens: int = MAX_TOKENS, compaction: bool = True,
     plugin, channel, db = await build_plugin_and_channel(agent_defaults={
         "system_prompt": system_prompt,
         "max_context_tokens": max_tokens,
-        "reasoning_history": "drop",
     })
     client = MagicMock()
     client.chat = AsyncMock(return_value=_make_text_response("ok"))

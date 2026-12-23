@@ -50,24 +50,6 @@ logger = logging.getLogger(__name__)
 _prompt_logger = logging.getLogger("corvidae.prompt")
 
 
-class ReasoningHistory(str, enum.Enum):
-    """What happens to ``reasoning_content`` in the in-memory history.
-
-    DROP: strip it from every assistant message.
-    EXCHANGE: keep it only on assistant messages after the last user message
-        (the current exchange, including a tool chain in progress); strip it
-        from completed exchanges. Pair with the server's
-        ``preserve_thinking`` off.
-    KEEP: never strip it.
-
-    The DB record always keeps it regardless of policy.
-    """
-
-    DROP = "drop"
-    EXCHANGE = "exchange"
-    KEEP = "keep"
-
-
 class ToolTurnText(str, enum.Enum):
     """What happens to the text of a turn whose tool calls will dispatch.
 
@@ -78,30 +60,6 @@ class ToolTurnText(str, enum.Enum):
 
     PROGRESS = "progress"
     REASONING = "reasoning"
-
-
-#: Config key replaced by ``reasoning_history``; rejected so a stale
-#: agent.yaml fails loudly instead of silently getting the default.
-_REMOVED_REASONING_KEY = "keep_thinking_in_history"
-
-
-def parse_reasoning_history(value: object) -> ReasoningHistory:
-    """Return ``value`` as a ReasoningHistory, or raise ValueError.
-
-    Only the exact strings "drop", "exchange", and "keep" are accepted —
-    booleans from the removed keep_thinking_in_history key are rejected
-    rather than mapped.
-    """
-    # Only strings can name a policy; anything else falls through to the error.
-    if isinstance(value, str):
-        try:
-            return ReasoningHistory(value)
-        except ValueError:
-            pass
-    choices = ", ".join(m.value for m in ReasoningHistory)
-    raise ValueError(
-        f"reasoning_history must be one of {choices}; got {value!r}"
-    )
 
 
 def parse_tool_turn_text(value: object) -> ToolTurnText:
@@ -115,19 +73,9 @@ def parse_tool_turn_text(value: object) -> ToolTurnText:
     raise ValueError(f"tool_turn_text must be one of {choices}; got {value!r}")
 
 
-def _check_reasoning_keys(section: dict, where: str) -> None:
-    """Reject the removed key and an invalid reasoning_history or
-    tool_turn_text in a config section (the ``agent`` block or one ``channels`` entry)."""
-    if _REMOVED_REASONING_KEY in section:
-        raise ValueError(
-            f"{where}: {_REMOVED_REASONING_KEY} was removed; use "
-            f"reasoning_history: drop | exchange | keep"
-        )
-    if section.get("reasoning_history") is not None:
-        try:
-            parse_reasoning_history(section["reasoning_history"])
-        except ValueError as exc:
-            raise ValueError(f"{where}: {exc}") from exc
+def _check_tool_turn_text(section: dict, where: str) -> None:
+    """Reject an invalid tool_turn_text in a config section (the ``agent``
+    block or one ``channels`` entry)."""
     if section.get("tool_turn_text") is not None:
         try:
             parse_tool_turn_text(section["tool_turn_text"])
@@ -139,11 +87,10 @@ def validate_agent_config(agent: dict) -> None:
     """Validate the ``agent`` config section before it becomes agent_defaults.
 
     Raises:
-        ValueError: on the removed keep_thinking_in_history key, an
-            invalid reasoning_history or tool_turn_text value, or an
-            invalid agent.forks section.
+        ValueError: on an invalid tool_turn_text value or an invalid
+            agent.forks section.
     """
-    _check_reasoning_keys(agent, "agent")
+    _check_tool_turn_text(agent, "agent")
     _check_register_prompt(agent.get("register_prompt"), "agent.register_prompt")
     _check_seconds(agent.get("check_allowance_min"), "agent.check_allowance_min")
     # Agent-level defaults reach every channel that sets no value of its own
@@ -158,8 +105,7 @@ def validate_agent_config(agent: dict) -> None:
 #: key is rejected (#205). Keep in step with the ChannelConfig fields below.
 CHANNEL_ENTRY_KEYS: tuple[str, ...] = (
     "register_prompt", "max_context_tokens", "max_turns",
-    "max_tool_calls_per_turn", "reasoning_history", "tool_turn_text",
-    "tools", "check_allowance",
+    "max_tool_calls_per_turn", "tool_turn_text", "tools", "check_allowance",
 )
 
 #: Channel key replaced by ``register_prompt`` (#316): the identity is
@@ -227,7 +173,6 @@ class ChannelConfig:
     # None means "not configured": the owning transport's default applies.
     register_prompt: str | list[str] | None = None
     max_context_tokens: int | None = None
-    reasoning_history: str | None = None
     tool_turn_text: str | None = None
     max_turns: int | None = None
     # Seconds a veto check may delay a reply (#1162). Not merged by
@@ -272,11 +217,6 @@ class ChannelConfig:
                 self.max_context_tokens if self.max_context_tokens is not None
                 else agent_defaults.get("max_context_tokens", 24000)
             ),
-            "reasoning_history": (
-                self.reasoning_history
-                if self.reasoning_history is not None
-                else agent_defaults.get("reasoning_history", ReasoningHistory.DROP)
-            ),
             "tool_turn_text": (
                 self.tool_turn_text
                 if self.tool_turn_text is not None
@@ -302,12 +242,8 @@ class ChannelConfig:
                 {k: v for k, v in runtime_overrides.items() if k not in RUNTIME_META_KEYS}
             )
 
-        # Normalize the reasoning policy to the enum after every layer has
-        # applied, so a bad value from any layer raises here.
-        resolved["reasoning_history"] = parse_reasoning_history(
-            resolved["reasoning_history"]
-        )
-
+        # Normalize after every layer has applied, so a bad value from any
+        # layer raises here.
         resolved["tool_turn_text"] = parse_tool_turn_text(
             resolved["tool_turn_text"]
         )
@@ -323,8 +259,8 @@ class ChannelConfig:
 #: ChannelConfig fields resolved by ChannelConfig.resolve (disabled_tools
 #: is unioned by Channel.disabled_tools instead).
 _SCALAR_FIELDS = (
-    "register_prompt", "max_context_tokens", "reasoning_history",
-    "tool_turn_text", "max_turns", "max_tool_calls_per_turn",
+    "register_prompt", "max_context_tokens", "tool_turn_text", "max_turns",
+    "max_tool_calls_per_turn",
 )
 
 #: The suffix that turns a ``channels:`` key into a transport-wide entry.
@@ -646,9 +582,8 @@ def parse_channel_config(config: dict) -> ParsedChannels:
             (#242), max_turns or max_context_tokens is not an integer, a
             channel key does not contain a colon separator, a
             transport-wide key is malformed, or an entry is not a mapping,
-            uses the removed keep_thinking_in_history key, an unknown key
-            (#205), an invalid reasoning_history value, or a malformed tools
-            block.
+            uses an unknown key (#205), an invalid tool_turn_text value, or
+            a malformed tools block.
     """
     channels_config = config.get("channels")
     # An empty YAML section parses as null: no channels.
@@ -688,7 +623,7 @@ def parse_channel_config(config: dict) -> ParsedChannels:
             raise ValueError(
                 f"Channel config for {channel_id!r} must be a mapping, got {type(overrides).__name__!r}"
             )
-        _check_reasoning_keys(overrides, f"channels.{channel_id}")
+        _check_tool_turn_text(overrides, f"channels.{channel_id}")
         # The identity is agent-wide (#316). Rescue a stale key rather than
         # refuse the config (PRD principle 5): skip it, say where it belongs.
         if _REMOVED_CHANNEL_PROMPT_KEY in overrides:
@@ -728,7 +663,6 @@ def parse_channel_config(config: dict) -> ParsedChannels:
         channel_config = ChannelConfig(
             register_prompt=overrides.get("register_prompt"),
             max_context_tokens=overrides.get("max_context_tokens"),
-            reasoning_history=overrides.get("reasoning_history"),
             tool_turn_text=overrides.get("tool_turn_text"),
             max_turns=overrides.get("max_turns"),
             check_allowance=overrides.get("check_allowance"),

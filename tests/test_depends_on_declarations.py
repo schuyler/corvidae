@@ -25,24 +25,6 @@ def test_agent_plugin_depends_on_includes_task():
 
 
 # ---------------------------------------------------------------------------
-# 3. ThinkingPlugin must have depends_on including "registry"
-# ---------------------------------------------------------------------------
-
-def test_thinking_plugin_has_depends_on():
-    from corvidae.thinking import ThinkingPlugin
-    assert hasattr(ThinkingPlugin, "depends_on"), (
-        "ThinkingPlugin should have a 'depends_on' class attribute — see plans/declare-deps-clean-reexports.md §2.3"
-    )
-
-
-def test_thinking_plugin_depends_on_includes_registry():
-    from corvidae.thinking import ThinkingPlugin
-    assert "registry" in ThinkingPlugin.depends_on, (
-        "ThinkingPlugin.depends_on should include 'registry' — see plans/declare-deps-clean-reexports.md §2.3"
-    )
-
-
-# ---------------------------------------------------------------------------
 # 4. tools.subagent owns run_agent_loop and MUST expose MAX_TOOL_RESULT_CHARS
 #    and dispatch_tool_call (used by run_agent_loop).
 #    (#1238 removed the matching "turn must not re-export tool symbols" checks and

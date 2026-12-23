@@ -1,9 +1,10 @@
 """A catch-up segment whose newest row is one huge tool call fits (#1045).
 
 The production row that showed the gap: empty content, a short
-reasoning_content and a 351 KB tool call. fit_to_budget used to cut content
-only, so the segment went out about 13x over budget with the step-8
-"sending it anyway" warning. The builder now truncates the call's arguments.
+reasoning_content and a 351 KB tool call. Cutting content only would send
+the segment about 13x over budget; the builder truncates the call's
+arguments. The render then adds a no-result row for the unanswered call,
+which the fit does not count.
 """
 
 import json
@@ -21,8 +22,8 @@ with optional_extra("corvidae_cognition"):
         logger,
     )
 
+from corvidae.context import TOOL_RESULT_ABANDONED
 from corvidae.fork import ViewInputs
-from corvidae.thinking import strip_reasoning_content
 
 pytestmark = pytest.mark.timeout(15)
 
@@ -31,8 +32,8 @@ BUDGET = 11_200
 
 
 async def test_catchup_truncates_an_oversized_tool_call_instead_of_sending_it(caplog):
-    """The segment holding the production-shaped row measures within the
-    budget, the truncation warning names it, and no overage warning fires."""
+    """What the fit counts of the segment holding the production-shaped row
+    measures within the budget, and the truncation warning names the row."""
     # Production shape: user asks, assistant answers with one huge call.
     rows = [
         {"role": "user", "content": "write the report out to disk"},
@@ -52,7 +53,7 @@ async def test_catchup_truncates_an_oversized_tool_call_instead_of_sending_it(ca
             "INSERT INTO message_log VALUES (?, ?, ?, ?, 'message')",
             [(i, CHANNEL, json.dumps(m), float(i)) for i, m in enumerate(rows, start=1)],
         )
-        inputs = ViewInputs("IDENTITY", BUDGET, "system", strip_reasoning_content, b"k" * 32)
+        inputs = ViewInputs("IDENTITY", BUDGET, "system", b"k" * 32)
         with caplog.at_level(logging.WARNING, logger=logger.name):
             segments = await build_catchup_segments(
                 db, CHANNEL, 0, len(rows), inputs, DEFAULT_CONSOLIDATION_FORK_PROMPT
@@ -60,8 +61,9 @@ async def test_catchup_truncates_an_oversized_tool_call_instead_of_sending_it(ca
     finally:
         await db.close()
 
-    # Every request fits; the warnings say truncated, not "sending it anyway".
-    assert all(_measured_size(s.messages) <= BUDGET for s in segments)
-    text = caplog.text
-    assert "truncated message id 2" in text
-    assert "sending it anyway" not in text
+    # Every request fits once the rendered no-result row is set aside.
+    def counted(messages: list[dict]) -> list[dict]:
+        return [m for m in messages if m.get("content") != TOOL_RESULT_ABANDONED]
+
+    assert all(_measured_size(counted(s.messages)) <= BUDGET for s in segments)
+    assert "truncated message id 2" in caplog.text

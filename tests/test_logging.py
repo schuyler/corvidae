@@ -884,8 +884,7 @@ class TestAgentLogging:
         from corvidae.persistence import PersistencePlugin
 
         pm = create_plugin_manager()
-        registry = ChannelRegistry({"system_prompt": "Test.", "max_context_tokens": 8000,
-                                     "reasoning_history": "drop"})
+        registry = ChannelRegistry({"system_prompt": "Test.", "max_context_tokens": 8000})
         pm.register(registry, name="registry")
         pm.ahook.send = AsyncMock()
         pm.ahook.on_agent_response = AsyncMock()
@@ -951,8 +950,7 @@ class TestAgentLogging:
         from corvidae.persistence import PersistencePlugin
 
         pm = create_plugin_manager()
-        registry = ChannelRegistry({"system_prompt": "Test.", "max_context_tokens": 8000,
-                                     "reasoning_history": "drop"})
+        registry = ChannelRegistry({"system_prompt": "Test.", "max_context_tokens": 8000})
         pm.register(registry, name="registry")
 
         persistence = PersistencePlugin(pm)

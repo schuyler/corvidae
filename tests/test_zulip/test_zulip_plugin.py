@@ -56,7 +56,6 @@ from corvidae.outbound import (
 AGENT_DEFAULTS = {
     "system_prompt": "You are a test assistant.",
     "max_context_tokens": 8000,
-    "reasoning_history": "drop",
 }
 
 BOT_ID = 3

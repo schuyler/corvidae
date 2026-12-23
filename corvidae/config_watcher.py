@@ -284,7 +284,7 @@ class ConfigWatcherPlugin(CorvidaePlugin):
             return
 
         # Step 3b: Validate the agent section before it becomes agent_defaults —
-        # an invalid reasoning_history would otherwise make every later
+        # an invalid tool_turn_text would otherwise make every later
         # resolve_config raise.
         try:
             validate_agent_config(new_config.get("agent", {}))

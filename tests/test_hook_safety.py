@@ -5,14 +5,13 @@ currently wrap exceptions in try/except blocks:
 
   corvidae/agent.py _process_queue_item:
     - Line ~285: the OutboundMessage send on the error path (after run_agent_turn fails)
-    - Line ~295: after_persist_assistant
     - Line ~329: on_agent_response
     - Line ~334: the OutboundMessage send on the normal response path
 
   corvidae/task.py TaskPlugin._on_task_complete:
     - Line ~244: on_notify
 
-All five tests should produce a FAIL (not an error) because the unguarded
+All four tests should produce a FAIL (not an error) because the unguarded
 hook calls propagate exceptions rather than catching and logging them.
 """
 
@@ -60,12 +59,6 @@ class RaisingPlugin(TransportPlugin):
         self._call_count = 0
 
     @hookimpl(trylast=True)
-    async def after_persist_assistant(self, channel, message):
-        if self._hook_name == "after_persist_assistant":
-            self._call_count += 1
-            raise RuntimeError(self._error_msg)
-
-    @hookimpl(trylast=True)
     async def on_agent_response(self, channel, request_text, response_text):
         if self._hook_name == "on_agent_response":
             self._call_count += 1
@@ -82,86 +75,6 @@ class RaisingPlugin(TransportPlugin):
         if self._hook_name == "on_notify":
             self._call_count += 1
             raise RuntimeError(self._error_msg)
-
-
-# ---------------------------------------------------------------------------
-# Test 1: after_persist_assistant raises — processing continues, WARNING logged
-# ---------------------------------------------------------------------------
-
-
-class TestAfterPersistAssistantHookSafety:
-    """after_persist_assistant raising must not crash the queue consumer.
-
-    Expected behavior (not yet implemented):
-      - Processing continues: the reply IS still sent
-      - A WARNING is logged
-
-    Current behavior (causing test to FAIL):
-      - The exception propagates out of _process_queue_item and crashes
-        the SerialQueue consumer, so the reply is never sent.
-    """
-
-    async def test_after_persist_assistant_raise_continues_processing(
-        self, caplog
-    ):
-        plugin, channel, db = await build_plugin_and_channel(mock_send=False, mock_on_agent_response=False)
-        try:
-            pm = plugin.pm
-
-            # Track delivered replies via a real transport
-            sent: list[str] = []
-
-            class CapturingSendPlugin(TransportPlugin):
-                transport = "test"
-
-                async def send_message(
-                    self, channel: Channel, event: OutboundMessage
-                ) -> None:
-                    sent.append(event.text)
-
-            pm.register(CapturingSendPlugin(), name="capturing_send")
-
-            # Register the raising plugin for after_persist_assistant
-            raising = RaisingPlugin("after_persist_assistant")
-            pm.register(raising, name="raising")
-
-            mock_client = MagicMock()
-            mock_client.chat = AsyncMock(
-                return_value=_make_text_response("hello from agent")
-            )
-            plugin._client = mock_client
-            plugin._mark_started()
-
-            with caplog.at_level(logging.WARNING, logger="corvidae.agent"):
-                await plugin.on_message(channel=channel, sender="user", text="hi", trace_id=mint_trace_id())
-                await drain(plugin, channel)
-
-            # The raising plugin must have been called
-            assert raising._call_count == 1, (
-                "Expected after_persist_assistant to be called once"
-            )
-
-            # Processing must continue: send_message must still fire
-            assert len(sent) == 1, (
-                f"Expected send_message to be called after after_persist_assistant raised, "
-                f"but got {len(sent)} calls"
-            )
-            assert "hello from agent" in sent[0]
-
-            # A WARNING must be logged
-            warning_records = [
-                r for r in caplog.records
-                if r.levelno >= logging.WARNING
-                and "after_persist_assistant" in r.getMessage().lower()
-            ]
-            assert warning_records, (
-                "Expected a WARNING log about after_persist_assistant failure"
-            )
-        finally:
-            task_plugin = plugin.pm.get_plugin("task")
-            if task_plugin:
-                await task_plugin.on_stop()
-            await db.close()
 
 
 # ---------------------------------------------------------------------------

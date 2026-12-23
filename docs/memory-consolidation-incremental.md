@@ -206,8 +206,7 @@ The task:
 2. Sums `message_tokens` (`corvidae/context.py`, the window's estimator)
    over the window's messages with a `_db_id` above the watermark and at
    or below `range_end`, skipping CONTEXT, SUMMARY and UNSENT messages. Window copies, not
-   `message_log` rows: they are what the fork will read, and they don't
-   carry stripped reasoning. CONTEXT is skipped because admitted memories
+   `message_log` rows: they are what the fork will read. CONTEXT is skipped because admitted memories
    are not new conversation.
 3. Below `memory.consolidate_after_tokens` (N), stops.
 4. Otherwise calls `_consolidate_range(channel_id, range_end, "turn")`.

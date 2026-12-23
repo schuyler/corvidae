@@ -212,7 +212,7 @@ Fixed with an allowlist in code. `set_settings` accepts an undotted key
 only if it is an inference parameter (`INFERENCE_KEYS` in `channel.py`:
 `temperature`, `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`,
 `max_tokens`, `seed`) or one of the framework keys `max_turns`,
-`max_context_tokens`, `reasoning_history` and `tool_turn_text`. Any other
+`max_context_tokens` and `tool_turn_text`. Any other
 undotted key refuses the whole call before anything changes, a `null` (clear)
 included, and the error names the rejected keys and the accepted set.
 Independently, `Agent._llm_overrides` forwards only `INFERENCE_KEYS` into
@@ -938,8 +938,7 @@ What it doesn't protect against, so you know:
   the context window of every loaded channel from the tabs in the chat
   page's sidebar: system prompt, retrieved memory, tool output, reasoning
   and other people's messages from every transport, not only the web channels. It also shows the latest turn's
-  live reasoning, which can include reasoning that `reasoning_history:
-  drop` keeps out of the window. It is off by default, its routes are
+  live reasoning. It is off by default, its routes are
   read-only GETs behind the console's checks, and it renders everything as
   text. The console token is therefore as sensitive as every channel's
   content.
@@ -1100,9 +1099,7 @@ instructions for that scope. Lock the files read-only to the daemon. The
 `restart` tool comes from the opt-in restart plugin (`packages/corvidae-restart`,
 the `restart` extra; see [Restart plugin](#restart-plugin)); without it, the
 agent can restart only by way of `shell` or a tool an MCP server provides.
-There is no deferred application either:
-a `reasoning_history` override applies to the whole window from the next
-call. None of these can be unlocked yet (#292). Context leases are built
+None of these can be unlocked yet (#292). Context leases are built
 (#364) with the kernel's default order only; latency classes and a
 replaceable scheduling policy (PRD §3.13) aren't (#296). No tool, command or
 setting reaches the lease controls: `stop`, `resume` and `yield_key` are a
@@ -1117,7 +1114,7 @@ the PRD, except the identity, which is agent-wide; see the system prompt
 entry), so an injected change lasts on that channel until the override is
 cleared or the daemon restarts. Under the PRD, a change the agent makes
 that alters what is already rendered in the window (system prompt, tool
-set, framing, `reasoning_history`) applies from the next compaction or
+set, framing) applies from the next compaction or
 conversation start, or at once if the agent makes it persistent and
 restarts. A skill or a persistent self-edit outlives both, and a
 closed-loop fit would re-derive itself from the outcome log after a
@@ -1193,7 +1190,7 @@ What each kind of unlock costs:
   walk thresholds somewhere no single message could, slowly enough that no
   one turn looks wrong: finding 2 in slow motion. Not built yet (#292).
 - **Framework settings** (`max_turns`, `max_context_tokens`,
-  `reasoning_history`, `tool_turn_text`; open by default today).
+  `tool_turn_text`; open by default today).
   `max_context_tokens` sets the compaction threshold. Set above the
   server's context, compaction never fires in time: once the window
   outgrows what the server accepts, every turn on that channel fails
@@ -1208,10 +1205,7 @@ What each kind of unlock costs:
   provider's heads while no other queue waits for one, and gives it up at
   its next call boundary when one does (PRD §3.13.5), and it
   spends tokens throughout (finding 14).
-  `reasoning_history: keep` fills the window with reasoning and brings
-  compaction sooner; `drop` (the shipped default) strips the reasoning a
-  tool chain in progress relies on, which degrades Qwen-family tool use
-  where the operator chose `exchange`. An injected turn could set
+  An injected turn could set
   `tool_turn_text: progress`, which sends the model's narration between
   tool calls to the chat transports that display progress (Signal,
   Discord, IRC, Zulip) and keeps it in the window as visible content;

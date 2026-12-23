@@ -20,12 +20,11 @@ WIDE_BUDGET = 777
 @pytest.mark.parametrize("case", ["registered", "after_restart", "live_conversation"])
 async def test_view_inputs(case):
     """R1/I2: the Agent resolves the channel (live, or not yet in the
-    registry after a restart) and returns its system prompt, budget and
-    reasoning policy. A live conversation's own prompt wins (D17)."""
+    registry after a restart) and returns its system prompt and budget. A
+    live conversation's own prompt wins (D17)."""
     agent, channel, db = await build_plugin_and_channel(agent_defaults={
         "system_prompt": IDENTITY,
         "max_context_tokens": AGENT_BUDGET,
-        "reasoning_history": "drop",
     })
     try:
         # A transport-wide entry carries the register and a tighter budget.
@@ -66,15 +65,5 @@ async def test_view_inputs(case):
             assert inputs.system_prompt == await agent.channel_system_prompt(resolved_channel)
         assert inputs.max_tokens == registry.resolve_config(resolved_channel)["max_context_tokens"]
         assert inputs.max_tokens == WIDE_BUDGET
-
-        # The bound policy is the channel's: ``drop`` strips reasoning from
-        # assistant messages in place.
-        messages = [
-            {"role": "user", "content": "q"},
-            {"role": "assistant", "content": "a", "reasoning_content": "thinking"},
-        ]
-        inputs.apply_reasoning_history(messages)
-        assert "reasoning_content" not in messages[1]
-        assert messages[1]["content"] == "a"
     finally:
         await db.close()

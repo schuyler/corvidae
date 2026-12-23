@@ -75,9 +75,6 @@ daemon:
 agent:
   system_prompt: "You are a helpful assistant."
   max_context_tokens: 64000
-  reasoning_history: drop         # drop | exchange | keep — reasoning_content kept in history.
-                                  # exchange: keep it only for the current exchange (since the
-                                  # last user message); pair with the server's preserve_thinking off.
   # tool_turn_text: reasoning       # reasoning | progress — text written beside dispatching tool calls:
   #                                 # kept as reasoning (default) or sent as progress and kept as content.
   # max_turns: 10                   # max consecutive tool-calling turns per exchange (message or scheduled firing)

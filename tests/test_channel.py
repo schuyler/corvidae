@@ -7,7 +7,6 @@ from corvidae.channel import (
     ChannelConfig,
     CHANNEL_ENTRY_KEYS,
     ChannelRegistry,
-    ReasoningHistory,
     apply_channel_config,
     load_channel_config,
     parse_channel_config,
@@ -26,24 +25,20 @@ class TestChannelConfigResolve:
         agent_defaults = {
             "system_prompt": "Be helpful.",
             "max_context_tokens": 8000,
-            "reasoning_history": "drop",
         }
         result = cfg.resolve(agent_defaults)
         assert result["system_prompt"] == "Be helpful."
         assert result["max_context_tokens"] == 8000
-        assert result["reasoning_history"] == "drop"
 
     def test_resolve_channel_overrides_win(self):
-        """Channel-level values override agent defaults for all three fields."""
+        """Channel-level values override agent defaults."""
         cfg = ChannelConfig(
             register_prompt="Channel prompt.",
             max_context_tokens=4000,
-            reasoning_history="drop",
         )
         agent_defaults = {
             "system_prompt": "Agent prompt.",
             "max_context_tokens": 24000,
-            "reasoning_history": "keep",
         }
         result = cfg.resolve(agent_defaults)
         # The channel value is a register, appended after identity: it never
@@ -51,7 +46,6 @@ class TestChannelConfigResolve:
         assert result["register_prompt"] == "Channel prompt."
         assert result["system_prompt"] == "Agent prompt."
         assert result["max_context_tokens"] == 4000
-        assert result["reasoning_history"] == "drop"
 
     def test_resolve_partial_override(self):
         """Only some fields overridden; rest fall back to agent defaults."""
@@ -59,13 +53,11 @@ class TestChannelConfigResolve:
         agent_defaults = {
             "system_prompt": "Agent prompt.",
             "max_context_tokens": 16000,
-            "reasoning_history": "keep",
         }
         result = cfg.resolve(agent_defaults)
         assert result["register_prompt"] == "Custom prompt."
         assert result["system_prompt"] == "Agent prompt."
         assert result["max_context_tokens"] == 16000
-        assert result["reasoning_history"] == "keep"
 
     def test_resolve_empty_string_is_not_none(self):
         """Empty string register_prompt is an intentional override, not a fallback."""
@@ -82,38 +74,15 @@ class TestChannelConfigResolve:
         result = cfg.resolve(agent_defaults)
         assert result["max_context_tokens"] == 0
 
-    def test_resolve_channel_reasoning_history_wins(self):
-        """A channel-level reasoning_history beats the agent default."""
-        cfg = ChannelConfig(reasoning_history="drop")
-        agent_defaults = {"reasoning_history": "keep"}
-        result = cfg.resolve(agent_defaults)
-        assert result["reasoning_history"] == "drop"
-
     def test_resolve_missing_agent_defaults(self):
         """Empty agent_defaults dict falls back to hardcoded defaults."""
         cfg = ChannelConfig()
         result = cfg.resolve({})
         assert result["system_prompt"] == "You are a helpful assistant."
         assert result["max_context_tokens"] == 24000
-        assert result["reasoning_history"] == "drop"
-
-    def test_resolve_returns_reasoning_history_enum(self):
-        """The resolved value is a ReasoningHistory member, so consumers
-        compare against one definition of the three policies."""
-        result = ChannelConfig(reasoning_history="exchange").resolve({})
-        assert result["reasoning_history"] is ReasoningHistory.EXCHANGE
-
-    @pytest.mark.parametrize("bad", [True, False, "strip", "Drop"])
-    def test_resolve_rejects_invalid_reasoning_history(self, bad):
-        """Anything outside drop/exchange/keep — including the booleans the
-        old keep_thinking_in_history key took — raises instead of silently
-        picking a policy."""
-        with pytest.raises(ValueError, match="reasoning_history"):
-            ChannelConfig().resolve({"reasoning_history": bad})
-
 
 # ---------------------------------------------------------------------------
-# validate_agent_config — fail loudly on stale or bad reasoning config (#57)
+# validate_agent_config
 # ---------------------------------------------------------------------------
 
 class TestMaxToolCallsPerTurnConfig:
@@ -151,16 +120,8 @@ class TestMaxToolCallsPerTurnConfig:
 
 
 class TestValidateAgentConfig:
-    @pytest.mark.parametrize("value", ["drop", "exchange", "keep"])
-    def test_accepts_valid_values(self, value):
-        validate_agent_config({"reasoning_history": value})
-
     def test_accepts_missing_key(self):
         validate_agent_config({})
-
-    def test_rejects_invalid_value(self):
-        with pytest.raises(ValueError, match="reasoning_history"):
-            validate_agent_config({"reasoning_history": "sometimes"})
 
     def test_rejects_invalid_tool_turn_text(self):
         with pytest.raises(ValueError, match="tool_turn_text must be one of progress, reasoning; got 'sometimes'"):
@@ -169,12 +130,6 @@ class TestValidateAgentConfig:
     def test_channel_entry_rejects_invalid_tool_turn_text(self):
         with pytest.raises(ValueError, match="tool_turn_text must be one of progress, reasoning; got 'sometimes'"):
             parse_channel_config({"channels": {"irc:#a": {"tool_turn_text": "sometimes"}}})
-
-    def test_rejects_removed_keep_thinking_key(self):
-        """The old boolean key was removed, not aliased; a stale agent.yaml
-        must not quietly fall back to the default."""
-        with pytest.raises(ValueError, match="keep_thinking_in_history"):
-            validate_agent_config({"keep_thinking_in_history": True})
 
     # #1257: agent.max_tool_calls_per_turn reaches every channel that sets no
     # value of its own (agent_defaults, #850), so a value that would drop every
@@ -236,7 +191,6 @@ class TestChannel:
         ch = Channel(transport="irc", scope="#general")
         assert ch.config.register_prompt is None
         assert ch.config.max_context_tokens is None
-        assert ch.config.reasoning_history is None
 
 
 # ---------------------------------------------------------------------------
@@ -352,7 +306,7 @@ class TestLoadChannelConfig:
         config = {
             "channels": {
                 "irc:#lex": {"register_prompt": "IRC prompt.", "max_context_tokens": 8000},
-                "signal:+15551234567": {"reasoning_history": "exchange"},
+                "signal:+15551234567": {"tool_turn_text": "progress"},
             }
         }
         registry = ChannelRegistry({})
@@ -365,19 +319,7 @@ class TestLoadChannelConfig:
 
         signal = registry.get("signal:+15551234567")
         assert signal is not None
-        assert signal.config.reasoning_history == "exchange"
-
-    def test_load_channel_config_rejects_removed_keep_thinking_key(self):
-        """A channel entry still using keep_thinking_in_history raises."""
-        config = {"channels": {"irc:#lex": {"keep_thinking_in_history": False}}}
-        with pytest.raises(ValueError, match="keep_thinking_in_history"):
-            load_channel_config(config, ChannelRegistry({}))
-
-    def test_load_channel_config_rejects_invalid_reasoning_history(self):
-        """An invalid per-channel reasoning_history raises at load time."""
-        config = {"channels": {"irc:#lex": {"reasoning_history": "yes"}}}
-        with pytest.raises(ValueError, match="reasoning_history"):
-            load_channel_config(config, ChannelRegistry({}))
+        assert signal.config.tool_turn_text == "progress"
 
     def test_parse_channel_config_touches_no_registry(self):
         """#208 R3: parse_channel_config is pure; it returns the exact and
@@ -400,8 +342,6 @@ class TestLoadChannelConfig:
     @pytest.mark.parametrize("config", [
         {"channels": {"nocolon": {}}},
         {"channels": {"irc:#a": "text"}},
-        {"channels": {"irc:#a": {"keep_thinking_in_history": True}}},
-        {"channels": {"irc:#a": {"reasoning_history": "yes"}}},
         {"channels": {"irc:#a": {"tools": ["shell"]}}},
         {"channels": {"signal:*x*": {}}},
     ])
@@ -433,7 +373,7 @@ class TestLoadChannelConfig:
         assert f"channels.{key}.max_turn" in msg
         assert "5" in msg
         for accepted in ("register_prompt", "max_context_tokens", "max_turns",
-                         "reasoning_history", "tools"):
+                         "tool_turn_text", "tools"):
             assert accepted in msg
 
     def test_several_unknown_entry_keys_named_sorted_once(self):
@@ -452,13 +392,6 @@ class TestLoadChannelConfig:
             parse_channel_config(config)
         assert "channels.irc:#a.bogus" in str(excinfo.value)
         assert len(str(excinfo.value)) < 600
-
-    def test_removed_keep_thinking_key_keeps_migration_message(self):
-        """#205 R4: the specific migration text wins over the generic one."""
-        config = {"channels": {"irc:#a": {"keep_thinking_in_history": True}}}
-        with pytest.raises(ValueError, match="use reasoning_history") as excinfo:
-            parse_channel_config(config)
-        assert "unknown key" not in str(excinfo.value)
 
     def test_entry_keys_match_channel_config_fields(self):
         """CHANNEL_ENTRY_KEYS must track ChannelConfig, or a new field would be
@@ -567,7 +500,6 @@ class TestChannelConfigListSystemPrompt:
         agent_defaults = {
             "system_prompt": ["soul.md", "irc.md"],
             "max_context_tokens": 8000,
-            "reasoning_history": "drop",
         }
         cfg = ChannelConfig()  # no override
         result = cfg.resolve(agent_defaults)

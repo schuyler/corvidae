@@ -386,8 +386,8 @@ is a result about production rather than about a lookalike that drifted.
 `--system-prompt-file` is required: the channel's resolved identity followed
 by a blank line and its register (what `Agent.channel_system_prompt`
 returns), because the replay has no running agent to ask. The budget
-(`max_context_tokens`), `reasoning_history` and
-`mid_conversation_system_role` come from the `agent:` section of `--config`.
+(`max_context_tokens`) and `mid_conversation_system_role` come from the
+`agent:` section of `--config`.
 That is a shortcut (`view_inputs_from_config`): it skips per-channel and
 transport-wide entries, so a channel that overrides those in `channels:`
 replays under the agent-level values. Move to resolving them through the

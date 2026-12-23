@@ -402,28 +402,19 @@ class TestSetSettingsToolTurnText:
 
 
 class TestSetSettingsReasoningHistory:
-    async def test_valid_reasoning_history_applied(self):
-        """A valid reasoning_history value lands in runtime_overrides."""
-        set_settings = _get_set_settings_fn()
-        channel = _make_channel()
-
-        await set_settings(settings={"reasoning_history": "exchange"}, _ctx=_make_tool_context(channel))
-
-        assert channel.runtime_overrides["reasoning_history"] == "exchange"
-
-    async def test_invalid_reasoning_history_rejected_without_mutation(self):
-        """An invalid value is refused up front: stored, it would make every
-        later resolve_config raise and wedge the channel."""
+    async def test_reasoning_history_is_not_accepted(self):
+        """reasoning_history is not a setting: the call is refused with the
+        not-accepted error naming it, and nothing changes."""
         set_settings = _get_set_settings_fn()
         channel = _make_channel()
 
         result = await set_settings(
-            settings={"temperature": 0.3, "reasoning_history": True},
+            settings={"temperature": 0.3, "reasoning_history": "keep"},
             _ctx=_make_tool_context(channel),
         )
 
-        assert result.startswith("Error")
-        assert "reasoning_history" in result
+        assert result.startswith("Error: set_settings does not accept reasoning_history.")
+        assert "Nothing was changed" in result
         assert channel.runtime_overrides == {}
 
 
@@ -863,7 +854,7 @@ class TestSetSettingsAllowlist:
         assert result.startswith("Error")
         assert key in result
         # The accepted set is listed so the caller can correct the call.
-        for accepted in ("temperature", "seed", "max_turns", "reasoning_history"):
+        for accepted in ("temperature", "seed", "max_turns", "tool_turn_text"):
             assert accepted in result
         assert "dotted" in result
         assert "Nothing was changed" in result
@@ -904,7 +895,6 @@ class TestSetSettingsAllowlist:
             ("seed", 7),
             ("max_turns", 5),
             ("max_context_tokens", 8000),
-            ("reasoning_history", "keep"),
             ("critique.sample_below_rate", 0.2),
         ],
     )

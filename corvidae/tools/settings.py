@@ -24,7 +24,6 @@ import logging
 from corvidae.channel import (
     INFERENCE_KEYS,
     parse_positive_int,
-    parse_reasoning_history,
     parse_tool_turn_text,
 )
 from corvidae.hooks import CorvidaePlugin, hookimpl
@@ -35,9 +34,7 @@ logger = logging.getLogger(__name__)
 # The ChannelConfig fields set_settings may change. system_prompt and
 # disabled_tools are deliberately absent: the model must not rewrite its
 # own prompt or widen its own tool set.
-TUNABLE_FRAMEWORK_KEYS = frozenset(
-    {"max_turns", "max_context_tokens", "reasoning_history", "tool_turn_text"}
-)
+TUNABLE_FRAMEWORK_KEYS = frozenset({"max_turns", "max_context_tokens", "tool_turn_text"})
 
 # Every undotted key set_settings accepts. Dotted keys are plugin tunables
 # (corvidae.tuning) and are never forwarded to the LLM.
@@ -102,11 +99,10 @@ class RuntimeSettingsPlugin(CorvidaePlugin):
             """Update runtime settings for this conversation. Accepted keys:
             LLM inference parameters (temperature, top_p, top_k,
             frequency_penalty, presence_penalty, max_tokens, seed), framework
-            parameters (max_turns, max_context_tokens, reasoning_history:
-            drop | exchange | keep, tool_turn_text: progress | reasoning,
-            which sends the text of a turn whose tool calls dispatch as
-            progress or keeps it as reasoning), and dotted plugin tunables. Any other
-            key is rejected. Pass null for a key to clear that override and
+            parameters (max_turns, max_context_tokens, tool_turn_text:
+            progress | reasoning, which sends the text of a turn whose tool
+            calls dispatch as progress or keeps it as reasoning), and dotted
+            plugin tunables. Any other key is rejected. Pass null for a key to clear that override and
             revert to the static config value.
             Returns the current settings after the update."""
             # Blocklist check runs first — before any mutations.
@@ -144,15 +140,8 @@ class RuntimeSettingsPlugin(CorvidaePlugin):
             if channel is None:
                 return "Error: no channel context available"
 
-            # Validate reasoning_history before any mutation: a stored bad
+            # Validate tool_turn_text before any mutation: a stored bad
             # value would make every later resolve_config raise.
-            if settings.get("reasoning_history") is not None:
-                try:
-                    parse_reasoning_history(settings["reasoning_history"])
-                except ValueError as exc:
-                    logger.warning("set_settings: invalid reasoning_history rejected: %s", exc)
-                    return f"Error: {exc}"
-
             if settings.get("tool_turn_text") is not None:
                 try:
                     parse_tool_turn_text(settings["tool_turn_text"])

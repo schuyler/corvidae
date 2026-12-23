@@ -26,7 +26,6 @@ agent:
   system_prompt: "You are a helpful assistant."
   max_context_tokens: 24000
   max_turns: 10
-  reasoning_history: drop
   compaction_threshold: 0.8
   compaction_retention: 0.5
   min_messages_to_compact: 5
@@ -52,7 +51,6 @@ channels:
     register_prompt: "This is #general; keep it brief."
     max_context_tokens: 16000
     max_turns: 10
-    reasoning_history: drop
 ```
 
 ---
@@ -235,15 +233,14 @@ These values apply to all channels. Per-channel overrides in the `channels` sect
 | `agent.max_turns` | integer | `10` | Maximum consecutive tool-calling turns per exchange before tool dispatch is suppressed. The counter resets when an item starts a new exchange with no tool cycle in flight: a user message, or a notification that originates its own trace (a scheduler reminder or heartbeat). |
 | `agent.check_allowance_min` | number (seconds) | `5` | The least time a veto check on a reply (`should_send_response`'s `final` firing) or on a tool call (`should_execute_tool`) may take before the reply goes out or the call runs unchecked, on every channel; also what a channel gets when neither the operator nor its transport sets an allowance. See [Check allowance](#check-allowance). Must be a number above zero; anything else is rejected at startup or reload, naming the key and the value. Read at every reply and tool call, so a reload takes effect at the next one. |
 | `agent.held_entry_max_chars` | positive integer (characters) | `8000` | The most characters one held entry may carry into the window (#1176). Text a plugin holds for a channel's next turn (a late check's refusal, a before-compose contribution, a background reviewer's verdict) is one entry per item. An entry over the limit keeps its first this-many characters, the rest goes to the notification spill, and a line after it says where, so a long entry is cut, never dropped. This is the only size limit the kernel applies to held text: token budgets, dedupe and expiry belong to the admission policy (the `funnel` plugin, below). Must be a positive whole number: `0`, a negative, a float, a string or a boolean is rejected at startup or reload, naming the key and the value. Read each time an entry is held, so a reload applies to the next one. |
-| `agent.reasoning_history` | `drop` \| `exchange` \| `keep` | `drop` | `drop` strips `reasoning_content` from every in-memory assistant message. `exchange` strips it only from completed exchanges (assistant messages before the last `role: user` message), so a tool chain in progress keeps its reasoning — the trained distribution for Qwen-family models. `keep` never strips it. Applied to the whole window before each LLM call, so history reloaded after a restart follows it too. The DB record always keeps reasoning. Any other value, or the removed `keep_thinking_in_history` key, fails at startup. Use `exchange` with the server's `preserve_thinking` off (see below). |
-| `agent.tool_turn_text` | `progress` \| `reasoning` | `reasoning` | What happens to the text the model writes on a turn whose tool calls dispatch. `reasoning` appends it to that turn's `reasoning_content` (after a blank line when there is reasoning) and leaves `content` empty, in the stored row and in the window; it reaches transports inside the turn's one `thinking` emission and no `progress` emission fires. Chat transports (Signal, Discord, IRC, Zulip, WhatsApp) don't display thinking, so they show nothing; web, CLI and ACP show it as thinking. `gate.send.allow_thinking` governs this text; the progress gate is not consulted. `outbound_cap` never counts it. `progress` sends the text as a `progress` emission and stores it as `content`. A turn whose tool calls don't dispatch because `max_turns` is reached, and a text-only reply, are unchanged in both modes. Whether the moved text is replayed on later turns follows `reasoning_history`: under `drop` it stays in the database and is not replayed. The agent can change it per channel with `set_settings`; `agent.immutable_settings` pins it. Any other value fails at startup and on reload. |
+| `agent.tool_turn_text` | `progress` \| `reasoning` | `reasoning` | What happens to the text the model writes on a turn whose tool calls dispatch. `reasoning` appends it to that turn's `reasoning_content` (after a blank line when there is reasoning) and leaves `content` empty, in the stored row and in the window; it reaches transports inside the turn's one `thinking` emission and no `progress` emission fires. Chat transports (Signal, Discord, IRC, Zulip, WhatsApp) don't display thinking, so they show nothing; web, CLI and ACP show it as thinking. `gate.send.allow_thinking` governs this text; the progress gate is not consulted. `outbound_cap` never counts it. `progress` sends the text as a `progress` emission and stores it as `content`. A turn whose tool calls don't dispatch because `max_turns` is reached, and a text-only reply, are unchanged in both modes. Later requests carry the moved text as that turn's reasoning. The agent can change it per channel with `set_settings`; `agent.immutable_settings` pins it. Any other value fails at startup and on reload. |
 | `agent.compaction_threshold` | float | `0.8` | Compaction triggers when `token_estimate / max_context_tokens` exceeds this value. |
 | `agent.compaction_retention` | float | `0.5` | After compaction, retain messages that fit within `compaction_retention × max_context_tokens` tokens, counting from the most recent. |
 | `agent.min_messages_to_compact` | integer | `5` | Skip compaction if the conversation has this many messages or fewer. |
 | `agent.compaction_fork_prompt` | string | built-in | Instruction appended to the dropped prefix as a `user` turn when compaction writes its summary: to a fork when forks are on for `compaction` (see [`agent.forks`](#agentforks--background-processes-as-forks)), and to the same render sent on the `compaction` stage's profile on a fork miss or with forks off. Documented copy: `prompts/compaction_fork.md`. Replaces the removed `agent.compaction_prompt`: a config that still sets that key logs a startup warning naming this one and the key is ignored. Move any custom text here, rewritten as an instruction to the agent about its own conversation, not as a summarizer's system prompt. |
 | `agent.forks` | mapping | on | Run compaction, consolidation, appraisal and critique as forks of the main window. See [`agent.forks`](#agentforks--background-processes-as-forks). |
 | `agent.chars_per_token` | float | `3.5` | **Deprecated.** Accepted for interface and config compatibility. Has no effect on token counting — `count_tokens()` uses the module-level `_FALLBACK_CHARS_PER_TOKEN` constant (3.5) regardless of this value. |
-| `agent.immutable_settings` | list of strings | `[]` | Keys the agent is blocked from changing via the `set_settings` tool, on top of its built-in allowlist. `set_settings` only accepts the inference parameters `temperature`, `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`, `max_tokens` and `seed`, the framework keys `max_turns`, `max_context_tokens`, `reasoning_history` and `tool_turn_text`, and dotted plugin tunables, so this list is for narrowing that set (e.g. the gate keys under "Runtime-tunable gate parameters"). `system_prompt` is always blocked. |
+| `agent.immutable_settings` | list of strings | `[]` | Keys the agent is blocked from changing via the `set_settings` tool, on top of its built-in allowlist. `set_settings` only accepts the inference parameters `temperature`, `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`, `max_tokens` and `seed`, the framework keys `max_turns`, `max_context_tokens` and `tool_turn_text`, and dotted plugin tunables, so this list is for narrowing that set (e.g. the gate keys under "Runtime-tunable gate parameters"). `system_prompt` is always blocked. |
 | `agent.request_logprobs` | boolean | `false` | When `true`, `Agent` merges `"logprobs": true` into every LLM request body. llama-server returns a logprobs envelope (surfaced to plugins via `on_agent_response`); Anthropic-style providers return nothing and the field surfaces as `None`. Static operator-only flag — captured at init and on config reload, not per-channel tunable. |
 | `agent.mid_conversation_system_role` | `system` \| `user` | `system` | Role under which every `system` message *after the leading system prompt* is sent to the LLM: held-text CONTEXT (recall, late checks, critique findings), notifications without a `tool_call_id`, tool results whose call compaction dropped (#79), and tool results that arrived after a user or assistant message followed their call (#346; both stored as `role: tool`, framed as a system notification at render). Strict chat templates (Qwen 3.8, Swift-1.5) raise "System message must be at the beginning" on those; `user` satisfies them and also keeps untrusted text out of the `system` role ([threat-model.md](threat-model.md), finding 3). Applied when the prompt is built: the in-memory window and `sessions.db` keep `role: system`, and the rewrite is deterministic, so the cached prompt prefix stays stable. Any other value logs a warning and uses `system`. Static operator-only flag, re-read on config reload. Scheduled firings (`scheduler` reminders and jobs) are notifications without a `tool_call_id`, so they follow this key too, as do framed orphaned and late tool results; a strict template needs `user` for them to render at all. |
 
@@ -349,25 +346,15 @@ was reused (on llama-server, `cache_n` and `prompt_n` also record the
 prompt tokens reused from cache and the ones prefilled). Other calls the
 stage makes, such as consolidation's importance prior, leave `mode` NULL.
 
-### `reasoning_history: exchange` and `preserve_thinking`
+### Reasoning in the window
 
-Qwen-family chat templates (Swift 1.5 included) render `<think>` on every
-assistant message after the last user query, and on earlier ones only when
-the server's `preserve_thinking` template kwarg is unset or true. `exchange`
-mirrors that: corvidae keeps reasoning for the current exchange and drops it
-for completed ones, so the old turns stop costing context budget.
-
-Turn `preserve_thinking` off on the server when you use it. With it on, the
-template renders every stripped older turn as an empty `<think></think>`
-block, which is off-distribution. With it off, the template drops `<think>`
-before its own last-query boundary, and corvidae's boundary is never later
-than the template's, so nothing corvidae stripped is rendered.
-
-One known gap, narrow: compaction runs before the stripping pass, so its
-first token estimate after a new user message still counts the previous
-exchange's reasoning. (A tool call made before an interrupting user message
-renders before it, so the template's boundary never sees a stripped call
-after it, #346.)
+A reply's `reasoning_content` stays on its window row and is sent with
+it. It counts against `max_context_tokens` like any other text, and a
+newest row too large for the budget is cut in memory, reasoning included.
+Whether a model sees earlier
+turns' reasoning is the server's chat template's choice: Qwen-family
+templates render it on turns after the last user query, and on earlier
+ones only when the `preserve_thinking` template kwarg is unset or true.
 
 ### Runtime-tunable gate parameters
 
@@ -402,7 +389,7 @@ The complete set of runtime-tunable keys (anything passed to `resolve_tunable`) 
 
 The fork instruction keys (`appraisal.stage2_fork_prompt`, `appraisal.before_send_fork_prompt`, `critique.lens.<lens>.fork_prompt`, `critique.provenance.fork_prompt`), the lens appraisal questions (`critique.lens.<lens>.appraisal_question`), `critique.lens.proactivity.enabled`, `critique.max_tool_calls` and `critique.fork_timeout` are deliberately not on that list: they are read from config only, so they need no `immutable_settings` entry.
 
-Any *dotted* key not on that list is operator-only: it is read once at init or reload, and while `set_settings` can write it into `runtime_overrides`, nothing reads the override. Two dotted keys are read at neither: `appraisal.stage2_prompt` and `critique.prompt.<lens>`, because the stages that owned them run only as forks (#320, #1129). Setting either in `agent.yaml` neither fails nor warns, and a `set_settings` write to either succeeds and changes nothing. Undotted keys are allowlisted in code: `set_settings` accepts only the inference parameters `temperature`, `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`, `max_tokens` and `seed`, which go into the LLM request body, and the framework keys `max_turns`, `max_context_tokens`, `reasoning_history` and `tool_turn_text`. `max_turns` and `max_context_tokens` must be positive integers (a string, a float, a boolean, zero or a negative number rejects the whole call, naming the key and the value). Any other undotted key (`messages`, `model`, `tools`, `tool_choice`, …) rejects the whole call; see [threat-model.md](threat-model.md), finding 1. If you don't need agent self-tuning, `tools.disabled: [set_settings]` removes the surface altogether.
+Any *dotted* key not on that list is operator-only: it is read once at init or reload, and while `set_settings` can write it into `runtime_overrides`, nothing reads the override. Two dotted keys are read at neither: `appraisal.stage2_prompt` and `critique.prompt.<lens>`, because the stages that owned them run only as forks (#320, #1129). Setting either in `agent.yaml` neither fails nor warns, and a `set_settings` write to either succeeds and changes nothing. Undotted keys are allowlisted in code: `set_settings` accepts only the inference parameters `temperature`, `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`, `max_tokens` and `seed`, which go into the LLM request body, and the framework keys `max_turns`, `max_context_tokens` and `tool_turn_text`. `max_turns` and `max_context_tokens` must be positive integers (a string, a float, a boolean, zero or a negative number rejects the whole call, naming the key and the value). Any other undotted key (`messages`, `model`, `tools`, `tool_choice`, …) rejects the whole call; see [threat-model.md](threat-model.md), finding 1. If you don't need agent self-tuning, `tools.disabled: [set_settings]` removes the surface altogether.
 
 #### `appraisal.*` — removed keys
 
@@ -1078,7 +1065,6 @@ Keys are `transport:scope` identifiers (e.g., `irc:#general`, `cli:local`), or t
 | `register_prompt` | string or list of strings | `agent.register_prompt`, else the transport's shipped default | This channel's register, appended after `agent.system_prompt`. Replaces the shipped default; `""` or `[]` means no register. On a conversational transport (IRC, Discord, Signal, Zulip) the `silence` plugin still appends its instruction to a custom register, or to `""`; see [Registers](#registers). Same format as `agent.system_prompt`. |
 | `max_context_tokens` | integer | `agent.max_context_tokens` | Token budget for this channel's conversation history. A hard ceiling: a window still over it after compaction loses its oldest rows from memory (the log keeps them). Also the budget for this channel's catch-up consolidation views. |
 | `max_turns` | integer | `agent.max_turns` | Maximum consecutive tool-calling turns for this channel. Must be an integer; a wrong type is rejected when the file is parsed (a `Config error` at startup, a logged reload error on reload), not at turn time. |
-| `reasoning_history` | `drop` \| `exchange` \| `keep` | `agent.reasoning_history` | Controls `reasoning_content` retention for this channel. |
 | `tool_turn_text` | `progress` \| `reasoning` | `agent.tool_turn_text` | What happens to the text of a turn whose tool calls dispatch on this channel: `reasoning` stores and emits it as thinking, `progress` sends it as a `progress` emission. See `agent.tool_turn_text`. |
 | `check_allowance` | number (seconds) | the transport's default, else `agent.check_allowance_min` | How long a veto check may delay a reply or a tool call on this channel. See [Check allowance](#check-allowance). Must be a number above zero, rejected when the file is parsed otherwise; a value below `agent.check_allowance_min` acts as the minimum. |
 | `tools.disabled` | list of strings | `[]` | Tools this channel cannot use, on top of the global `tools.disabled`. The channel can only narrow; it can't re-enable a globally disabled tool, and `set_settings` can't change the list. `shell` and `task_pipeline` disable together. See [Per-channel tool sets](#per-channel-tool-sets). |
@@ -1095,7 +1081,6 @@ channels:
   cli:local:
     register_prompt:
       - prompts/cli-addendum.txt
-    reasoning_history: keep
 ```
 
 ### Registers
@@ -1126,7 +1111,7 @@ A transport-wide entry accepts the same keys as an exact one. Each setting resol
 
 The accepted key forms are `transport:*` and `transport:<scope-prefix>*`. A `*` anywhere else in a key ending in `*`, or a key with no `transport:` before the `*`, is rejected at startup, and on reload, naming the key. Only a trailing `*` is special, so an exact key like `irc:#c*t` still works; the one casualty is an IRC channel whose name itself ends in `*`, which now reads as a transport-wide key. Matching is on channel ids, so `signal:+1*` would match only phone-number alias entries, never a conversation (Signal conversations are keyed on ACIs). A transport-wide key is never a channel itself. This is a prefix match, not a glob: `*` means "the rest of the id" and only at the end, and `?` has no meaning.
 
-Transport-wide entries reload like `agent:` does: a running channel sees the new values at its next use. `max_turns`, `max_context_tokens`, `reasoning_history`, `tool_turn_text` and `check_allowance` apply from the next turn, and `tools.disabled` follows the rules under [Per-channel tool sets](#per-channel-tool-sets). A conversation's system prompt (identity and register) is fixed when it starts and survives compaction, so a register edit reaches only channels created after the reload, or everything after a restart. Removing a transport-wide entry also takes effect live. Each running channel whose matching entries change is logged at INFO.
+Transport-wide entries reload like `agent:` does: a running channel sees the new values at its next use. `max_turns`, `max_context_tokens`, `tool_turn_text` and `check_allowance` apply from the next turn, and `tools.disabled` follows the rules under [Per-channel tool sets](#per-channel-tool-sets). A conversation's system prompt (identity and register) is fixed when it starts and survives compaction, so a register edit reaches only channels created after the reload, or everything after a restart. Removing a transport-wide entry also takes effect live. Each running channel whose matching entries change is logged at INFO.
 
 ### Check allowance
 
@@ -1298,7 +1283,7 @@ No restart is required for the changes listed below. Changes that require restar
 | `channels.<id>.tools.disabled` on a registered channel | Updated in place. Dispatch refuses a newly disabled tool at once; the schemas follow at the next compaction or conversation start, never mid-conversation. See [Per-channel tool sets](#per-channel-tool-sets). A reload with a malformed entry changes no channel. |
 | Transport-wide entries (`channels.<transport>:*`) | Replaced and re-matched against every running channel. Scalar keys apply from the next turn, `tools.disabled` as above, the register only to conversations that start after the reload. See [Transport-wide entries](#transport-wide-entries). |
 | `web.token` | A changed token logs out every browser (their sockets close and the page says the session expired). A token removed from config falls back to `CORVIDAE_WEB_TOKEN` as the daemon started with it, else a fresh generated one, which is logged. Changing `CORVIDAE_WEB_TOKEN` itself needs a restart. |
-| `agent` defaults | `ChannelRegistry.agent_defaults` is updated. `max_turns`, `max_context_tokens`, `reasoning_history` and `tool_turn_text` are resolved every turn, so running channels pick them up at their next turn; `held_entry_max_chars` is read each time an entry is held; `system_prompt` and `register_prompt` reach only conversations that start after the reload. |
+| `agent` defaults | `ChannelRegistry.agent_defaults` is updated. `max_turns`, `max_context_tokens` and `tool_turn_text` are resolved every turn, so running channels pick them up at their next turn; `held_entry_max_chars` is read each time an entry is held; `system_prompt` and `register_prompt` reach only conversations that start after the reload. |
 | `inotify_ping.*` | `InotifyPingPlugin` re-validates the section and re-arms its watches; `enabled: false` stops them. |
 | `cache_warm.max_attempts` | `CacheWarmPlugin` re-reads the cap on reload; it takes effect on the next warm. |
 

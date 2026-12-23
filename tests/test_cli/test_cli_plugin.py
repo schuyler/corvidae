@@ -20,7 +20,6 @@ from corvidae_cli.plugin import CLIPlugin
 AGENT_DEFAULTS = {
     "system_prompt": "You are a test assistant.",
     "max_context_tokens": 8000,
-    "reasoning_history": "drop",
 }
 
 BASE_CONFIG: dict = {}

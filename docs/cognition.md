@@ -853,8 +853,7 @@ under the same summary into runs, and rebuilds each run as that summary
 plus the rows reload would load under it. A run is cut into segments that
 each fit the channel's `max_context_tokens` (a tool cycle goes whole into one segment; a call whose result arrives after a later user or assistant row is no cycle, so a segment may end between them and show the call as still running, #1046), so a watermark that lagged
 across several compactions or a long unsummarized history yields several consolidations and every range row reaches some view. Each
-view is trimmed oldest-first to the budget, put under the channel's
-`reasoning_history`, headed by the channel's system prompt (identity and
+view is trimmed oldest-first to the budget, headed by the channel's system prompt (identity and
 register, from `Agent.view_inputs`, which also resolves the channel after a
 restart) and ends with `memory.consolidation_fork_prompt` plus the entry size
 sentence and the range sentence. It goes on the `consolidation` stage's profile with no tools and the reply
@@ -1685,9 +1684,7 @@ corvidae reconsolidate --db copy.db --snapshot-from sessions.db \
   refused. One copy per variant.
 - **Segments.** Each channel is re-segmented from id 0 (or from the selected
   records) with `build_catchup_segments` at `--segment-budget` tokens, which
-  replaces `max_context_tokens`. The channel's `reasoning_history` is resolved
-  from `agent.yaml` as the daemon layers it (exact `channels:` entry,
-  transport-wide entries, `agent:`). `--system-prompt` is the final prompt:
+  replaces `max_context_tokens`. `--system-prompt` is the final prompt:
   no `transform_system_prompt` hooks and no runtime overrides run offline.
 - **Records.** Each segment is one consolidation call; its entries become
   records stamped `mode = standalone`, `trigger = reconsolidate`, with the

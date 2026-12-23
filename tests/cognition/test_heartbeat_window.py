@@ -189,7 +189,6 @@ async def padded_rig(
         agent_defaults={
             "system_prompt": SYSTEM_PROMPT,
             "max_context_tokens": MAX_TOKENS,
-            "reasoning_history": "drop",
         },
     )
     compaction = CompactionPlugin(rig.plugin.pm)

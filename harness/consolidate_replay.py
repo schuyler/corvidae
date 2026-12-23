@@ -48,7 +48,6 @@ from corvidae.channel import ChannelConfig
 from corvidae.fork import ViewInputs
 from corvidae.llm import LLMClient
 from corvidae.llm_plugin import parse_llm_config
-from corvidae.thinking import apply_reasoning_history
 from corvidae_cognition.memory import (
     CONSOLIDATION_EXTRA_BODY,
     consolidation_instruction,
@@ -152,12 +151,10 @@ def view_inputs_from_config(config: dict, system_prompt: str) -> ViewInputs:
     agent_cfg = config.get("agent") or {}
     # ChannelConfig() with no overrides resolves over the agent: section.
     resolved = ChannelConfig().resolve(agent_cfg)
-    policy = resolved["reasoning_history"]
     return ViewInputs(
         system_prompt=system_prompt,
         max_tokens=resolved["max_context_tokens"],
         mid_role=_resolve_mid_conversation_system_role(agent_cfg),
-        apply_reasoning_history=lambda messages: apply_reasoning_history(messages, policy),
         # An offline replay has no daemon key file; its prompts are not compared across runs.
         fence_key=os.urandom(32),
     )
@@ -267,7 +264,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
                         "as the daemon does")
     p.add_argument("--system-prompt-file", required=True,
                    help="the channel's resolved identity + register (heads the view); "
-                        "the budget and reasoning policy come from agent: in --config")
+                        "the budget comes from agent: in --config")
     p.add_argument("--trials", type=int, default=1)
     p.add_argument("--out", default="harness/replay_out")
     # Default matches buster.yaml.in's convention; a missing default file is

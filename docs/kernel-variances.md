@@ -51,15 +51,13 @@ Features `agent.py` imports and calls on the dispatch path:
 - `checks`: calls a hook's implementations concurrently and waits no longer
   than a channel's allowance. The loop uses it for `should_execute_tool`, the
   final `should_send_response` and `before_compose`.
-- `thinking`: handles the model's reasoning text. A turn reaches it through
-  hooks; the loop imports its reasoning-history function for fork views.
 
 Every other module under `corvidae/`, none of which the contract names: `llm`,
 `llm_plugin`, `lease`, `tool`, `tool_collection`, `tool_policy`,
 `tools/` (shell, files, web, subagent, `task_pipeline`, backends), `context`,
-`channel`, `clock`, `outbound`, `trace`, `admission`, `prompts`, `shutdown`,
-`runtime`, `plugin_loader`, `main`, `commands/serve`, `logging`, `envref`,
-`system_locale`, `tuning`, and the package `__init__` files.
+`channel`, `clock`, `outbound`, `trace`, `admission`, `prompts`, `thinking`,
+`shutdown`, `runtime`, `plugin_loader`, `main`, `commands/serve`, `logging`,
+`envref`, `system_locale`, `tuning`, and the package `__init__` files.
 
 ## 3. Hooks
 
@@ -69,8 +67,8 @@ Hooks in `hooks.py` that the contract does not list:
   `held`. The loop fires the first; `held` fires the other two.
 - `should_start_work`: offers a task, a fork or a note for a verdict before it
   starts. The tools that start the work fire it.
-- `transform_display_text`, `after_persist_assistant`: the loop fires both;
-  `thinking` is the only implementer.
+- `transform_display_text`: the loop fires it; `thinking` is the only
+  implementer.
 - `before_compaction`: `compaction` fires it before it drops rows.
 - `register_llm_stages`, `on_llm_request`, `on_llm_response`: `llm_plugin`
   fires them.
@@ -132,24 +130,12 @@ meet. The list is not complete, and nothing depends on it being so.
 - Loop 7: a message coalesced into a later message's turn keeps its trace id
   through admission and `on_message_persisted`; the reply and every later hook
   carry the last message's id, and nothing closes the earlier ones.
-- Loop 8, `reasoning_history: drop`: `thinking` removes the reasoning text
-  from each reply in `after_persist_assistant`, after the reply has entered
-  the window and been handed to the log. In `before_agent_turn` it removes it
-  from every assistant message in the window, which changes messages, for
-  instance, when the window was rebuilt from the log or the setting has just
-  become `drop` (a config reload, or the agent's `set_settings`).
-- Loop 8, `reasoning_history: exchange`: in `before_agent_turn`, `thinking`
-  removes the reasoning text from the assistant messages before the last
-  message with the `user` role. An inbound message that arrives mid-exchange
-  is such a message, so a reply whose tool calls are still running loses its
-  reasoning text too.
 - Loop 8, reload: a window rebuilt from the log can differ from the window it
   replaces. The loop rebuilds one after a restart, and after an ACP
   `session/close` followed by `session/load` or `session/resume`. Messages
   dropped to fit since the newest summary come back at the head of the
   window, after that summary if there is one; a message cut in memory to fit
-  is whole; a message whose log write failed is gone; and each assistant
-  message has the reasoning text it was logged with.
+  is whole; and a message whose log write failed is gone.
 - Queue 2: a `should_process_message` implementation that raises leaves the
   message neither admitted nor rejected. A message that arrives while the
   daemon is stopping, or before a start that then fails, is logged and

@@ -59,7 +59,6 @@ with patch.dict('sys.modules', {'pydle': mock_pydle}):
 AGENT_DEFAULTS = {
     "system_prompt": "You are a test assistant.",
     "max_context_tokens": 8000,
-    "reasoning_history": "drop",
 }
 
 BASE_CONFIG: dict = {}

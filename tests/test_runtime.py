@@ -551,6 +551,58 @@ class TestRuntimeStart:
         assert "channels.signal:abc.max_turn" in stderr
         assert str(config_path) in stderr
 
+    @pytest.mark.parametrize("key, value", [
+        ("reasoning_history", "keep"),
+        ("keep_thinking_in_history", "true"),
+    ])
+    async def test_start_accepts_retired_agent_reasoning_keys(self, tmp_path, key, value):
+        """An agent: section that still sets a retired reasoning key starts."""
+        from corvidae.runtime import Runtime
+
+        config_path = tmp_path / "agent.yaml"
+        config_path.write_text(
+            "llm:\n  providers:\n    main: {base_url: 'http://127.0.0.1:1'}\n  profiles:\n    main: {model: m}\n"
+            f"agent:\n  {key}: {value}\n"
+        )
+        mock_pm, _ = _make_mock_pm_and_agent()
+        with patch(
+            "corvidae.runtime.create_plugin_manager", return_value=mock_pm
+        ), patch("corvidae.runtime.validate_dependencies"), patch(
+            "corvidae.runtime.configure_logging"
+        ):
+            rt = Runtime(config_path=str(config_path))
+            await rt.start()
+
+        mock_pm.ahook.on_start.assert_awaited()
+
+    @pytest.mark.parametrize("key", ["reasoning_history", "keep_thinking_in_history"])
+    async def test_start_rejects_retired_reasoning_key_in_a_channel_entry(
+        self, tmp_path, capsys, key
+    ):
+        """A channels: entry setting a retired reasoning key stops startup
+        with the unknown-key Config error naming channels.<id>.<key>."""
+        from corvidae.runtime import Runtime
+
+        config_path = tmp_path / "agent.yaml"
+        config_path.write_text(
+            "llm:\n  providers:\n    main: {base_url: 'http://127.0.0.1:1'}\n  profiles:\n    main: {model: m}\n"
+            f"channels:\n  'irc:#lex':\n    {key}: keep\n"
+        )
+        mock_pm, _ = _make_mock_pm_and_agent()
+        with patch(
+            "corvidae.runtime.create_plugin_manager", return_value=mock_pm
+        ), patch("corvidae.runtime.validate_dependencies"), patch(
+            "corvidae.runtime.configure_logging"
+        ):
+            rt = Runtime(config_path=str(config_path))
+            with pytest.raises(SystemExit) as excinfo:
+                await rt.start()
+
+        assert excinfo.value.code != 0
+        stderr = capsys.readouterr().err
+        assert f"unknown key(s) channels.irc:#lex.{key} = 'keep'" in stderr
+        assert str(config_path) in stderr
+
     async def test_start_invalid_channel_config_reports_config_error_and_exits(
         self, tmp_path, capsys
     ):

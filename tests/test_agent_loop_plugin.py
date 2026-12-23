@@ -20,7 +20,7 @@ from corvidae.persistence import PersistencePlugin
 from corvidae.tool import ToolRegistry
 
 from corvidae.outbound import OutboundMessage
-from helpers import build_plugin_and_channel, drain, sent, sent_texts, stub_llm_config, open_test_store
+from helpers import build_plugin_and_channel, drain, drain_task_queue, sent, sent_texts, stub_llm_config, open_test_store
 from llm_response_fixtures import (
     _make_text_response,
     _make_tool_call_response,
@@ -47,7 +47,6 @@ BASE_CONFIG = {
 AGENT_DEFAULTS = {
     "system_prompt": "You are a test assistant.",
     "max_context_tokens": 8000,
-    "reasoning_history": "drop",
 }
 
 
@@ -665,89 +664,98 @@ class TestOnMessageThinkingTokens:
 
         await db.close()
 
-    async def test_on_message_strips_reasoning_content_from_history(self):
-        """When reasoning_history is "drop", reasoning_content is
-        removed from every in-memory assistant message — the newly appended
-        one and pre-existing ones (e.g. history reloaded from the DB, #57)."""
-        # reasoning_history="drop" is the default in AGENT_DEFAULTS
+    async def test_window_and_next_request_carry_logged_reasoning(self):
+        """A tool-calling turn and a final both carry reasoning: each window
+        row keeps the logged row's reasoning_content, and the next request
+        sends it."""
         plugin, channel, db = await build_plugin_and_channel()
 
-        # Pre-existing message already in the conversation (simulated prior turn)
-        prior_msg = {"role": "assistant", "content": "prior", "reasoning_content": "prior thinking"}
+        async def my_tool(x: str) -> str:
+            """A test tool."""
+            return f"result:{x}"
 
-        # Inject a pre-existing conversation state
-        conv = ContextWindow(channel.id)
-        conv.system_prompt = "You are a test assistant."
-        conv.messages = [prior_msg]
-        channel.conversation = conv
+        tool_turn = _make_tool_call_response([_make_tool_call("call-1", "my_tool", {"x": "a"})])
+        tool_turn["choices"][0]["message"]["reasoning_content"] = "plan the lookup"
+        requests: list[list[dict]] = []
+        replies = iter([
+            tool_turn,
+            _make_text_response("found it", reasoning="weigh the result"),
+            _make_text_response("second answer"),
+        ])
 
-        # New response with reasoning_content
-        response_msg = {
-            "role": "assistant",
-            "content": "new answer",
-            "reasoning_content": "new thinking",
-        }
-        mock_client = MagicMock()
-        mock_client.chat = AsyncMock(
-            return_value={"choices": [{"message": response_msg}]}
-        )
-        plugin._client = mock_client
+        async def chat(messages, **kwargs):
+            requests.append(json.loads(json.dumps(messages)))
+            return next(replies)
+
+        plugin._client = MagicMock()
+        plugin._client.chat = AsyncMock(side_effect=chat)
+        plugin._tools = {"my_tool": my_tool}
         plugin._mark_started()
 
-        await plugin.on_message(channel=channel, sender="user", text="query", trace_id=mint_trace_id())
+        await plugin.on_message(channel=channel, sender="user", text="first", trace_id=mint_trace_id())
+        await drain(plugin, channel)
+        await drain_task_queue(plugin)
         await drain(plugin, channel)
 
-        # Prior message is stripped too, before the LLM call sees it
-        assert "reasoning_content" not in conv.messages[0]
+        async with db.execute(
+            "SELECT message FROM message_log WHERE channel_id = ? ORDER BY id", (channel.id,)
+        ) as cursor:
+            logged = [json.loads(m) for (m,) in await cursor.fetchall()]
+        logged_reasoning = [m["reasoning_content"] for m in logged if m.get("reasoning_content")]
+        assert len(logged_reasoning) == 2
+        window_reasoning = [
+            m.get("reasoning_content") for m in channel.conversation.messages
+            if m.get("role") == "assistant"
+        ]
+        assert window_reasoning == logged_reasoning
 
-        # New assistant message should have reasoning_content stripped
-        new_assistant = [m for m in conv.messages[1:] if m.get("role") == "assistant"]
-        assert len(new_assistant) >= 1
-        assert "reasoning_content" not in new_assistant[-1]
+        await plugin.on_message(channel=channel, sender="user", text="second", trace_id=mint_trace_id())
+        await drain(plugin, channel)
 
+        sent_reasoning = [
+            m.get("reasoning_content") for m in requests[-1] if m.get("role") == "assistant"
+        ]
+        assert sent_reasoning == logged_reasoning
+
+        await plugin.pm.get_plugin("task").on_stop()
         await db.close()
 
-    async def test_on_message_preserves_reasoning_content_in_history(self):
-        """When reasoning_history is "keep", reasoning_content stays
-        in the in-memory messages."""
-        agent_defaults_with_thinking = {
-            "system_prompt": "You are a test assistant.",
-            "max_context_tokens": 8000,
-            "reasoning_history": "keep",
-        }
-        plugin, channel, db = await build_plugin_and_channel(
-            agent_defaults=agent_defaults_with_thinking
-        )
+    async def test_first_request_after_reload_carries_logged_reasoning(self):
+        """The window rebuilt from the log sends each assistant row's
+        logged reasoning on its first turn."""
+        plugin, channel, db = await build_plugin_and_channel()
+        requests: list[list[dict]] = []
+        replies = iter([
+            _make_text_response("first answer", reasoning="first thoughts"),
+            _make_text_response("second answer"),
+        ])
 
-        response_msg = {
-            "role": "assistant",
-            "content": "answer",
-            "reasoning_content": "kept thinking",
-        }
-        mock_client = MagicMock()
-        mock_client.chat = AsyncMock(
-            return_value={"choices": [{"message": response_msg}]}
-        )
-        plugin._client = mock_client
+        async def chat(messages, **kwargs):
+            requests.append(json.loads(json.dumps(messages)))
+            return next(replies)
+
+        plugin._client = MagicMock()
+        plugin._client.chat = AsyncMock(side_effect=chat)
         plugin._mark_started()
 
-        await plugin.on_message(channel=channel, sender="user", text="query", trace_id=mint_trace_id())
+        await plugin.on_message(channel=channel, sender="user", text="first", trace_id=mint_trace_id())
+        await drain(plugin, channel)
+        # A restart: the next turn rebuilds the window from message_log.
+        channel.conversation = None
+        await plugin.on_message(channel=channel, sender="user", text="second", trace_id=mint_trace_id())
         await drain(plugin, channel)
 
-        conv = channel.conversation
-        assistant_messages = [m for m in conv.messages if m.get("role") == "assistant"]
-        assert len(assistant_messages) >= 1
-        assert assistant_messages[-1].get("reasoning_content") == "kept thinking"
+        assert [
+            m.get("reasoning_content") for m in requests[-1] if m.get("role") == "assistant"
+        ] == ["first thoughts"]
 
         await db.close()
 
     async def test_on_message_preserves_reasoning_content_in_persistent_log(self):
-        """Regardless of reasoning_history, the persisted record in
-        the message_log SQLite table must contain reasoning_content.
+        """The persisted record in the message_log SQLite table contains
+        reasoning_content.
 
-        Queries message_log directly — does NOT rely on conv.messages, which
-        may have been stripped in memory."""
-        # reasoning_history="drop" (default) strips in-memory, not on disk
+        Queries message_log directly, not conv.messages."""
         plugin, channel, db = await build_plugin_and_channel()
 
         response_msg = {
@@ -850,7 +858,6 @@ class TestOnMessageCompactionAndConfig:
         registry = ChannelRegistry({
             "system_prompt": "Default system prompt.",
             "max_context_tokens": 8000,
-            "reasoning_history": "drop",
         })
         pm.register(registry, name="registry")
         pm.ahook.send = AsyncMock()
@@ -1032,7 +1039,6 @@ class TestConversationInitPromptResolution:
         agent_defaults = {
             "system_prompt": ["soul.md", "irc.md"],
             "max_context_tokens": 8000,
-            "reasoning_history": "drop",
         }
         plugin, channel, db = await build_plugin_and_channel(
             agent_defaults=agent_defaults
@@ -1087,7 +1093,6 @@ class TestConversationInitPromptResolution:
         agent_defaults = {
             "system_prompt": ["soul.md"],
             "max_context_tokens": 8000,
-            "reasoning_history": "drop",
         }
         channel_cfg = ChannelConfig(register_prompt="Channel string is appended.")
         plugin, channel, db = await build_plugin_and_channel(
@@ -1120,7 +1125,6 @@ class TestConversationInitPromptResolution:
         agent_defaults = {
             "system_prompt": "Agent string.",
             "max_context_tokens": 8000,
-            "reasoning_history": "drop",
         }
         channel_cfg = ChannelConfig(register_prompt=["channel.md"])
         plugin, channel, db = await build_plugin_and_channel(

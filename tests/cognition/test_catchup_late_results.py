@@ -13,7 +13,6 @@ with optional_extra("corvidae_cognition"):
 
 from corvidae.context import TOOL_RESULT_ABANDONED, TOOL_RESULT_PENDING
 from corvidae.fork import ViewInputs
-from corvidae.thinking import strip_reasoning_content
 
 CHANNEL = "irc:#late"
 FORK_PROMPT = "Consolidate."
@@ -21,9 +20,8 @@ BODY = "word " * 50  # a row of roughly 70 tokens
 
 
 def _inputs(max_tokens: int) -> ViewInputs:
-    """View inputs with a short system prompt, the given budget and the
-    "drop" reasoning policy."""
-    return ViewInputs("SYS", max_tokens, "system", strip_reasoning_content, b"k" * 32)
+    """View inputs with a short system prompt and the given budget."""
+    return ViewInputs("SYS", max_tokens, "system", b"k" * 32)
 
 
 def _call(call_id: str, content: str | None = None, **extra) -> tuple[str, dict]:

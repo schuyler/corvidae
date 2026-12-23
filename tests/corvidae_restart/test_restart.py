@@ -575,7 +575,6 @@ async def test_restart_end_to_end_plugin_manager(tmp_path):
     registry.agent_defaults = {
         "system_prompt": "test",
         "max_context_tokens": 8000,
-        "reasoning_history": "drop",
     }
     pm.register(registry, name="registry")
     pm.ahook.send = AsyncMock()
@@ -697,7 +696,6 @@ async def test_deliver_notices_end_to_end(tmp_path):
     registry.agent_defaults = {
         "system_prompt": "test",
         "max_context_tokens": 8000,
-        "reasoning_history": "drop",
     }
     pm.register(registry, name="registry")
 

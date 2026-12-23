@@ -169,8 +169,7 @@ class GoalsPlugin(CorvidaePlugin):
             "goals",
         )
         # The beat's retired-goals review was removed (owner spec, 2026-11-19).
-        # Its keys configure nothing - refuse them loudly, per the removed-key
-        # precedent (channel.py's _REMOVED_REASONING_KEY).
+        # Its keys configure nothing - refuse them loudly.
         for dead in ("goals.heartbeat_retired_limit", "heartbeat.retired_goal_limit"):
             block, _, key = dead.partition(".")
             if isinstance(config.get(block), dict) and key in config[block]:

@@ -466,7 +466,6 @@ class TestAgentMaxToolResultChars:
         registry = ChannelRegistry({
             "system_prompt": "test",
             "max_context_tokens": 8000,
-            "reasoning_history": "drop",
         })
         pm.register(registry, name="registry")
 

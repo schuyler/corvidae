@@ -23,10 +23,10 @@ import pytest
 
 def _view_inputs(max_tokens: int = 100_000):
     """The replay's ViewInputs: a fixed identity + register prompt, a budget
-    well above the test ranges, the system mid role and a no-op policy."""
+    well above the test ranges and the system mid role."""
     from corvidae.fork import ViewInputs
 
-    return ViewInputs("IDENTITY\n\nREGISTER", max_tokens, "system", lambda messages: None, b"k" * 32)
+    return ViewInputs("IDENTITY\n\nREGISTER", max_tokens, "system", b"k" * 32)
 
 
 def _prompt_file(tmp_path) -> str:
@@ -353,6 +353,33 @@ async def test_replay_sends_the_record_schema_extra_body(tmp_path):
     )
 
     assert replay_client.extra_bodies == [CONSOLIDATION_EXTRA_BODY]
+
+
+async def test_replay_view_from_config_carries_stored_reasoning(tmp_path):
+    """The replay's view, built from agent.yaml, sends an assistant row's
+    stored reasoning with the row."""
+    from harness.consolidate_replay import run_replay, view_inputs_from_config
+
+    db_path = tmp_path / "t.db"
+    reasoned = json.dumps({"role": "assistant", "content": "ANSWER",
+                           "reasoning_content": "STORED THINKING"})
+    db = await _seed_db(db_path, [_row(1, "user", "hi"), (2, reasoned, "message")])
+    await db.close()
+    replay_client = _FakeClient()
+    await run_replay(
+        db_path=db_path,
+        channel_id="irc:#s-compact",
+        after_id=0,
+        through_id=2,
+        prompt_text="PROMPT",
+        trials=1,
+        out_dir=tmp_path / "out",
+        client=replay_client,
+        inputs=view_inputs_from_config({}, "IDENTITY"),
+    )
+
+    [assistant] = [m for m in replay_client.calls[0] if m.get("content") == "ANSWER"]
+    assert assistant["reasoning_content"] == "STORED THINKING"
 
 
 async def test_catch_up_asks_for_the_consolidation_stage(tmp_path):

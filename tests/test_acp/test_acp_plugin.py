@@ -19,7 +19,6 @@ pytestmark = requires_acp
 AGENT_DEFAULTS = {
     "system_prompt": "You are a test assistant.",
     "max_context_tokens": 8000,
-    "keep_thinking_in_history": False,
 }
 
 

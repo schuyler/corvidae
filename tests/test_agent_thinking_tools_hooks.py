@@ -52,7 +52,6 @@ async def _run_tool_turn_with_text():
     plugin, channel, db = await build_plugin_and_channel(agent_defaults={
         "system_prompt": "You are a test assistant.",
         "max_context_tokens": 8000,
-        "reasoning_history": "keep",
     })
 
     async def my_tool(x: str) -> str:

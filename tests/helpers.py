@@ -133,7 +133,6 @@ async def build_plugin_and_channel(
     _AGENT_DEFAULTS = {
         "system_prompt": "You are a test assistant.",
         "max_context_tokens": 8000,
-        "reasoning_history": "drop",
     }
 
     if agent_defaults is None:
@@ -208,9 +207,8 @@ class FakeForkAgent:
 
     It is also view-capable (``view_agent`` duck-types on ``view_inputs``):
     ``view_inputs`` returns ``ViewInputs("IDENTITY\n\nREGISTER", max_tokens,
-    "system", <policy bound via apply_reasoning_history>)``. ``max_tokens``
-    and ``reasoning_history`` ("drop" | "exchange" | "keep") are settable per
-    test; ``mid_conversation_system_role`` is the role compaction renders
+    "system", b"k" * 32)``. ``max_tokens`` is settable per test;
+    ``mid_conversation_system_role`` is the role compaction renders
     mid-conversation system messages with. ``view_calls`` records the channel
     ids view_inputs was asked about.
     """
@@ -219,7 +217,7 @@ class FakeForkAgent:
     SYSTEM_PROMPT = "IDENTITY\n\nREGISTER"
 
     def __init__(self, stages, text="", error=None, fail_marker=None, model=None,
-                 max_tokens=100_000, reasoning_history="drop", latency_ms=None):
+                 max_tokens=100_000, latency_ms=None):
         self.stages = set(stages)
         self.model = model
         # Wall-clock cost of the fork, #1204. Real Agent.fork always measures
@@ -231,7 +229,6 @@ class FakeForkAgent:
         self.fail_marker = fail_marker
         self.calls = []
         self.max_tokens = max_tokens
-        self.reasoning_history = reasoning_history
         self.mid_conversation_system_role = "system"
         self.view_calls: list[str] = []
         # Settable per test (a long prompt makes the system prompt alone
@@ -247,21 +244,12 @@ class FakeForkAgent:
         return {}
 
     async def view_inputs(self, channel_id):
-        """The channel's ViewInputs: a fixed prompt, this agent's budget, the
-        system mid role and the reasoning policy bound to ``reasoning_history``."""
-        from corvidae.channel import ReasoningHistory
+        """The channel's ViewInputs: a fixed prompt, this agent's budget and
+        the system mid role."""
         from corvidae.fork import ViewInputs
-        from corvidae.thinking import apply_reasoning_history
 
         self.view_calls.append(channel_id)
-        policy = ReasoningHistory(self.reasoning_history)
-        return ViewInputs(
-            self.system_prompt,
-            self.max_tokens,
-            "system",
-            lambda messages: apply_reasoning_history(messages, policy),
-            b"k" * 32,
-        )
+        return ViewInputs(self.system_prompt, self.max_tokens, "system", b"k" * 32)
 
     async def fork(self, channel, instruction, *, stage, cut=None, extra_body=None,
                    snapshot=None, max_tool_calls=None, yield_to_caller=None):
