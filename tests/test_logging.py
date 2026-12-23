@@ -23,7 +23,7 @@ from corvidae.channel import ChannelConfig, ChannelRegistry, load_channel_config
 from corvidae.context import ContextWindow
 from corvidae.persistence import init_db
 from corvidae.channel import resolve_system_prompt
-from helpers import add_kernel_held, stub_llm_config, attach_store
+from helpers import add_kernel_held, started_compaction, stub_llm_config, attach_store
 
 
 # ---------------------------------------------------------------------------
@@ -664,7 +664,6 @@ class TestCompactionLogging:
 
     async def test_compaction_triggered_logs_warning(self, caplog):
         """CompactionPlugin.resolve_compaction must log WARNING when compaction is triggered."""
-        from corvidae.compaction import CompactionPlugin
 
         conv = ContextWindow("test:chan1")
         conv.system_prompt = ""
@@ -675,7 +674,7 @@ class TestCompactionLogging:
         mock_channel = MagicMock()
         mock_channel.id = "test:chan1"
 
-        plugin = CompactionPlugin(None)
+        plugin = await started_compaction()
         # The summary comes from the view-call seam; no LLM is involved.
         with patch.object(plugin, "_view_summary", AsyncMock(return_value="summary")), \
                 caplog.at_level(logging.WARNING, logger="corvidae.compaction"):

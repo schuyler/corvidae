@@ -672,7 +672,7 @@ with lease_scope(f"myplugin:digest:{run_id}"):   # one key per run
 With no key, `lease_scope()` inherits the enclosing scope's key. With a
 key it overrides, and on exit restores the parent's key. Contextvars carry
 it into tasks, so a task started inside a scope belongs to it. Two kinds
-of work open their own scope instead: forks (`Agent.fork` and the `fork_self`
+of work open their own scope instead: forks (`ForkPlugin.fork` and the `fork_self`
 tool always run under the channel id, whatever key the caller holds) and
 subagent runs (`subagent:<task_id>`).
 
@@ -694,7 +694,7 @@ Three key formats:
   `lease.*` events tag `lease_key`, so a per-run key adds one tag value per
   run; no in-tree sink aggregates by tag today (#366 should account for it).
 
-Five built-in sites open a scope: the channel turn, `Agent.fork`,
+Five built-in sites open a scope: the channel turn, `ForkPlugin.fork`,
 the subagent `work()`, the `fork_self` tool's `work()` and
 `MemoryPlugin._consolidate_range`. Everything else, vision included,
 inherits the caller's key. A plugin must open its own scope when it makes
@@ -1044,7 +1044,8 @@ plugin has no special standing (#1026).
 | Module | Names |
 |---|---|
 | `corvidae.hooks` | `CorvidaePlugin`, `TransportPlugin`, `hookimpl`, `get_dependency`, `resolve_single_result`, `final_was_unsent` |
-| `corvidae.fork` | `fork_agent`, `quote`, `window_db_ids`, `ViewInputs`, `view_agent`, `view_call`, `ForkRefused`, `build_fork_prompt`, `snap_cut_forward`, `snap_cut_to_tool_boundary` (see [Forking the window](#forking-the-window) and [The view call](#the-view-call)) |
+| `corvidae.fork` | `quote`, `window_db_ids`, `ViewInputs`, `view_call`, `ForkRefused`, `WindowSnapshot`, `snapshot_window`, `build_fork_prompt`, `snap_cut_forward`, `snap_cut_to_tool_boundary` (see [Forking the window](#forking-the-window) and [The view call](#the-view-call)) |
+| `corvidae.fork_plugin` | `ForkPlugin` (see [Forking the window](#forking-the-window)) |
 | `corvidae.attribution` | `get_attribution`, `set_attribution`, `reset_attribution`, `lease_scope` |
 | `corvidae.tuning` | `config_value`, `resolve_tunable` |
 | `corvidae.channel` | `ChannelRegistry`, `resolve_persisted_channel`, `ChannelNotReady` |
@@ -1638,23 +1639,34 @@ evicting it, can run as a **fork** of the channel's window (GitHub issue
 turn's render of the window, up to a cut, plus one `user` instruction.
 
 ```python
-from corvidae.fork import fork_agent, window_db_ids
+from corvidae.fork import window_db_ids
+from corvidae.fork_plugin import ForkPlugin
+from corvidae.hooks import get_dependency
 
 class MyPlugin(CorvidaePlugin):
+    depends_on = frozenset({"fork"})
+
+    @hookimpl
+    async def on_start(self, config: dict) -> None:
+        self._fork = get_dependency(self.pm, "fork", ForkPlugin)
+
     @hookimpl
     def register_llm_stages(self, stages: dict[str, str]) -> None:
         stages["review"] = "chat"              # the stage the fork below names
 
     async def review(self, channel, rowid: int) -> str | None:
-        agent = fork_agent(self.pm, "review")   # None unless agent.forks enables "review"
         conv = channel.conversation
-        if agent is None or conv is None or rowid not in window_db_ids(conv.messages):
+        if (
+            not self._fork.fork_enabled("review")   # agent.forks must enable "review"
+            or conv is None
+            or rowid not in window_db_ids(conv.messages)
+        ):
             # Live-window work skips on a miss, with a warning naming the
             # stage, channel, trace and what was missing (PRD §3.8.5).
-            logger.warning("review skipped on channel %s: no fork or row %s not in the window", channel.id, rowid)
+            logger.warning("review skipped on channel %s: forks off or row %s not in the window", channel.id, rowid)
             return None
         try:
-            result = await agent.fork(
+            result = await self._fork.fork(
                 channel, "Pause here and review your last answer. Reply in JSON.",
                 stage="review",
                 extra_body={"response_format": {...}},
@@ -1665,12 +1677,16 @@ class MyPlugin(CorvidaePlugin):
         return result.text
 ```
 
-- `Agent.fork(channel, instruction, *, stage, cut=None, extra_body=None, max_tool_calls=0, yield_to_caller=None)` returns
-  `ForkResult(text, message, usage, model)`. `model` is the model the fork
+- `ForkPlugin.fork(channel, instruction, *, stage, cut=None, extra_body=None, snapshot=None, max_tool_calls=0, yield_to_caller=None)` returns
+  `ForkResult(text, message, usage, model, latency_ms)`. `model` is the model the fork
   request was sent with (`LLMClient.request_model(body)`, so an
   `extra_body["model"]` override shows), for plugins that record how their
-  output was made; `Agent.fork` always sets it, so it is None only when a
-  `ForkResult` is built without it. `cut=None` forks
+  output was made; `ForkPlugin.fork` always sets it, so it is None only when a
+  `ForkResult` is built without it. `latency_ms` is the fork's own elapsed
+  time, as the `stage done` line logs it. `fork_enabled(stage)` says whether
+  `agent.forks` enables a stage. `snapshot` (a `WindowSnapshot` from
+  `snapshot_window`) renders that copy of the window instead of the live one,
+  with the tool schemas the window had. `cut=None` forks
   the whole window;
   `cut=k` forks `messages[:k]` (use `snap_cut_to_tool_boundary` if `k`
   might split a tool cycle, or the prefix won't match the cache).
@@ -1679,7 +1695,9 @@ class MyPlugin(CorvidaePlugin):
   goes to that stage's profile: the one the operator maps it to under
   `llm.stages`, else the default chat profile. Name the stage, never a
   profile.
-- It sends the agent's tool schemas with `tool_choice: "none"` (`"auto"`
+- It sends the rendered window's tool schemas, as they stand (a fork never
+  refreshes or writes the window's tool view, so after a registry change it
+  keeps the old list until the channel's next turn), with `tool_choice: "none"` (`"auto"`
   while `max_tool_calls` leaves calls) and the
   channel's runtime overrides, so the render matches the main turn; the
   prefix is cached only if the stage's profile is the main turn's, or
@@ -1711,7 +1729,7 @@ class MyPlugin(CorvidaePlugin):
   `max_tool_calls=0` it runs no tools: a reply with `tool_calls` (or a call
   written out as text) raises `ForkRefused`; no window or no
   client for the stage raises `ForkUnavailable`. Treat these as a miss: skip the live-window work and log it. Keep a non-fork path only for windowless work (seeding, imports), and for a range that has left the window or a stage whose output can't be skipped, as compaction does: for those use the view call below, not a prompt that describes the conversation.
-- Set your own `stage` attribution around the call; `Agent.fork` adds
+- Set your own `stage` attribution around the call; `ForkPlugin.fork` adds
   `mode="fork"`. Tag any standalone call you keep `mode="standalone"`.
 - Check containment yourself: a fork only makes sense while the rows your
   process is about are still in the window (`window_db_ids`).
@@ -1774,9 +1792,8 @@ a reply with tool calls (structured or written out), and tags the call
 `mode="standalone"`; set your own `stage`, channel and trigger attribution
 around it. Get the channel's system prompt, budget (`max_tokens`) and
 mid-conversation role from
-`view_agent(self.pm).view_inputs(channel_id)`, which returns a `ViewInputs`
-(`view_agent` is None when no agent can supply one; it ignores
-`agent.forks`). `view_rows` and `decodable_summaries` in
+`ForkPlugin.view_inputs(channel_id)`, which returns a `ViewInputs`
+(it ignores `agent.forks`). `view_rows` and `decodable_summaries` in
 `corvidae.persistence` read the rows a reload would load under a summary.
 Trim the rebuilt window to `max_tokens` with `ContextWindow.fit_to_budget`,
 as the live loop does. Do not use the view for judgment
@@ -2434,6 +2451,23 @@ agent:
 
 **Without this plugin:** conversations grow without bound. The LLM will
 receive an error from the API when the context limit is exceeded.
+
+### ForkPlugin (`corvidae/fork_plugin.py`)
+
+Runs forks of a channel's window and builds the inputs of a view call (see
+[Forking the window](#forking-the-window)). Entry point name: `"fork"`;
+`depends_on = {"agent", "llm", "tools", "registry"}`. Compaction, memory,
+appraisal and critique depend on it, and a plugin that forks does the same. It
+parses `agent.forks` in `on_init` and again on `on_config_reload`, and holds
+its four dependencies from `on_start`. Hookimpls: `on_init`, `on_start`,
+`on_config_reload`; it owns no hookspec. Public methods: `fork`,
+`fork_enabled` and `view_inputs`.
+
+Config: `agent.forks` ([configuration.md](configuration.md#agentforks--background-processes-as-forks)).
+
+**Without this plugin:** `plugins.disabled: [fork]` stops startup while
+compaction, memory, appraisal or critique is loaded, naming the dependent and
+`fork`. To run without forks, set `agent.forks.enabled: false`.
 
 ### PersistencePlugin (`corvidae/persistence.py`)
 

@@ -18,10 +18,9 @@ from unittest.mock import AsyncMock, MagicMock
 import aiohttp
 import pytest
 
-from corvidae.compaction import CompactionPlugin
 from corvidae.hooks import create_plugin_manager
 
-from helpers import FakeForkAgent
+from helpers import FakeForkAgent, started_compaction
 from test_compaction_fork import _compact, _straddling_window
 
 pytestmark = pytest.mark.timeout(15)
@@ -55,9 +54,7 @@ async def test_unreachable_fork_records_the_cooldown():
     into the same outage immediately."""
     conv = _straddling_window()
     agent = FakeForkAgent({"compaction"}, error=_unreachable())
-    pm = create_plugin_manager()
-    pm.register(agent, name="agent")
-    plugin = CompactionPlugin(pm=pm)
+    plugin = await started_compaction(create_plugin_manager(), agent)
     channel = MagicMock()
     channel.id = "test:scope"
     summarize = AsyncMock(return_value="sum")

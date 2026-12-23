@@ -4,7 +4,7 @@ Covers the kernel half of the acceptance criteria in
 .claude/plans/363-lease-scopes.md: the ``lease_scope`` API and its
 attribution field (AC1, AC2), propagation into TaskQueue workers (AC3), the
 unleased warning (AC4, AC5), the usage_log column and the on_metrics tag
-(AC6, AC7), and the kernel call sites of the AC8 sweep (turn, Agent.fork,
+(AC6, AC7), and the kernel call sites of the AC8 sweep (turn, ForkPlugin.fork,
 compaction, the fork_self and subagent tools). The cognition call sites live in
 tests/cognition/test_lease_scopes.py (base-suite tests must not import
 corvidae_cognition) and the vision one in packages/corvidae-vision/tests.
@@ -26,6 +26,7 @@ from helpers import (
     build_plugin_and_channel,
     drain,
     drain_task_queue,
+    start_fork_plugin,
     start_llm_plugin,
     window_of,
 )
@@ -41,6 +42,7 @@ from corvidae.attribution import get_attribution, reset_attribution, set_attribu
 from corvidae.channel import Channel, ChannelConfig
 from corvidae.context import ContextWindow
 from corvidae.fork import ForksConfig
+from corvidae.tool_policy import ToolView
 from corvidae.hooks import create_plugin_manager, hookimpl
 from corvidae.metrics import MetricsPlugin, UsageLogPlugin
 from corvidae.persistence import PersistencePlugin
@@ -126,13 +128,15 @@ class ScriptedSession:
 
 @dataclass
 class Stack:
-    """A real Agent, LLMPlugin (stubbed HTTP) and UsageLogPlugin on one pm."""
+    """A real Agent, ForkPlugin, LLMPlugin (stubbed HTTP) and UsageLogPlugin on
+    one pm."""
 
     plugin: Any
     channel: Channel
     db: aiosqlite.Connection
     llm: Any
     session: ScriptedSession
+    fork: Any
 
 
 async def build_stack(monkeypatch: pytest.MonkeyPatch) -> Stack:
@@ -152,7 +156,8 @@ async def build_stack(monkeypatch: pytest.MonkeyPatch) -> Stack:
     await usage_log.on_start({})
     plugin._client = llm.get_client()
     plugin._mark_started()
-    return Stack(plugin, channel, db, llm, session)
+    fork = await start_fork_plugin(plugin)
+    return Stack(plugin, channel, db, llm, session, fork)
 
 
 @pytest.fixture
@@ -489,14 +494,15 @@ async def test_main_turn_is_keyed_by_channel(stack: Stack, caplog: pytest.LogCap
 async def test_fork_from_foreign_key_context_is_keyed_by_channel(
     stack: Stack, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """AC8: Agent.fork called while another key (subagent:x) is current still
+    """AC8: ForkPlugin.fork called while another key (subagent:x) is current still
     carries the channel id."""
     caplog.set_level(logging.WARNING)
     stack.channel.conversation = window_of(stack.channel.id, [1, 2])
+    stack.channel.conversation.tool_view = ToolView()
 
     token = set_attribution(stage="consolidation", lease_key="subagent:x")
     try:
-        await stack.plugin.fork(stack.channel, "Summarize.", stage="consolidation")
+        await stack.fork.fork(stack.channel, "Summarize.", stage="consolidation")
     finally:
         reset_attribution(token)
 
@@ -522,7 +528,9 @@ async def test_compaction_fork_is_keyed_by_channel(stack: Stack, caplog: pytest.
     compaction = CompactionPlugin()
     stack.plugin.pm.register(compaction, name="compaction")
     await compaction.on_init(stack.plugin.pm, {})
+    await compaction.on_start({})
     conv = long_window(stack.channel.id)
+    conv.tool_view = ToolView()
     stack.channel.conversation = conv
 
     assert await compaction.resolve_compaction(
@@ -543,10 +551,11 @@ async def test_compaction_view_fallback_is_keyed_by_channel(
 
     caplog.set_level(logging.WARNING)
     # Forks off: compaction summarizes with the plain view call.
-    stack.plugin._forks = ForksConfig(enabled=False)
+    stack.fork._forks = ForksConfig(enabled=False)
     compaction = CompactionPlugin()
     stack.plugin.pm.register(compaction, name="compaction")
     await compaction.on_init(stack.plugin.pm, {})
+    await compaction.on_start({})
     stack.channel.conversation = long_window(stack.channel.id)
     stack.channel.config = ChannelConfig(max_context_tokens=140)
 
@@ -570,9 +579,12 @@ async def install_spawn_tools(stack: Stack) -> None:
 
     pm = stack.plugin.pm
     registry = ToolRegistry()
-    tools_plugin = ToolCollectionPlugin(pm)
+    # The stack's fork plugin brought a tool collection; a stack without one gets it here.
+    tools_plugin = pm.get_plugin("tools")
+    if tools_plugin is None:
+        tools_plugin = ToolCollectionPlugin(pm)
+        pm.register(tools_plugin, name="tools")
     tools_plugin.registry = registry
-    pm.register(tools_plugin, name="tools")
     subagent = SubagentPlugin(pm)
     fork = ForkToolPlugin(pm)
     pm.register(subagent, name="subagent")

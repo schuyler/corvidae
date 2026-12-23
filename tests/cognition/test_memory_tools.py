@@ -31,7 +31,13 @@ from _optional_extras import optional_extra
 # PRIMARY IMPORT FAILURE — all tests below fail at collection time with
 # ModuleNotFoundError: No module named 'corvidae.tools.memory_tools'
 from fake_clock import install_kernel_clock
-from helpers import add_kernel_held, add_kernel_registry, attach_store, fresh_session_db_path
+from helpers import (
+    add_kernel_held,
+    add_kernel_registry,
+    attach_store,
+    fresh_session_db_path,
+    add_kernel_fork,
+)
 
 with optional_extra("corvidae_cognition"):
     from corvidae_cognition.memory_tools import MemoryToolsPlugin
@@ -116,6 +122,7 @@ async def build_tools_env(config=None):
     # The held-text store admits what memory contributes (#1176).
     await add_kernel_held(pm)
 
+    add_kernel_fork(pm)
     memory = MemoryPlugin()
     pm.register(memory, name="memory")
     await memory.on_init(pm=pm, config=config)
@@ -741,6 +748,7 @@ class TestMessageFtsBackfill:
         await llm.on_init(pm=pm, config=EMBED_CONFIG)
         llm._clients["embedding"] = StubEmbedClient()
 
+        add_kernel_fork(pm)
         memory = MemoryPlugin()
         pm.register(memory, name="memory")
         await memory.on_init(pm=pm, config=EMBED_CONFIG)
@@ -792,6 +800,7 @@ class TestMessageFtsBackfill:
         pm.register(llm, name="llm")
         await llm.on_init(pm=pm, config=EMBED_CONFIG)
         llm._clients["embedding"] = StubEmbedClient()
+        add_kernel_fork(pm)
         memory = MemoryPlugin()
         pm.register(memory, name="memory")
         await memory.on_init(pm=pm, config=EMBED_CONFIG)

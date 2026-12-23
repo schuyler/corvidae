@@ -99,7 +99,7 @@ async def build_consolidation_env(config=None, db_path=":memory:"):
     llm clients + memory.
 
     Returns (memory, persistence, llm_stub_background, channel, db). The pm
-    also holds a forks-off FakeForkAgent under ``agent`` (view-capable).
+    also holds a forks-off FakeForkAgent under ``fork`` (view-capable).
     """
     config = with_chat_llm(config or EMBED_CONFIG)
     # A file-backed store (a fresh temp file for ":memory:", which the write
@@ -130,10 +130,9 @@ async def build_consolidation_env(config=None, db_path=":memory:"):
     llm._clients["embedding"] = stub
     stub_llm_config(llm, config.get("llm"))
 
-    # A view-capable agent with forks off (stages=set()): a range outside the
-    # live window is written from the rendered view on llm.main, so the
-    # tests that drive such a range reach a view-capable agent (#380, #388).
-    pm.register(FakeForkAgent(set()), name="agent")
+    # A fork plugin with forks off (stages=set()): a range outside the live
+    # window is written from the rendered view on llm.main (#380, #388).
+    pm.register(FakeForkAgent(set()), name="fork")
 
     memory = MemoryPlugin()
     pm.register(memory, name="memory")
@@ -1216,7 +1215,7 @@ class TestCatchupOutOfOrderTimestamps:
 
     def _set_small_budget(self, memory):
         """Set a small max_tokens on the FakeForkAgent to force segmentation."""
-        agent = memory.pm.get_plugin("agent")
+        agent = memory.pm.get_plugin("fork")
         agent.max_tokens = 200
 
     async def _seed_and_set_ts(self, db, persistence, channel, n, ts_by_index):

@@ -30,7 +30,8 @@ import logging
 import math
 
 from corvidae.attribution import reset_attribution, set_attribution
-from corvidae.fork import fork_agent, quote, window_db_ids
+from corvidae.fork import quote, window_db_ids
+from corvidae.fork_plugin import ForkPlugin
 from corvidae.persistence import PersistencePlugin
 from corvidae_cognition.fork_log import ForkRecorder
 from corvidae.hooks import CorvidaePlugin, get_dependency, hookimpl, hookspec
@@ -454,7 +455,7 @@ class AppraisalPlugin(CorvidaePlugin):
     """
 
     # trace owns the hook stage 2 is reported on (#1179).
-    depends_on = frozenset({"persistence", "trace", "task", "held"})
+    depends_on = frozenset({"persistence", "trace", "task", "held", "fork"})
     # Owns the on_appraisal_* hooks peers implement.
     hookspecs = AppraisalSpec
 
@@ -521,7 +522,7 @@ class AppraisalPlugin(CorvidaePlugin):
 
         ``blocks`` is the window the fork rendered. v1 hashes the window, not
         the fully rendered request: the tool schemas and the mid-conversation
-        role are applied inside ``agent.fork`` and are not part of this hash.
+        role are applied inside ``ForkPlugin.fork`` and are not part of this hash.
         """
         log = getattr(self, "_fork_log", None)
         if log is not None:
@@ -531,7 +532,8 @@ class AppraisalPlugin(CorvidaePlugin):
     async def on_start(self, config: dict) -> None:
         """Warn once when forks are off for appraisal: with no fork it scores
         nothing, so peers hear no vector and no claims (#1169)."""
-        if fork_agent(self.pm if hasattr(self, "pm") else None, "appraisal") is None:
+        self._fork = get_dependency(self.pm, "fork", ForkPlugin)
+        if not self._fork.fork_enabled("appraisal"):
             logger.warning(
                 "appraisal: forks are not enabled for the appraisal stage, so "
                 "it scores no lenses and lists no claims, before or after the "
@@ -807,17 +809,16 @@ class AppraisalPlugin(CorvidaePlugin):
         )
 
     def _fork_target(self, channel, trace_id: str):
-        """The Agent to fork through, or the reason a fork cannot run.
+        """The fork plugin to fork through, or the reason a fork cannot run.
 
         Forks only when forks are on for "appraisal" and the exchange's
         originating row is still in the window (compaction hasn't dropped
         it). Synchronous on purpose: callers run it with no await between it
-        and ``agent.fork``, whose prompt render then sees the same window.
+        and ``ForkPlugin.fork``, whose prompt render then sees the same window.
         A string result is the miss reason.
         """
-        # Forks off for this stage (or no agent plugin) is a miss.
-        agent = fork_agent(self.pm if hasattr(self, "pm") else None, "appraisal")
-        if agent is None:
+        # Forks off for this stage is a miss.
+        if not self._fork.fork_enabled("appraisal"):
             return FORKS_OFF_REASON
         # The originating row must be known and still in the window.
         rowid = self.get_originating_rowid(trace_id)
@@ -828,7 +829,7 @@ class AppraisalPlugin(CorvidaePlugin):
             return "no live window"
         if rowid not in window_db_ids(conv.messages):
             return "the exchange is not in the window"
-        return agent
+        return self._fork
 
     async def _fork_stage2(
         self, channel, trace_id: str, originating_text: str | None,
@@ -841,7 +842,7 @@ class AppraisalPlugin(CorvidaePlugin):
         the response the user was sent (which can differ from the window's
         last assistant message, e.g. the max-turns fallback). The offers are
         collected first; the containment check (``_fork_target``) and
-        Agent.fork's prompt render then run with no await between them.
+        ForkPlugin.fork's prompt render then run with no await between them.
         Every miss (forks off, row unknown or out of the window, fork
         refused, failed, empty or unparseable) logs a skip warning and
         returns None; there is no standalone call.
@@ -850,9 +851,9 @@ class AppraisalPlugin(CorvidaePlugin):
         # (none when no peer offers: stage 2 then asks for the claims only).
         # Collected before the containment check: the dispatch awaits.
         offer = await self._collect_offers(channel, "idle")
-        agent = self._fork_target(channel, trace_id)
-        if isinstance(agent, str):
-            self._skip_stage2(channel, trace_id, agent)
+        fork = self._fork_target(channel, trace_id)
+        if isinstance(fork, str):
+            self._skip_stage2(channel, trace_id, fork)
             return None
         # Build the instruction from the static fork prompt and the exchange.
         prompt = self._fork_prompt
@@ -871,7 +872,7 @@ class AppraisalPlugin(CorvidaePlugin):
             extra_body = _extra_body_with_lenses([name for name, _ in offer])
         # Fork and parse; any failure or unusable reply is a miss.
         try:
-            result = await agent.fork(
+            result = await fork.fork(
                 channel, instruction, stage="appraisal", cut=cut,
                 extra_body=extra_body,
             )
@@ -1014,9 +1015,9 @@ class AppraisalPlugin(CorvidaePlugin):
         if originating_text is None:
             self._skip_before_send(channel, trace_id, "the originating message was not recorded")
             return None
-        agent = self._fork_target(channel, trace_id)
-        if isinstance(agent, str):
-            self._skip_before_send(channel, trace_id, agent)
+        fork = self._fork_target(channel, trace_id)
+        if isinstance(fork, str):
+            self._skip_before_send(channel, trace_id, fork)
             return None
         instruction = (
             f"{self._before_send_prompt}\n\n"
@@ -1027,7 +1028,7 @@ class AppraisalPlugin(CorvidaePlugin):
         )
         names = [name for name, _ in offer]
         try:
-            result = await agent.fork(
+            result = await fork.fork(
                 channel, instruction, stage="appraisal",
                 extra_body=_extra_body_with_lenses(names, claims=False),
             )

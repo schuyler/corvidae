@@ -16,7 +16,7 @@ from corvidae.hooks import create_plugin_manager
 with optional_extra("corvidae_cognition"):
     from corvidae_cognition.memory import MemoryPlugin
 
-from helpers import FakeForkAgent, add_kernel_registry, window_of, with_chat_llm
+from helpers import FakeForkAgent, add_kernel_registry, window_of, with_chat_llm, use_fork
 
 from .test_memory_consolidation import (
     EMBED_CONFIG,
@@ -92,8 +92,7 @@ async def make_env() -> Any:
         stub.chat_text = REPLY
         # Swap in this test's fork agent (default: forks on for consolidation).
         agent = agent or FakeForkAgent({"consolidation"}, text=REPLY)
-        memory.pm.unregister(name="agent")
-        memory.pm.register(agent, name="agent")
+        use_fork(memory, agent)
         # The builder already registered the kernel registry; add the channel to it.
         add_kernel_registry(memory.pm).channels[channel.id] = channel
         # Persist the dialog and hold (part of) it in the live window.

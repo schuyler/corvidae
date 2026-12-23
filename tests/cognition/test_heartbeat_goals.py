@@ -7,6 +7,7 @@ either (owner ruling 2026-11-19). They stay on the board
 (list_goals) but off the beat.
 """
 
+from helpers import add_kernel_fork
 import hashlib
 import json
 import math
@@ -133,6 +134,7 @@ async def make_env(tmp_path, monkeypatch):
         # install_plugin_hookspecs below installs its specs.
         from corvidae_cognition.trace import TracePlugin
         pm.register(TracePlugin(pm), name="trace")
+        add_kernel_fork(pm)
         memory = MemoryPlugin()
         pm.register(memory, name="memory")
         await memory.on_init(pm=pm, config=config)

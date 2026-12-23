@@ -151,7 +151,7 @@ async def env():
         return real_get_client(stage)
 
     llm.get_client = get_client
-    agent = memory.pm.get_plugin("agent")
+    agent = memory.pm.get_plugin("fork")
     # The stub embeds every record to one vector, so near-dup merge would fold
     # consecutive segment records together; real summaries differ.
     memory._dup_threshold = 1.1

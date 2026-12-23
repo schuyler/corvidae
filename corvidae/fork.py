@@ -9,10 +9,11 @@ the agent it describes (plans/forks.md Part 1).
 
 This module holds the pure pieces: the prompt builder, the tool-block cut
 snap, the ``agent.forks`` config parser, and the result/error types. The
-call itself is ``Agent.fork`` (agent.py), which owns the inputs the prefix
-depends on (tool schemas, build_prompt arguments, runtime override filter,
-reasoning effort) and takes the client from the stage's profile
-(``llm.stages``, #399). Plugins reach it through :func:`fork_agent`.
+call itself is ``ForkPlugin.fork`` (``corvidae.fork_plugin``), which owns
+the inputs the prefix depends on (tool schemas, build_prompt arguments,
+runtime override filter, reasoning effort) and takes the client from the
+stage's profile (``llm.stages``, #399). Plugins that fork depend on the
+``fork`` plugin.
 
 Config:
     agent:
@@ -21,14 +22,14 @@ Config:
         stages: null                  # null = every stage; or a list of names
 
 A fork dispatches tools only when its caller passes ``max_tool_calls`` > 0,
-and then only tools declared read-only (#1190; ``Agent.fork``).
+and then only tools declared read-only (#1190; ``ForkPlugin.fork``).
 
 A fork's reasoning budget, token cap and the like are request parameters of
 the profile its stage maps to under ``llm.stages``, not ``agent.forks`` keys.
 
 Stage names are opaque here: core never names the cognition plugins
 (tests/test_trace_core.py), so each plugin passes its own stage name
-to :func:`fork_agent` and a name nobody uses simply matches nothing.
+to ``ForkPlugin.fork`` and a name nobody uses simply matches nothing.
 """
 
 from __future__ import annotations
@@ -43,7 +44,6 @@ from corvidae.attribution import reset_attribution, set_attribution
 from corvidae.context import ContextWindow, late_result_ids, well_formed_calls
 
 if TYPE_CHECKING:
-    from corvidae.agent import Agent
     from corvidae.llm import LLMClient
 
 #: Characters of a message quoted in a fork instruction to name where an
@@ -57,7 +57,7 @@ class ForkRefused(Exception):
     """The model answered a fork with a tool call it may not make.
 
     A fork dispatches only read-only tools and only within its call cap
-    (``Agent.fork``'s ``max_tool_calls``, default 0). A tool-call reply once
+    (``ForkPlugin.fork``'s ``max_tool_calls``, default 0). A tool-call reply once
     no calls remain, or a malformed or repeated-id call, raises this, so the
     caller treats it as a failed fork and falls back.
     """
@@ -79,7 +79,7 @@ class ForkResult:
             ``extra_body`` override), or None when the client can't say.
         latency_ms: Milliseconds of monotonic time for the whole fork, the same
             integer the stage-done line logs. It is ``time.monotonic()`` elapsed
-            inside ``Agent.fork``, so it is not anchored to the epoch: do not
+            inside ``ForkPlugin.fork``, so it is not anchored to the epoch: do not
             subtract it from a row's ``ts`` or compare it across hosts.
             ``started`` is bound once, after the prompt is built and before the
             request loop, so the window covers every tool-call round, the tool
@@ -93,7 +93,7 @@ class ForkResult:
             third route to NULL is visible rather than silent.
             The tests pin the dispatch inclusion, the equality with the log line
             and the 0/NULL distinction; they do not pin the exact binding point
-            or that the clock is read once, so read the two lines of `Agent.fork`
+            or that the clock is read once, so read the two lines of `ForkPlugin.fork`
             before treating this as measured.
     """
 
@@ -106,7 +106,7 @@ class ForkResult:
 
 @dataclass(frozen=True)
 class ViewInputs:
-    """Everything channel-specific a rendered view needs, from the Agent.
+    """Everything channel-specific a rendered view needs.
 
     Attributes:
         system_prompt: Heads the view (the channel's identity + register).
@@ -187,7 +187,8 @@ class WindowSnapshot:
     ``conv`` is never the channel's live window: compaction can replace that
     before the fork runs. It holds the whole message list, not just a
     prefix, because :func:`build_fork_prompt` looks past the cut to tell
-    which calls were pending at it.
+    which calls were pending at it. It carries the window's tool view too, so
+    a fork of the snapshot sends the schemas the window had.
     """
 
     conv: ContextWindow
@@ -200,6 +201,7 @@ def snapshot_window(conv: ContextWindow, pending_ids: frozenset) -> WindowSnapsh
     copy_conv = ContextWindow(conv.channel_id, chars_per_token=conv.chars_per_token)
     copy_conv.system_prompt = conv.system_prompt
     copy_conv.fence_key = conv.fence_key
+    copy_conv.tool_view = conv.tool_view
     copy_conv.messages = copy.deepcopy(conv.messages)
     return WindowSnapshot(copy_conv, frozenset(pending_ids))
 
@@ -431,35 +433,3 @@ async def view_call(
         usage=response.get("usage"),
         model=client.request_model(extra_body),
     )
-
-
-def view_agent(pm) -> "Agent | None":
-    """Return the Agent plugin when it can supply view inputs, else None.
-
-    Duck-typed like :func:`fork_agent`, but ignores ``agent.forks``: the
-    view call is a plain client call, so it works with forks off.
-    """
-    if pm is None:
-        return None
-    agent = pm.get_plugin("agent")
-    if not callable(getattr(agent, "view_inputs", None)):
-        return None
-    return agent
-
-
-def fork_agent(pm, stage: str):
-    """Return the Agent plugin when ``stage`` runs as a fork, else None.
-
-    Duck-typed (``pm.get_plugin("agent")``), the same pattern the
-    cognition plugins use for each other, so plugins don't import
-    Agent. A disabled agent plugin degrades to a miss: a live-window
-    stage skips (PRD §3.8.5); compaction makes the view call on
-    a plain client call instead of a fork.
-    """
-    if pm is None:
-        return None
-    agent = pm.get_plugin("agent")
-    enabled = getattr(agent, "fork_enabled", None)
-    if not callable(enabled) or not enabled(stage):
-        return None
-    return agent

@@ -1992,6 +1992,20 @@ class TestReloadableKeyRegistry:
             f"reloadable_keys is {FunnelPlugin.reloadable_keys}"
         )
 
+    async def test_fork_declares_what_its_hook_re_reads(self):
+        from corvidae.fork_plugin import ForkPlugin
+
+        hook_keys = await _keys_read_by_hook(ForkPlugin(), _FULL_SECTION_CFG)
+        assert hook_keys, "could not find any config keys in the hook"
+        missing = {
+            k for k in hook_keys
+            if not any(k == d or k.startswith(d + ".") for d in ForkPlugin.reloadable_keys)
+        }
+        assert not missing, (
+            f"ForkPlugin.on_config_reload reads {sorted(missing)} but "
+            f"reloadable_keys is {ForkPlugin.reloadable_keys}"
+        )
+
     async def test_a_second_reload_does_not_re_report_the_first_changes(
         self, tmp_path, caplog
     ):

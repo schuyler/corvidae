@@ -29,6 +29,7 @@ from helpers import (
     add_kernel_registry,
     attach_store,
     stub_llm_config,
+    use_fork,
     window_of,
     with_chat_llm,
 )
@@ -53,8 +54,7 @@ async def _fork_once(tmp_path, offer=None, reply=_REPLY):
     on the trace; return (the fork call, the stored stage 2)."""
     env = await build_env(tmp_path)
     agent = FakeForkAgent({"appraisal"}, text=reply)
-    env.pm.unregister(name="agent")
-    env.pm.register(agent, name="agent")
+    use_fork(env.appraisal, agent)
     env.channel.conversation = window_of(env.channel.id, [41, 42])
     if offer is not None:
         # A peer offers the lenses at the idle trigger (on_appraisal_prompts).
@@ -175,7 +175,7 @@ async def test_consolidation_uses_memorys_own_rating_and_stores_no_valence(tmp_p
         stub_llm_config(llm)
         cfg = with_chat_llm({"daemon": {"session_db": db_path}, "memory": {}})
         memory = MemoryPlugin()
-        pm.register(FakeForkAgent(set()), name="agent")
+        pm.register(FakeForkAgent(set()), name="fork")
         pm.register(memory, name="memory")
         await memory.on_init(pm=pm, config=cfg)
         await memory.on_start(config=cfg)

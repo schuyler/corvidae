@@ -19,6 +19,9 @@ import pytest
 from corvidae.agent import Agent, QueueItem, QueueItemRole
 from corvidae.channel import ChannelConfig
 from corvidae.context import MessageType
+from corvidae.tool_policy import ToolView
+
+from helpers import start_fork_plugin
 
 MOCK_COMPLETION = {
     "choices": [
@@ -122,6 +125,8 @@ class TestPhase0Acceptance:
             compaction = CompactionPlugin()
             plugin.pm.register(compaction, name="compaction")
             await compaction.on_init(plugin.pm, {})
+            await start_fork_plugin(plugin)
+            await compaction.on_start({})
             # The LLMPlugin started before compaction was registered; collect
             # the stages the late plugin owns.
             plugin.pm.hook.register_llm_stages(stages=llm._stages)
@@ -134,6 +139,7 @@ class TestPhase0Acceptance:
             conv = ContextWindow(channel.id)
             for i in range(12):
                 conv.append({"role": "user", "content": f"message {i} " + "x " * 40})
+            conv.tool_view = ToolView()
             channel.conversation = conv
 
             result = await compaction.resolve_compaction(
@@ -161,6 +167,8 @@ class TestPhase0Acceptance:
             compaction = CompactionPlugin()
             plugin.pm.register(compaction, name="compaction")
             await compaction.on_init(plugin.pm, {})
+            await start_fork_plugin(plugin)
+            await compaction.on_start({})
             # The LLMPlugin started before compaction was registered; collect
             # the stages the late plugin owns.
             plugin.pm.hook.register_llm_stages(stages=llm._stages)
@@ -173,6 +181,7 @@ class TestPhase0Acceptance:
             conv.system_prompt = "You are a test assistant."
             for i in range(12):
                 conv.append({"role": "user", "content": f"message {i} " + "x " * 40})
+            conv.tool_view = ToolView()
             channel.conversation = conv
             channel.config = ChannelConfig(max_context_tokens=140)
 

@@ -19,7 +19,7 @@ import aiosqlite
 import pytest
 from _optional_extras import optional_extra
 from fake_clock import install_kernel_clock
-from helpers import stub_llm_config, with_chat_llm
+from helpers import stub_llm_config, with_chat_llm, add_kernel_fork
 
 from corvidae.hooks import create_plugin_manager
 from corvidae.llm_plugin import LLMPlugin
@@ -92,6 +92,7 @@ async def build_benchmark_env(config=None):
     stub_llm_config(llm, config.get("llm"))
 
 
+    add_kernel_fork(pm)
     memory = MemoryPlugin()
     pm.register(memory, name="memory")
     await memory.on_init(pm=pm, config=config)

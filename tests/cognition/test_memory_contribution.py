@@ -36,7 +36,13 @@ from _optional_extras import optional_extra
 with optional_extra("corvidae_cognition"):
     from corvidae_cognition.memory import WORST_MEMORY_LINE_PREFIX, MemoryPlugin
 from fake_clock import install_kernel_clock
-from helpers import attach_store, fresh_session_db_path, stub_llm_config, with_chat_llm
+from helpers import (
+    attach_store,
+    fresh_session_db_path,
+    stub_llm_config,
+    with_chat_llm,
+    add_kernel_fork,
+)
 
 from corvidae.channel import Channel
 from corvidae.context import ContextWindow, MessageType, count_tokens
@@ -91,6 +97,7 @@ async def build_env(config: dict | None = None, *, with_spy_funnel: bool = False
     if with_spy_funnel:
         spy = SimpleNamespace(admit_detailed=AsyncMock(), admit=AsyncMock())
         pm.register(spy, name="funnel")
+    add_kernel_fork(pm)
     memory = MemoryPlugin()
     pm.register(memory, name="memory")
     await memory.on_init(pm=pm, config=config)

@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from helpers import build_plugin_and_channel, drain
+from helpers import build_plugin_and_channel, drain, add_kernel_fork
 from llm_response_fixtures import _make_text_response
 
 from corvidae.channel import Channel
@@ -228,6 +228,7 @@ async def turn_env(tmp_path):
     for name, p in (("silence", silence), ("appraisal", appraisal), ("critique", critique)):
         plugin.pm.register(p, name=name)
         await p.on_init(pm=plugin.pm, config=cfg)
+    add_kernel_fork(plugin.pm)
     await critique.on_start(config=cfg)
     # Record what the turn hands the task queue; running it would need models.
     task_plugin = plugin.pm.get_plugin("task")

@@ -27,13 +27,14 @@ with optional_extra("corvidae_cognition"):
     from corvidae_cognition.memory import DEFAULT_CONSOLIDATION_FORK_PROMPT, MemoryPlugin
     from corvidae_cognition.outcome_log import OutcomeLogPlugin
 from fake_clock import install_kernel_clock
-from helpers import build_plugin_and_channel, window_of
+from helpers import build_plugin_and_channel, start_fork_plugin, window_of
 from test_lease_scopes import ScriptedSession, loud_unleased_records, usage_rows
 
 from corvidae.attribution import reset_attribution, set_attribution
 from corvidae.channel import Channel
 from corvidae.llm_plugin import LLMPlugin
 from corvidae.metrics import UsageLogPlugin
+from corvidae.tool_policy import ToolView
 from tests.cognition.trace_helpers import add_trace
 
 from .test_appraisal_stage2 import VALID_STAGE2_JSON
@@ -138,9 +139,10 @@ async def env(tmp_path, monkeypatch: pytest.MonkeyPatch):
     await llm.on_start(config)
     for p in (outcome, memory, appraisal, critique, usage_log):
         await p.on_init(pm=pm, config=config)
-        # Appraisal has no on_start of its own (#1189).
-        if p is not appraisal:
-            await p.on_start(config=config)
+    # The callers resolve the fork plugin when they start.
+    await start_fork_plugin(plugin)
+    for p in (outcome, memory, appraisal, critique, usage_log):
+        await p.on_start(config=config)
     # Embeddings are not under test: no HTTP and no usage row for them.
     llm._clients["embedding"] = _EmbedStub()
     plugin._client = llm.get_client()
@@ -194,6 +196,7 @@ async def test_appraisal_stage2_is_keyed_by_channel(env: Env, caplog: pytest.Log
     """AC8: appraisal stage 2 (a fork) carries the channel id."""
     caplog.set_level(logging.WARNING)
     env.channel.conversation = window_of(env.channel.id, [41, 42])
+    env.channel.conversation.tool_view = ToolView()
     await env.appraisal.on_message_persisted(
         channel=env.channel, trace_id="k", rowid=41, text="is the heater the culprit?", annotations={})
     # The reply row stage 2 cuts its fork at (#341).
@@ -210,6 +213,7 @@ async def test_critique_lens_is_keyed_by_channel(env: Env, caplog: pytest.LogCap
     """AC8: a critique lens (a fork) carries the channel id."""
     caplog.set_level(logging.WARNING)
     env.channel.conversation = window_of(env.channel.id, [7, 8])
+    env.channel.conversation.tool_view = ToolView()
     await env.critique.on_message_persisted(
         channel=env.channel, trace_id="k", rowid=7, text="when is the meeting?", annotations={})
 
@@ -234,6 +238,7 @@ async def test_compaction_consolidation_fork_is_keyed_by_channel(
     ids = await seed_dialog(persistence, env.channel, DIALOG)
     env.channel.conversation = window_of(
         env.channel.id, ids, contents=[text for _role, text in DIALOG])
+    env.channel.conversation.tool_view = ToolView()
 
     await env.memory.before_compaction(
         channel=env.channel, compacted_ids=ids[:3], cut=3)
@@ -310,6 +315,7 @@ async def test_rubric_after_fork_uses_the_per_run_key(
     # record has no importance, so the rubric rates the range).
     env.channel.conversation = window_of(
         env.channel.id, ids, contents=[text for _role, text in DIALOG])
+    env.channel.conversation.tool_view = ToolView()
 
     await env.memory._consolidate_range(env.channel.id, ids[-1], "idle")
     await env.memory.wait_for_background_tasks()

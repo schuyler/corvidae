@@ -18,6 +18,8 @@ They are plugins.
 - `scheduler.py`, `cron.py`, `scheduler_file.py`, `scheduler_watch.py`: the
   scheduler.
 - `compaction.py`: answers `resolve_compaction`.
+- `fork_plugin.py`: the `fork` plugin, which runs forks of a channel's window
+  and builds the inputs of a view call.
 - `config_watcher.py`: reloads `agent.yaml`.
 - `metrics.py`: usage log and metric sinks.
 - `jsonl_log.py`, with `jsonl_rotate.py`: the JSONL mirror of the log.
@@ -34,9 +36,6 @@ Features `agent.py` imports and calls on the dispatch path:
 
 - `task`: runs each tool call on a worker queue and returns its result with
   `on_notify`. The loop needs it for every tool dispatch.
-- `fork`: a background model call over a prefix of a channel's window
-  (`Agent.fork`). No turn needs it; the window's budget cut uses its
-  tool-block snap.
 - `held`: keeps text for a channel until a turn can take it, then appends it as
   a framed context row. The loop calls it before each model call except a
   retried turn's and an in-turn re-run's, at the end of each item, and for a
@@ -53,7 +52,8 @@ Features `agent.py` imports and calls on the dispatch path:
   final `should_send_response` and `before_compose`.
 
 Every other module under `corvidae/`, none of which the contract names: `llm`,
-`llm_plugin`, `lease`, `tool`, `tool_collection`, `tool_policy`,
+`llm_plugin`, `fork` (the pure helpers the window's budget cut, `channel`, `compaction`,
+the `fork` plugin and the cognition plugins import; `fork.py` is not a plugin), `lease`, `tool`, `tool_collection`, `tool_policy`,
 `tools/` (shell, files, web, subagent, `task_pipeline`, backends), `context`,
 `channel`, `clock`, `outbound`, `trace`, `admission`, `prompts`, `thinking`,
 `shutdown`, `runtime`, `plugin_loader`, `main`, `commands/serve`, `logging`,
@@ -123,7 +123,6 @@ meet. The list is not complete, and nothing depends on it being so.
 - Loop 4: rows a plugin appends in `before_agent_turn`, and held text, enter
   the window after it is cut to the limit. A system prompt over the limit, or
   a newest row that cannot be cut to fit, is sent as it is with a warning.
-  A fork sends its whole window prefix plus an instruction, fitted to no limit.
 - Loop 5: the record that carries the exception has the channel and no trace
   id; the trace id is on the item's `queue item timing` record. An exception
   outside the model call sends the channel no notice.

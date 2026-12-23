@@ -50,6 +50,9 @@ from helpers import (
     insert_raw_message,
     skip_warnings,
     window_of,
+    start_with_fork,
+    start_fork_plugin,
+    use_fork,
 )
 
 from corvidae.persistence import PersistencePlugin, init_db
@@ -144,7 +147,8 @@ async def build_critique(
     ``chat_text`` and gives the channel a window holding rowids 1, 2 and 50,
     the rows these tests give their exchanges. The stylistic lenses are forks
     of the window (#320); a miss skips, so without both the lens never runs.
-    Tests that register their own agent pass ``fork=False``. ``extra_plugins``
+    Tests that use their own fork plugin pass ``fork=False`` (the plugin starts
+    with forks off) and hand theirs to ``use_fork``. ``extra_plugins``
     (name -> plugin) are registered beside critique and their hookspecs
     installed before critique's ``on_init``, as the daemon does.
     """
@@ -201,14 +205,14 @@ async def build_critique(
     cfg = config or {}
     cfg.setdefault("daemon", {})["session_db"] = db_path
     await plugin.on_init(pm=pm, config=cfg)
-    await plugin.on_start(config=cfg)
-
-    channel = _make_channel()
     fork_agent = None
     if fork:
-        # The default fork agent and a window containing the originating rows.
         fork_agent = FakeForkAgent({"critique"}, text=chat_text)
-        pm.register(fork_agent, name="agent")
+    await start_with_fork(plugin, fork_agent, config=cfg)
+
+    channel = _make_channel()
+    if fork:
+        # A window containing the originating rows.
         channel.conversation = window_of(channel.id, [1, 2, 50])
     return SimpleNamespace(
         pm=pm, db=db, db_path=db_path, plugin=plugin, task=task_plugin,
@@ -317,7 +321,7 @@ class TestSessionDbBaseDirResolution:
         pm.register(plugin, name="critique")
         cfg = {"_base_dir": config_dir, "daemon": {"session_db": "sessions.db"}}
         await plugin.on_init(pm=pm, config=cfg)
-        await plugin.on_start(config=cfg)
+        await start_with_fork(plugin, config=cfg)
 
         try:
             assert await plugin._probe.get() is not None, (
@@ -682,7 +686,7 @@ class TestRetentionRootFromRecall:
         per lens out of exactly these rows, and critique never mentions
         latency in its own source — it forwards `result` and relies on the
         kernel having measured. So the value has to survive the whole trip:
-        Agent.fork's shape -> critique's kwargs -> the recorder -> the column.
+        ForkPlugin.fork's shape -> critique's kwargs -> the recorder -> the column.
         """
         env = await self._env(tmp_path, {"root": "values/"})
         env.fork_agent.latency_ms = 4211
@@ -894,10 +898,10 @@ async def _provenance_exchange(env, agent, trace_id="kp", reply_text=CUE_FREE_RE
     """A finished exchange in a live window: user message, a tool call and
     its result, then the reply. The rows are in message_log (and the FTS
     index) and in the channel's window; the exchange is begun and
-    on_agent_response has fired. ``agent`` is registered as the Agent plugin."""
+    on_agent_response has fired. ``agent`` is the fork plugin critique uses."""
     from corvidae.context import ContextWindow
 
-    env.pm.register(agent, name="agent")
+    use_fork(env.plugin, agent)
     if support:
         await _log(env, support)
     origin = await _log(env, "when is it due?")
@@ -1475,8 +1479,15 @@ async def _real_path_env(tmp_path, replies, past_claims):
     for p in plugins:
         await p.on_init(pm=pm, config=cfg)
     critique = plugins[1]
-    # Appraisal has no on_start of its own (#1189).
-    await critique.on_start(config=cfg)
+    # The real fork plugin, with forks on for the two stages; its ``fork``
+    # is replaced below by a recording stand-in.
+    from corvidae.fork import ForkResult, ForksConfig, build_fork_prompt
+
+    fork_plugin = await start_fork_plugin(agent)
+    fork_plugin._forks = ForksConfig(
+        enabled=True, stages=frozenset({"appraisal", "critique"}))
+    for p in plugins:
+        await p.on_start(config=cfg)
     assert await critique._probe.get() is not None
 
     gathered: dict[str, list] = {}
@@ -1488,11 +1499,8 @@ async def _real_path_env(tmp_path, replies, past_claims):
 
     critique._gather_evidence = spy
 
-    # Forks on for critique; the fork request is recorded and answered with
-    # an objection (the agent's own client is reserved for the turns).
-    from corvidae.fork import ForkResult, ForksConfig, build_fork_prompt
-
-    agent._forks = ForksConfig(enabled=True, stages=frozenset({"appraisal", "critique"}))
+    # The fork request is recorded and answered with an objection (the
+    # agent's own client is reserved for the turns).
     forks: list[dict] = []
 
     async def fork(ch, instruction, *, stage, cut=None, extra_body=None, **_kw):
@@ -1509,7 +1517,7 @@ async def _real_path_env(tmp_path, replies, past_claims):
                 else UNSUPPORTED_VERDICT)
         return ForkResult(text=text, message={"role": "assistant"})
 
-    agent.fork = fork
+    fork_plugin.fork = fork
 
     client = MagicMock()
     client.chat = AsyncMock(side_effect=[_make_text_response(r) for r in replies])

@@ -12,8 +12,6 @@ Agent is the central plugin that:
 Config:
     agent:
       chars_per_token: 4.0  # optional — deprecated; retained for config compatibility only
-      forks:                # background processes as forks of the window (#51)
-        enabled: true       # default; see corvidae.fork for the full section
 
 LLM client configuration is owned by LLMPlugin (llm: main:, llm: embedding:).
 The tool result cap is owned by ToolCollectionPlugin (tools: max_result_chars:); on_notify
@@ -27,7 +25,6 @@ Logging:
 
 import asyncio
 import dataclasses
-import itertools
 import json
 import math
 import os
@@ -36,7 +33,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass, field, fields as dc_fields, replace
 from enum import Enum
 from pathlib import Path
@@ -59,7 +56,6 @@ from corvidae.channel import (
     ChannelRegistry,
     INFERENCE_KEYS,
     ToolTurnText,
-    resolve_persisted_channel,
     resolve_system_prompt,
 )
 from corvidae.context import (
@@ -76,22 +72,10 @@ from corvidae.context import (
     unsent_marker_text,
     well_formed_calls,
 )
-from corvidae.provenance import PROVENANCE_KEY, ItemMetadata, encode, frame, load_fence_key
+from corvidae.provenance import PROVENANCE_KEY, ItemMetadata, encode, load_fence_key
 # Re-exported: mint_trace_id lives in a leaf module so transports can
 # import it without this module; existing imports from here keep working.
 from corvidae.trace import mint_trace_id  # noqa: F401
-from corvidae.fork import (
-    ForkRefused,
-    ForkResult,
-    ForksConfig,
-    ForkUnavailable,
-    ViewInputs,
-    WindowSnapshot,
-    build_fork_prompt,
-    fork_body,
-    looks_like_tool_call,
-    parse_forks_config,
-)
 from corvidae.checks import gather, resolve_check_allowance
 from corvidae.held import LATE_CHECK_SOURCE, STUB_ANNOTATION, Contribution, HeldContext
 from corvidae.hooks import (
@@ -114,7 +98,6 @@ from corvidae.task import Task
 from corvidae.tool import (
     DEFAULT_TOOL_TIMEOUTS,
     ToolTimeouts,
-    declares_read_only,
     declares_spill_reader,
     declares_untrusted_output,
     dispatch_tool_call,
@@ -338,7 +321,6 @@ class Agent(CorvidaePlugin):
         "agent.chars_per_token",
         "agent.request_logprobs",
         "agent.mid_conversation_system_role",
-        "agent.forks",
     )
 
     """Plugin that wires the agent loop into the hook system.
@@ -358,11 +340,6 @@ class Agent(CorvidaePlugin):
         if pm is not None:
             self.pm = pm
         self._client = None
-        # A per-call discriminator for the stage records (#469): a
-        # trace can fork more than once under one stage (a plugin may run one
-        # stage several times per trace), so (trace_id, stage) alone cannot
-        # pair a start with its done.
-        self._fork_seq = itertools.count(1)
         self._tools: dict[str, Callable] = {}
         self._tool_schemas: list[dict] = []
         # The ToolCollectionPlugin and the registry generation the two
@@ -389,7 +366,6 @@ class Agent(CorvidaePlugin):
         self._fence_key: bytes | None = None
         self._request_logprobs: bool = False
         self._mid_conversation_system_role: str = "system"
-        self._forks: ForksConfig = ForksConfig()
         # True between a completed on_start and on_stop; see `started`.
         self._started: bool = False
         # Set when the Agent has started or has stopped; on_message awaits it
@@ -517,9 +493,6 @@ class Agent(CorvidaePlugin):
         self._request_logprobs = agent_config.get("request_logprobs", False)
         # Role for non-leading system messages at prompt build (issue #49).
         self._mid_conversation_system_role = _resolve_mid_conversation_system_role(agent_config)
-        # agent.forks: static operator flags (validated at startup by
-        # validate_agent_config, so a bad section never gets this far).
-        self._forks = parse_forks_config(agent_config)
         self._idle_interval = parse_idle_interval(config.get("daemon"))
 
     async def on_start(self, config: dict) -> None:
@@ -2212,8 +2185,7 @@ class Agent(CorvidaePlugin):
         already refuses other undotted keys; this filter keeps framework
         keys, dotted plugin tunables (see corvidae.tuning), transport
         metadata, and anything else that reaches runtime_overrides out of
-        the body. Shared by the main turn and forks; a fork then drops any
-        key its stage profile's extra_body also sets (fork_body).
+        the body.
         """
         return {
             k: v
@@ -2270,297 +2242,6 @@ class Agent(CorvidaePlugin):
     def mid_conversation_system_role(self) -> str:
         """The parsed ``agent.mid_conversation_system_role`` (read-only)."""
         return self._mid_conversation_system_role
-
-    async def view_inputs(self, channel_id: str) -> ViewInputs:
-        """Everything channel-specific a rendered view of ``channel_id`` needs.
-
-        Raises:
-            ValueError: ``channel_id`` is not ``transport:scope``.
-            ChannelNotReady: the owning transport cannot build the channel
-                yet; the caller retries later.
-        """
-        # Resolve the channel the way the scheduler does (live, restored
-        # after a restart, or asked of its transport).
-        channel = await resolve_persisted_channel(self.pm, self._registry, channel_id)
-        if channel is None:
-            raise ValueError(
-                f"channel id {channel_id!r} is not transport:scope; "
-                "cannot build a view for it; check the channel id recorded "
-                "in message_log for this range"
-            )
-        resolved = self._registry.resolve_config(channel)
-        # The live conversation's own prompt is the one the agent had (D17).
-        conv = channel.conversation
-        system_prompt = conv.system_prompt if conv is not None else await self.channel_system_prompt(channel)
-        return ViewInputs(
-            system_prompt=system_prompt,
-            max_tokens=resolved["max_context_tokens"],
-            mid_role=self._mid_conversation_system_role,
-            fence_key=self._fence_key,
-        )
-
-    def fork_enabled(self, stage: str) -> bool:
-        """Whether ``stage`` runs as a fork (agent.forks.enabled and stages)."""
-        return self._forks.stage_enabled(stage)
-
-    async def fork(
-        self,
-        channel: Channel,
-        instruction: str,
-        *,
-        stage: str,
-        cut: int | None = None,
-        extra_body: dict | None = None,
-        snapshot: WindowSnapshot | None = None,
-        max_tool_calls: int = 0,
-        yield_to_caller: Callable[[], Awaitable[None]] | None = None,
-    ) -> ForkResult:
-        """Run one fork of the channel's window (GitHub issue #51).
-
-        The prompt is ``build_prompt(window[:cut])`` plus ``instruction`` as
-        a user turn, built with exactly what step 7 of the agent loop uses
-        (tool schemas, pending ids, mid-conversation role, override filter,
-        reasoning effort untouched), so the server reuses the cached prefix
-        when the stage's profile shares the main turn's. ``cut`` None forks
-        from the whole window. With ``snapshot`` (#628) the prompt is rendered
-        from that copy of the window, as it stood when it was taken, instead
-        of the live window (compaction's consolidation forks after the turn).
-
-        The request goes to ``stage``'s profile (``llm.stages``, else the
-        default chat profile): its endpoint, model and ``extra_body``. A
-        runtime override of a key that ``extra_body`` also sets is not sent,
-        so the profile wins (see :func:`corvidae.fork.fork_body`). A fork
-        also sends ``extra_body`` (a stage's ``response_format``) and a
-        ``tool_choice`` applied last so ``set_settings`` can't re-enable tool
-        calls: ``"auto"`` while ``max_tool_calls`` calls remain, else
-        ``"none"``.
-
-        Mutates nothing, persists nothing, fires no hooks, and dispatches
-        only tools declared read-only (``reads_only = True``), and only when
-        ``max_tool_calls`` > 0 (the default 0 dispatches none and refuses any
-        tool-call reply). Every call counts against the cap, refused or not.
-        A call to a tool that is missing, disabled on the channel, or not
-        declared read-only gets a refusal result instead of a dispatch. Each
-        result reaches the model framed as untrusted data, whatever the tool
-        declares, and runs with no hooks (``pm=None``). Attribution gains
-        ``mode="fork"`` for the whole loop; the caller sets ``stage``.
-
-        ``yield_to_caller`` is a cooperative yield for a caller that must keep
-        the fork off the model while something else needs it (a stage waits
-        for a user message on the channel, #1190). It is awaited at each round
-        boundary of the tool loop, after the round's tool results and before
-        the next model request, outside ``lease_scope``; never before the
-        first request (the render and that request have no await between) and
-        never after the final reply. The fork continues when it returns; an
-        exception it raises propagates out of ``fork`` (``stage done`` then
-        logs ``ok=False``). It is a callback, not a hook: the fork still fires
-        no hooks.
-        ``ForkResult.usage`` is the last request's only; every request is
-        metered at the client regardless.
-
-        Raises:
-            ForkUnavailable: no live window or no client for ``stage``.
-            ForkRefused: the model answered with a tool call it may not make
-                (cap reached or 0), a malformed or repeated-id call, or tool
-                calls written out as text.
-        """
-        # The window to render: a snapshot's copy, else the live window.
-        conv = snapshot.conv if snapshot is not None else channel.conversation
-        if conv is None:
-            raise ForkUnavailable(f"no live window on {channel.id} for stage {stage}")
-        pending = (
-            snapshot.pending_ids if snapshot is not None
-            else frozenset(channel.pending_tool_call_ids)
-        )
-
-        # The stage's client and profile settings, read from LLMPlugin now.
-        llm = self.pm.get_plugin("llm")
-        client = llm.get_client(stage) if llm is not None else None
-        if client is None:
-            raise ForkUnavailable(
-                f"no LLM client for stage {stage}; set llm.stages.{stage} or "
-                "define a default chat profile"
-            )
-        profile_body = llm.profile_config(stage).get("extra_body")
-
-        messages = build_fork_prompt(
-            conv,
-            cut,
-            instruction,
-            pending,
-            self._mid_conversation_system_role,
-        )
-
-        # The client was bound above, so a plugin stop that clears LLMPlugin's
-        # clients during the await can't change the model this stamp names.
-        # Every forked stage passes through here, so this is where each one
-        # gets its start line and duration (#469); the kernel must not name
-        # them (vocabulary rule), so the records say only `stage`. The trace
-        # id is the turn's, taken before the fork's own attribution replaces
-        # the mode, so a stage pairs with the turn that caused it.
-        trace_id = get_attribution().get("trace_id")
-        seq = next(self._fork_seq)
-        # Attribution before the start record: a raise in set_attribution would
-        # otherwise orphan a start with no close (#469).
-        token = set_attribution(channel_id=channel.id, mode="fork")
-        started = time.monotonic()
-        logger.info(
-            "stage start",
-            extra={
-                "channel": channel.id, "stage": stage,
-                "trace_id": trace_id, "seq": seq,
-            },
-        )
-        # ok means the fork produced a result: a refusal is a stage that ran and
-        # cost its time without producing one, so it is not ok either.
-        ok = False
-        try:
-            # Calls dispatched or refused so far, whether the cap warning has
-            # fired, and every call id seen in this fork (ids must be unique).
-            used = 0
-            warned = False
-            seen_ids: set[str] = set()
-            while True:
-                # Offer calls while any remain; the request after the cap
-                # sends "none" so the fork must give its verdict.
-                body = fork_body(
-                    self._llm_overrides(channel), profile_body, extra_body,
-                    tool_choice="auto" if used < max_tool_calls else "none",
-                )
-                # A fork extends this channel's prefix, so it takes the
-                # channel's key whatever key the caller holds (#363). The
-                # lease covers the request only, not tool dispatch.
-                with lease_scope(channel.id):
-                    # The channel's own schemas: a fork must share the turn's prefix.
-                    response = await client.chat(
-                        messages,
-                        tools=self._tool_view(channel).schemas or None,
-                        extra_body=body,
-                    )
-                message = response["choices"][0]["message"]
-                tool_calls = message.get("tool_calls")
-                if not tool_calls:
-                    break
-                # A call while none remain (cap 0, or after the cap) is refused.
-                if used >= max_tool_calls:
-                    raise ForkRefused(
-                        f"fork on {channel.id} answered with "
-                        f"{len(tool_calls)} tool call(s)"
-                    )
-                # The whole reply is checked before any call runs: a malformed
-                # call, or an id seen before in this fork, voids the reply.
-                for call in tool_calls:
-                    fn = call.get("function") if isinstance(call, dict) else None
-                    call_id = call.get("id") if isinstance(call, dict) else None
-                    if (
-                        not isinstance(call, dict)
-                        or not isinstance(call_id, str) or not call_id
-                        or call_id in seen_ids
-                        or not isinstance(fn, dict)
-                        or not isinstance(fn.get("name"), str)
-                        or not isinstance(fn.get("arguments"), str)
-                    ):
-                        raise ForkRefused(
-                            f"fork on {channel.id} answered with a malformed or "
-                            f"repeated tool call (stage {stage})"
-                        )
-                    seen_ids.add(call_id)
-                # The assistant turn goes into the fork's private list only.
-                messages.append(message)
-                for call in tool_calls:
-                    name = call["function"]["name"]
-                    view = self._tool_view(channel)
-                    if used >= max_tool_calls:
-                        # Over the cap: not dispatched.
-                        result = "Error: tool-call limit reached in this fork"
-                        dispatched = False
-                    elif (
-                        name in disabled_on(channel)
-                        or name not in view.tools
-                        or not declares_read_only(view.tools[name])
-                    ):
-                        # Missing, disabled live, or not declared read-only.
-                        result = (
-                            f"Error: {name} is not available in a fork; only "
-                            "tools declared read-only can be called"
-                        )
-                        dispatched = False
-                    else:
-                        # No pm and no task queue: no hooks fire.
-                        result = (await dispatch_tool_call(
-                            call, view.tools,
-                            schemas=self._tool_arg_schemas(),
-                            channel=channel,
-                            task_queue=None,
-                            pm=None,
-                            call_timeouts=self._tool_call_timeouts,
-                        )).content
-                        dispatched = True
-                    used += 1
-                    logger.info(
-                        "fork tool call",
-                        extra={
-                            "channel": channel.id, "stage": stage,
-                            "trace_id": trace_id, "tool": name,
-                            "dispatched": dispatched,
-                        },
-                    )
-                    # Frame every result as untrusted data with the main
-                    # loop's own renderer, whatever the tool declares.
-                    row = {
-                        "role": "tool", "tool_call_id": call["id"],
-                        "content": result,
-                        PROVENANCE_KEY: encode(
-                            ItemMetadata(tool=name, untrusted=True), {}
-                        ),
-                    }
-                    messages.append(
-                        frame(row, row, channel.id, conv.fence_key)[1]
-                    )
-                # Say once that the cap was reached.
-                if used >= max_tool_calls and not warned:
-                    warned = True
-                    logger.warning(
-                        "fork tool-call limit reached",
-                        extra={
-                            "channel": channel.id, "stage": stage,
-                            "trace_id": trace_id, "max_tool_calls": max_tool_calls,
-                        },
-                    )
-                # Round boundary: hand control to the caller before the next
-                # request (it may pause the fork or raise to end it).
-                if yield_to_caller is not None:
-                    await yield_to_caller()
-            if looks_like_tool_call(message.get("content") or ""):
-                raise ForkRefused(f"fork on {channel.id} wrote a tool call as text")
-            ok = True
-        finally:
-            reset_attribution(token)
-            # One line per fork, whatever it did: a refusal or a transport
-            # error still took its time and should be measurable.
-            elapsed_ms = round((time.monotonic() - started) * 1000)
-            logger.info(
-                "stage done",
-                extra={
-                    "channel": channel.id,
-                    "stage": stage,
-                    "trace_id": trace_id,
-                    "seq": seq,
-                    "duration_ms": elapsed_ms,
-                    "ok": ok,
-                },
-            )
-
-        return ForkResult(
-            text=message.get("content") or "",
-            message=message,
-            usage=response.get("usage"),
-            # What the request was sent with, so records can be stamped.
-            model=client.request_model(body),
-            # The fork's one measurement, handed to the corpus with the log
-            # line (#1204): NULL latency rows were the observability hole.
-            latency_ms=elapsed_ms,
-        )
 
     def _build_tool_view(self, channel: Channel) -> ToolView:
         """The daemon's tools narrowed to ``channel``'s disabled list.
@@ -2909,7 +2590,6 @@ class Agent(CorvidaePlugin):
         self._chars_per_token = agent_config.get("chars_per_token", DEFAULT_CHARS_PER_TOKEN)
         self._request_logprobs = agent_config.get("request_logprobs", False)
         self._mid_conversation_system_role = _resolve_mid_conversation_system_role(agent_config)
-        self._forks = parse_forks_config(agent_config)
 
         # Re-borrow the LLM client from LLMPlugin.
         # Avoids isinstance check so MagicMock(spec=LLMPlugin) works in tests.

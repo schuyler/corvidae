@@ -57,7 +57,33 @@ def test_memory_depends_on_kernel_clock() -> None:
     memory resolves the objects leniently.
     """
     memory = _load("corvidae_cognition.memory.MemoryPlugin")
-    assert memory.depends_on == frozenset({"persistence", "llm", "clock", "trace", "registry"})
+    assert memory.depends_on == frozenset(
+        {"persistence", "llm", "clock", "trace", "registry", "fork"}
+    )
+
+
+@pytest.mark.parametrize(
+    "dotted_name",
+    [
+        "corvidae_cognition.appraisal.AppraisalPlugin",
+        "corvidae_cognition.critique.CritiquePlugin",
+        "corvidae_cognition.memory.MemoryPlugin",
+    ],
+)
+def test_startup_fails_naming_the_dependent_when_fork_is_disabled(dotted_name: str) -> None:
+    """With ``fork`` in plugins.disabled and a plugin that forks loaded,
+    startup stops and names both."""
+    from corvidae.hooks import create_plugin_manager, validate_dependencies
+
+    cls = _load(dotted_name)
+    pm = create_plugin_manager()
+    pm.register(cls(), name="dependent")
+    for name in cls.depends_on - {"fork"}:
+        pm.register(object(), name=name)
+    with pytest.raises(RuntimeError) as excinfo:
+        validate_dependencies(pm)
+    assert cls.__name__ in str(excinfo.value)
+    assert "'fork'" in str(excinfo.value)
 
 
 def test_goals_no_longer_depends_on_the_funnel() -> None:

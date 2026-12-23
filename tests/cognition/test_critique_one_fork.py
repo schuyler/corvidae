@@ -18,8 +18,8 @@ PR 2's design (requirements on issue #1190), named by its tag:
 
 Critique is driven the way the daemon drives it (``on_agent_response``,
 appraisal's ``on_appraisal_idle``, then the queued task). The fork agent is a
-fake that behaves as ``Agent.fork`` does for the parameters under test; the
-kernel half (``yield_to_caller``) is tested against the real ``Agent.fork`` in
+fake that behaves as ``ForkPlugin.fork`` does for the parameters under test; the
+kernel half (``yield_to_caller``) is tested against the real ``ForkPlugin.fork`` in
 tests/test_fork_read_only_tools.py.
 """
 
@@ -36,7 +36,7 @@ with optional_extra("corvidae_cognition"):
     from corvidae_cognition import critique as critique_module
     from corvidae_cognition.critique import DEFAULT_FORK_PROMPTS
 
-from helpers import FakeForkAgent, window_of
+from helpers import FakeForkAgent, window_of, use_fork
 
 from tests.cognition.test_critique import (
     FakeAppraisal,
@@ -75,8 +75,8 @@ class RoundsForkAgent(FakeForkAgent):
     """A fork agent whose fork makes ``rounds`` model requests, handing control
     to ``yield_to_caller`` between them as the kernel's tool loop does.
 
-    ``waiting`` is what ``waiting_messages`` reports; ``events`` logs each
-    request; ``on_request(i, channel)`` runs inside request i (0-based).
+    ``waiting`` is what the Agent the env registers reports as waiting
+    messages (``_env_with`` hands it over); ``events`` logs each request; ``on_request(i, channel)`` runs inside request i (0-based).
     """
 
     def __init__(self, *args, rounds=1, on_request=None, **kwargs):
@@ -85,9 +85,6 @@ class RoundsForkAgent(FakeForkAgent):
         self.on_request = on_request
         self.waiting: dict[str, int] = {}
         self.events: list[str] = []
-
-    def waiting_messages(self):
-        return dict(self.waiting)
 
     async def fork(self, channel, instruction, **kwargs):
         # Record the call (and fail like the base fake does) before any round.
@@ -102,13 +99,16 @@ class RoundsForkAgent(FakeForkAgent):
 
 
 async def _env_with(tmp_path, agent, *lenses, config=None, with_held=False):
-    """critique's wiring with ``agent`` as the Agent plugin and a window of
+    """critique's wiring with ``agent`` as the fork plugin and a window of
     rows 1 (user), 2 (the reply) and 50 (a later user message)."""
     env = await build_critique(
         tmp_path, FakeAppraisal(), chat_text=KEYED_PREDICTIVE, config=config,
         with_held=with_held, fork=False,
         extra_plugins={"kb": Contributor(*lenses)} if lenses else None)
-    env.pm.register(agent, name="agent")
+    use_fork(env.plugin, agent)
+    # The waiting messages critique asks the Agent for are the fork fake's.
+    if hasattr(agent, "waiting"):
+        env.pm.get_plugin("agent").waiting = agent.waiting
     env.channel.conversation = window_of(env.channel.id, [1, 2, 50])
     env.fork_agent = agent
     env.plugin._rng = FixedRng(value=0.99)

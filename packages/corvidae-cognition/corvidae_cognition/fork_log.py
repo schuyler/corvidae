@@ -530,7 +530,7 @@ class ForkRecorder:
                 # already reads the first of those. Which key this table may
                 # read is unsettled for the fork log and is the owner's ruling,
                 # not this branch's.
-                # Cost of the fork rides in from Agent.fork's own measurement
+                # Cost of the fork rides in from ForkPlugin.fork's own measurement
                 # (#1204).
                 latency_ms=getattr(result, "latency_ms", None),
                 system_prompt=getattr(conv, "system_prompt", None),

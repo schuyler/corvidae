@@ -3,7 +3,7 @@
 A fork may dispatch a tool only when the registering plugin declared it
 read-only (``reads_only = True`` on the function), at most ``max_tool_calls``
 times, with every result framed as untrusted data, and without firing hooks.
-These tests drive the real ``Agent.fork`` with a scripted fake LLM client.
+These tests drive the real ``ForkPlugin.fork`` with a scripted fake LLM client.
 """
 
 import json
@@ -17,9 +17,10 @@ from corvidae.attribution import get_attribution, reset_attribution, set_attribu
 from corvidae.fork import ForkRefused
 from corvidae.hooks import hookimpl
 from corvidae.provenance import PROVENANCE_KEY, ItemMetadata, encode, frame
+from corvidae.tool_policy import ToolView
 
 # Reuse the fork suite's agent fixture and constants (same fake client wiring).
-from test_fork import INSTRUCTION, forking_agent  # noqa: F401
+from test_fork import INSTRUCTION, forking_agent, forking_plugin  # noqa: F401
 from llm_response_fixtures import _make_text_response, _make_tool_call, _make_tool_call_response
 
 
@@ -28,10 +29,11 @@ def _schema(name: str) -> dict:
     return {"type": "function", "function": {"name": name, "parameters": {}}}
 
 
-def _install_tools(plugin, **fns) -> dict[str, list]:
-    """Register ``fns`` as the agent's tools; return a per-tool call log."""
-    plugin._tools = dict(fns)
-    plugin._tool_schemas = [_schema(n) for n in fns]
+def _install_tools(channel, **fns) -> dict[str, list]:
+    """Put ``fns`` on the channel window's tool view; return a per-tool call log."""
+    channel.conversation.tool_view = ToolView(
+        tools=dict(fns), schemas=[_schema(n) for n in fns]
+    )
     return {n: [] for n in fns}
 
 
@@ -115,13 +117,13 @@ def test_declares_read_only_is_true_only_for_exactly_true():
 
 
 @pytest.fixture
-def keyed_agent(forking_agent):
-    """``forking_agent`` with a fence key on the window, as production sets one.
+def keyed_agent(forking_plugin):
+    """``forking_plugin`` with a fence key on the window, as production sets one.
 
     The main loop frames tool results with the window's fence key; the shared
     fixture leaves it None, which ``provenance.frame`` cannot hash.
     """
-    plugin, channel, client = forking_agent
+    plugin, channel, client = forking_plugin
     channel.conversation.fence_key = b"k" * 32
     return plugin, channel, client
 
@@ -153,7 +155,7 @@ def test_mcp_tool_is_never_declared_read_only():
 async def test_fork_frames_every_result_as_untrusted_data(keyed_agent):
     plugin, channel, client = keyed_agent
     lookup, writer = _make_tools([])
-    _install_tools(plugin, lookup=lookup, writer=writer)
+    _install_tools(channel, lookup=lookup, writer=writer)
     seen = _script(client, [
         _call_reply(_make_tool_call("c1", "lookup", {})),
         _make_text_response("verdict"),
@@ -187,7 +189,7 @@ async def test_cap_limits_calls_and_the_next_request_sends_tool_choice_none(
     plugin, channel, client = keyed_agent
     calls: list = []
     lookup, writer = _make_tools(calls)
-    _install_tools(plugin, lookup=lookup, writer=writer)
+    _install_tools(channel, lookup=lookup, writer=writer)
     seen = _script(client, [
         _call_reply(_make_tool_call("c1", "lookup", {})),
         # Two calls in one reply, one call of cap left: the second is over.
@@ -196,7 +198,7 @@ async def test_cap_limits_calls_and_the_next_request_sends_tool_choice_none(
     ])
     token = set_attribution(trace_id="trace-1190")
     try:
-        with caplog.at_level(logging.INFO, logger="corvidae.agent"):
+        with caplog.at_level(logging.INFO, logger="corvidae.fork_plugin"):
             result = await plugin.fork(
                 channel, INSTRUCTION, stage="consolidation", max_tool_calls=2
             )
@@ -222,7 +224,7 @@ async def test_cap_limits_calls_and_the_next_request_sends_tool_choice_none(
 async def test_tool_call_in_a_reply_sent_with_tool_choice_none_is_refused(keyed_agent):
     plugin, channel, client = keyed_agent
     lookup, writer = _make_tools([])
-    _install_tools(plugin, lookup=lookup, writer=writer)
+    _install_tools(channel, lookup=lookup, writer=writer)
     _script(client, [
         _call_reply(_make_tool_call("c1", "lookup", {})),
         # The request after the cap sent "none"; a call in its reply is refused.
@@ -239,7 +241,7 @@ async def test_cap_zero_tool_call_reply_raises_fork_refused(keyed_agent):
     plugin, channel, client = keyed_agent
     calls: list = []
     lookup, writer = _make_tools(calls)
-    _install_tools(plugin, lookup=lookup, writer=writer)
+    _install_tools(channel, lookup=lookup, writer=writer)
     _script(client, [_call_reply(_make_tool_call("c1", "lookup", {}))])
     with pytest.raises(ForkRefused):
         await plugin.fork(channel, INSTRUCTION, stage="consolidation", max_tool_calls=0)
@@ -253,7 +255,7 @@ async def test_undeclared_tool_is_refused_by_result_and_not_invoked(keyed_agent)
     plugin, channel, client = keyed_agent
     calls: list = []
     lookup, writer = _make_tools(calls)
-    _install_tools(plugin, lookup=lookup, writer=writer)
+    _install_tools(channel, lookup=lookup, writer=writer)
     seen = _script(client, [
         _call_reply(_make_tool_call("c1", "writer", {})),
         _make_text_response("verdict"),
@@ -294,7 +296,7 @@ async def test_malformed_call_raises_fork_refused(keyed_agent, bad):
     plugin, channel, client = keyed_agent
     calls: list = []
     lookup, writer = _make_tools(calls)
-    _install_tools(plugin, lookup=lookup, writer=writer)
+    _install_tools(channel, lookup=lookup, writer=writer)
     _script(client, [_call_reply(bad), _make_text_response("verdict")])
     with pytest.raises(ForkRefused):
         await plugin.fork(channel, INSTRUCTION, stage="consolidation", max_tool_calls=3)
@@ -305,7 +307,7 @@ async def test_id_duplicated_across_replies_raises_fork_refused(keyed_agent):
     plugin, channel, client = keyed_agent
     calls: list = []
     lookup, writer = _make_tools(calls)
-    _install_tools(plugin, lookup=lookup, writer=writer)
+    _install_tools(channel, lookup=lookup, writer=writer)
     _script(client, [
         _call_reply(_make_tool_call("dup", "lookup", {})),
         _call_reply(_make_tool_call("dup", "lookup", {})),
@@ -318,7 +320,7 @@ async def test_id_duplicated_across_replies_raises_fork_refused(keyed_agent):
 async def test_id_duplicated_within_a_reply_raises_fork_refused(keyed_agent):
     plugin, channel, client = keyed_agent
     lookup, writer = _make_tools([])
-    _install_tools(plugin, lookup=lookup, writer=writer)
+    _install_tools(channel, lookup=lookup, writer=writer)
     _script(client, [
         _call_reply(_make_tool_call("dup", "lookup", {}), _make_tool_call("dup", "lookup", {})),
         _make_text_response("verdict"),
@@ -346,7 +348,7 @@ async def test_fork_tool_calls_fire_no_hooks_and_are_attributed(keyed_agent, cap
     plugin, channel, client = keyed_agent
     calls: list = []
     lookup, writer = _make_tools(calls)
-    _install_tools(plugin, lookup=lookup, writer=writer)
+    _install_tools(channel, lookup=lookup, writer=writer)
     spy = _Spy()
     plugin.pm.register(spy, name="spy")
     seen = _script(client, [
@@ -355,7 +357,7 @@ async def test_fork_tool_calls_fire_no_hooks_and_are_attributed(keyed_agent, cap
     ])
     token = set_attribution(trace_id="trace-a7", stage="consolidation")
     try:
-        with caplog.at_level(logging.INFO, logger="corvidae.agent"):
+        with caplog.at_level(logging.INFO, logger="corvidae.fork_plugin"):
             await plugin.fork(channel, INSTRUCTION, stage="consolidation", max_tool_calls=2)
     finally:
         reset_attribution(token)
@@ -389,7 +391,7 @@ async def test_yield_to_caller_runs_between_rounds_not_before_the_first_request(
     final reply."""
     plugin, channel, client = keyed_agent
     lookup, writer = _make_tools([])
-    _install_tools(plugin, lookup=lookup, writer=writer)
+    _install_tools(channel, lookup=lookup, writer=writer)
     seen = _script(client, [
         _call_reply(_make_tool_call("c1", "lookup", {})),
         _call_reply(_make_tool_call("c2", "lookup", {})),
@@ -430,7 +432,7 @@ async def test_exception_from_yield_to_caller_propagates_out_of_fork(keyed_agent
     request is sent, and the stage's "stage done" line says ok=False."""
     plugin, channel, client = keyed_agent
     lookup, writer = _make_tools([])
-    _install_tools(plugin, lookup=lookup, writer=writer)
+    _install_tools(channel, lookup=lookup, writer=writer)
     seen = _script(client, [
         _call_reply(_make_tool_call("c1", "lookup", {})),
         _make_text_response("never sent"),
@@ -439,7 +441,7 @@ async def test_exception_from_yield_to_caller_propagates_out_of_fork(keyed_agent
     async def stale() -> None:
         raise RuntimeError("channel went stale")
 
-    with caplog.at_level(logging.INFO, logger="corvidae.agent"):
+    with caplog.at_level(logging.INFO, logger="corvidae.fork_plugin"):
         with pytest.raises(RuntimeError, match="channel went stale"):
             await plugin.fork(
                 channel, INSTRUCTION, stage="consolidation", max_tool_calls=2,
@@ -465,13 +467,13 @@ async def test_latency_spans_every_tool_round(keyed_agent, caplog):
     # The floor is the point: with an instant mock both readings round to 0,
     # and 0 == 0 cannot tell "spans the rounds" from "rebound per round".
     lookup, writer = _make_tools([], delay=0.03)
-    _install_tools(plugin, lookup=lookup, writer=writer)
+    _install_tools(channel, lookup=lookup, writer=writer)
     seen = _script(client, [
         _call_reply(_make_tool_call("c1", "lookup", {})),
         _make_text_response("done"),
     ])
 
-    with caplog.at_level(logging.INFO, logger="corvidae.agent"):
+    with caplog.at_level(logging.INFO, logger="corvidae.fork_plugin"):
         result = await plugin.fork(
             channel, INSTRUCTION, stage="consolidation", max_tool_calls=2)
 

@@ -30,6 +30,7 @@ from helpers import (
     drain,
     drain_task_queue,
     sent_texts,
+    start_fork_plugin,
 )
 from llm_response_fixtures import (
     _make_mixed_response,
@@ -39,6 +40,7 @@ from llm_response_fixtures import (
 
 from corvidae.channel import Channel, ChannelConfig
 from corvidae.hooks import create_plugin_manager, hookimpl
+from corvidae.llm_plugin import LLMPlugin
 from corvidae.outbound import OutboundMessage, OutboundProgress
 from corvidae.trace import mint_trace_id
 from tests.cognition.trace_helpers import TraceRecorder, add_trace
@@ -118,6 +120,13 @@ async def make_env(tmp_path):
         pm.register(outcome, name="outcome_log")
         await outcome.on_init(pm=pm, config=cfg)
         await outcome.on_start(config=cfg)
+        # These tests are not about forks: switch them off so stage 2 skips
+        # (forks are on by default, #320) instead of eating a scripted reply.
+        from corvidae.fork import ForksConfig
+
+        pm.register(LLMPlugin(), name="llm")
+        fork = await start_fork_plugin(plugin)
+        fork._forks = ForksConfig(enabled=False)
         # Appraisal is registered so a test sees that nothing it does
         # reaches the gate path any more (#1185).
         for name, p in (("appraisal", AppraisalPlugin()), ("gates", GatePlugin())):
@@ -125,11 +134,6 @@ async def make_env(tmp_path):
             await p.on_init(pm=pm, config=cfg)
             if hasattr(p, "on_start"):
                 await p.on_start(config=cfg)
-        # These tests are not about forks: switch them off so stage 2 skips
-        # (forks are on by default, #320) instead of eating a scripted reply.
-        from corvidae.fork import ForksConfig
-
-        plugin._forks = ForksConfig(enabled=False)
         client = MagicMock()
         client.chat = AsyncMock(side_effect=list(responses))
         plugin._client = client

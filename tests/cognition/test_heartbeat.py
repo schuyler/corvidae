@@ -18,7 +18,7 @@ from unittest.mock import NonCallableMagicMock
 import aiosqlite
 import pytest
 from _optional_extras import optional_extra
-from helpers import attach_store, fresh_session_db_path, with_chat_llm
+from helpers import attach_store, fresh_session_db_path, with_chat_llm, add_kernel_fork
 
 from corvidae.agent import Agent
 from corvidae.channel import Channel, ChannelRegistry
@@ -150,6 +150,7 @@ async def make_env():
             # install_plugin_hookspecs below installs its specs.
             from corvidae_cognition.trace import TracePlugin
             pm.register(TracePlugin(pm), name="trace")
+            add_kernel_fork(pm)
             memory = MemoryPlugin()
             pm.register(memory, name="memory")
             await memory.on_init(pm=pm, config=config)

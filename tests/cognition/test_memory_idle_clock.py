@@ -188,11 +188,11 @@ async def make_env(retention_runs):
             llm._clients[profile] = stub
         stub_llm_config(llm, config.get("llm"))
 
-        # A view-capable agent with forks off: an out-of-window range is
-        # written from the rendered view on llm.main (#380, #388).
-        # (A caller passing its own pm may already hold a real Agent.)
-        if pm.get_plugin("agent") is None:
-            pm.register(FakeForkAgent(set()), name="agent")
+        # A fork plugin with forks off: an out-of-window range is written
+        # from the rendered view on llm.main (#380, #388).
+        # (A caller passing its own pm may already hold a fork plugin.)
+        if pm.get_plugin("fork") is None:
+            pm.register(FakeForkAgent(set()), name="fork")
 
         # Kernel registry (consolidation resolves channels through it) and
         # the fake clock (#1180).

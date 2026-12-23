@@ -13,7 +13,7 @@ from _optional_extras import optional_extra
 
 with optional_extra("corvidae_cognition"):
     from corvidae_cognition.critique import DEFAULT_FORK_PROMPTS
-from helpers import FakeForkAgent, window_of
+from helpers import FakeForkAgent, window_of, use_fork
 
 from corvidae.context import MessageType
 from corvidae.fork import ForkRefused, quote
@@ -54,7 +54,7 @@ async def _run(tmp_path, agent, lenses, window_rowids=(7, 8), rowid=7, config=No
     """
     env = await build_critique(
         tmp_path, FakeAppraisal(), chat_text=EMPTY_VERDICT, config=config, fork=False)
-    env.pm.register(agent, name="agent")
+    use_fork(env.plugin, agent)
     env.channel.conversation = window_of(env.channel.id, list(window_rowids))
     env.channel.runtime_overrides.update(overrides or {})
     await env.plugin.on_message_persisted(

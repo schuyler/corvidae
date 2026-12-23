@@ -21,7 +21,7 @@ from corvidae.fork import ForkRefused
 with optional_extra("corvidae_cognition"):
     from corvidae_cognition.memory import DEFAULT_CONSOLIDATION_FORK_PROMPT
 
-from helpers import FakeForkAgent, add_kernel_registry, window_of
+from helpers import FakeForkAgent, add_kernel_registry, window_of, use_fork
 
 from .test_memory_consolidation import (
     THREE_ENTRIES,
@@ -58,12 +58,9 @@ async def env():
 
 
 def _use(memory, agent):
-    # build_consolidation_env registers a default forks-off view-capable
-    # agent under "agent"; swap it for this test's.
-    if memory.pm.get_plugin("agent") is not None:
-        memory.pm.unregister(name="agent")
-    memory.pm.register(agent, name="agent")
-    return agent
+    # build_consolidation_env registers a default forks-off fork plugin
+    # under "fork"; swap it for this test's.
+    return use_fork(memory, agent)
 
 
 def _view_requests(stub):
@@ -179,14 +176,12 @@ async def test_idle_trigger_forks_the_full_window(env, live_window, error, forke
     (FakeForkAgent({"consolidation"}, error=RuntimeError("down")), "RuntimeError"),
     (FakeForkAgent({"consolidation"}, text="not json"), "the fork failed or its reply was unusable"),
     (FakeForkAgent(set(), text=FORK_JSON), "forks are not enabled for consolidation"),
-    (None, "forks are not enabled for consolidation"),  # no agent plugin
 ])
 async def test_idle_in_window_miss_skips(env, caplog, agent, reason):
     """#320: an in-window range that cannot fork is skipped, not written from
     the background view; the watermark stays and a warning names the range."""
     memory, stub, channel, db, ids = env
-    if agent is not None:
-        _use(memory, agent)
+    _use(memory, agent)
     before = await fetch_watermark(db, channel.id)
     with caplog.at_level(logging.WARNING, logger="corvidae.memory"):
         await memory._consolidate_range(channel.id, ids[-1], "idle")
@@ -589,10 +584,7 @@ async def test_a_turn_skip_does_not_suppress_the_next_idle_firing(
     assert len(_skip_warnings(caplog)) == 2
 
 
-@pytest.mark.parametrize("agent", [
-    FakeForkAgent(set(), text=FORK_JSON), None,  # no agent plugin
-])
-async def test_a_forks_off_turn_skip_names_idle_or_compaction(env, caplog, agent):
+async def test_a_forks_off_turn_skip_names_idle_or_compaction(env, caplog):
     """#1002: forks off means the turn hook never fires, so a turn range's line
     must name what does retry it — idle or compaction.
 
@@ -601,8 +593,7 @@ async def test_a_forks_off_turn_skip_names_idle_or_compaction(env, caplog, agent
     here (#1002 review).
     """
     memory, stub, channel, db, ids = env
-    if agent is not None:
-        _use(memory, agent)
+    _use(memory, FakeForkAgent(set(), text=FORK_JSON))
     with caplog.at_level(logging.WARNING, logger="corvidae.memory"):
         await memory._consolidate_range(channel.id, ids[-1], "turn")
     [text] = [

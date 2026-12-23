@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 import aiosqlite
 
+from corvidae.agent import Agent
+from corvidae.fork_plugin import ForkPlugin
 from corvidae.hooks import hookimpl
 
 
@@ -198,29 +200,36 @@ async def drain_task_queue(plugin):
         await asyncio.sleep(0)
 
 
-class FakeForkAgent:
-    """Stands in for Agent in fork and view tests (GitHub issues #51, #380, #388).
+class FakeForkAgent(ForkPlugin):
+    """Stands in for the fork plugin in fork and view tests (GitHub issues
+    #51, #380, #388).
 
     Forks are enabled for ``stages``; each fork is recorded with its
     attribution and answers ``text``, or raises ``error``. ``fail_marker``
     limits the error to instructions containing it.
 
-    It is also view-capable (``view_agent`` duck-types on ``view_inputs``):
     ``view_inputs`` returns ``ViewInputs("IDENTITY\n\nREGISTER", max_tokens,
-    "system", b"k" * 32)``. ``max_tokens`` is settable per test;
-    ``mid_conversation_system_role`` is the role compaction renders
-    mid-conversation system messages with. ``view_calls`` records the channel
-    ids view_inputs was asked about.
+    "system", b"k" * 32)``. ``max_tokens`` is settable per test.
+    ``view_calls`` records the channel ids view_inputs was asked about.
+
+    A test registers it under ``"fork"`` (``add_kernel_fork``) before it
+    starts the caller. Its ``on_init``, ``on_start`` and ``on_config_reload``
+    are plain methods, not hookimpls, so a manager's broadcasts skip it.
     """
 
     #: The system prompt every fake view starts with.
     SYSTEM_PROMPT = "IDENTITY\n\nREGISTER"
 
+    # The fake resolves nothing, so a manager that holds it needs none of the
+    # plugins the real one depends on.
+    depends_on = frozenset()
+
     def __init__(self, stages, text="", error=None, fail_marker=None, model=None,
                  max_tokens=100_000, latency_ms=None):
+        super().__init__()
         self.stages = set(stages)
         self.model = model
-        # Wall-clock cost of the fork, #1204. Real Agent.fork always measures
+        # Wall-clock cost of the fork, #1204. The real fork always measures
         # one; left None here so a fake that never heard of the field keeps
         # producing the NULL row the recorder tolerates.
         self.latency_ms = latency_ms
@@ -229,22 +238,25 @@ class FakeForkAgent:
         self.fail_marker = fail_marker
         self.calls = []
         self.max_tokens = max_tokens
-        self.mid_conversation_system_role = "system"
         self.view_calls: list[str] = []
         # Settable per test (a long prompt makes the system prompt alone
         # exceed a small budget).
         self.system_prompt = self.SYSTEM_PROMPT
 
+    async def on_init(self, pm, config):
+        self.pm = pm
+
+    async def on_start(self, config):
+        pass
+
+    async def on_config_reload(self, config):
+        pass
+
     def fork_enabled(self, stage):
         return stage in self.stages
 
-    def waiting_messages(self):
-        """Accepted, unfinished user messages per channel id: none by default
-        (Agent.waiting_messages; critique waits on it, #1190 PR 2)."""
-        return {}
-
     async def view_inputs(self, channel_id):
-        """The channel's ViewInputs: a fixed prompt, this agent's budget and
+        """The channel's ViewInputs: a fixed prompt, this fake's budget and
         the system mid role."""
         from corvidae.fork import ViewInputs
 
@@ -258,8 +270,8 @@ class FakeForkAgent:
         from corvidae.attribution import get_attribution
         from corvidae.fork import ForkResult
 
-        # ``max_tool_calls`` and ``yield_to_caller`` are Agent.fork's (#1190
-        # PR 2); both are recorded as passed (None: the caller left it out) so
+        # ``max_tool_calls`` and ``yield_to_caller`` are ForkPlugin.fork's
+        # (#1190 PR 2); both are recorded as passed (None: the caller left it out) so
         # a test can assert what a caller asked for.
         self.calls.append({
             "instruction": instruction, "stage": stage, "cut": cut, "extra_body": extra_body,
@@ -624,6 +636,132 @@ def add_kernel_registry(pm, registry=None):
     registry = registry if registry is not None else ChannelRegistry({})
     pm.register(registry, name="registry")
     return registry
+
+
+class StubAgent(Agent):
+    """An Agent a hand-built manager can hold for a plugin that reads the mid
+    role or the waiting messages from it.
+
+    ``waiting`` is what ``waiting_messages`` reports. The Agent's hookimpls are
+    plain methods here, so a broadcast on the manager skips the stub.
+    """
+
+    def __init__(self, mid_role="system", waiting=None):
+        super().__init__()
+        self._mid_conversation_system_role = mid_role
+        self.waiting = waiting or {}
+
+    def waiting_messages(self):
+        return self.waiting
+
+    async def on_init(self, pm, config):
+        self.pm = pm
+
+    async def on_message(self, channel, sender, text, trace_id):
+        pass
+
+    async def on_notify(self, *args, **kwargs):
+        pass
+
+    async def on_compaction(self, channel, summary_msg, retain_count, compacted_ids):
+        pass
+
+    async def on_config_reload(self, config):
+        pass
+
+
+def add_kernel_fork(pm, fork=None):
+    """Register ``fork`` as "fork" and return it; with none given, return the
+    "fork" ``pm`` holds, registering a fork plugin with every stage off when it
+    holds none.
+
+    A plugin that forks resolves the fork plugin in ``on_start`` with
+    ``get_dependency``, which raises when none is registered, so a test that
+    builds its plugin manager by hand registers one before it starts the
+    plugin.
+    """
+    if fork is None:
+        existing = pm.get_plugin("fork")
+        if existing is not None:
+            return existing
+        fork = FakeForkAgent(set())
+    pm.register(fork, name="fork")
+    return fork
+
+
+def add_kernel_agent(pm, agent=None):
+    """Register ``agent`` as "agent" and return it; with none given, return the
+    "agent" ``pm`` holds, registering a ``StubAgent`` when it holds none.
+
+    Compaction and critique read the mid role and the waiting messages from
+    the Agent they resolve in ``on_start``.
+    """
+    if agent is None:
+        existing = pm.get_plugin("agent")
+        if existing is not None:
+            return existing
+        agent = StubAgent()
+    pm.register(agent, name="agent")
+    return agent
+
+
+def use_fork(plugin, fork):
+    """Make ``fork`` the fork plugin ``plugin``'s manager holds and ``plugin``
+    uses, in place of the one registered when ``plugin`` started (a caller
+    holds the fork it resolved in ``on_start``)."""
+    pm = plugin.pm
+    if pm.get_plugin("fork") is not None:
+        pm.unregister(name="fork")
+    pm.register(fork, name="fork")
+    plugin._fork = fork
+    return fork
+
+
+async def start_with_fork(plugin, fork=None, agent=None, config=None):
+    """Start ``plugin`` (compaction or critique) with ``config`` after
+    registering what it resolves in ``on_start``: ``fork`` (default every stage
+    off) and ``agent`` (default a ``StubAgent``), unless the manager holds
+    them. Returns the fork plugin."""
+    pm = plugin.pm
+    fork = add_kernel_fork(pm, fork)
+    add_kernel_agent(pm, agent)
+    await plugin.on_start(config if config is not None else {})
+    return fork
+
+
+async def started_compaction(pm=None, fork=None, agent=None):
+    """A started CompactionPlugin on ``pm`` (a new manager by default), with
+    the fork plugin and Agent it resolves registered as ``start_with_fork``
+    does."""
+    from corvidae.compaction import CompactionPlugin
+    from corvidae.hooks import create_plugin_manager
+
+    plugin = CompactionPlugin(pm=pm if pm is not None else create_plugin_manager())
+    await start_with_fork(plugin, fork, agent)
+    return plugin
+
+
+async def start_fork_plugin(agent):
+    """The real fork plugin on ``agent``'s manager, initialised and started.
+
+    The manager holds the plugin's other dependencies (the agent, an LLM
+    plugin, the registry); a tool collection is registered when there is none.
+    Returns the plugin the manager already holds when there is one.
+    """
+    from corvidae.tool_collection import ToolCollectionPlugin
+
+    pm = agent.pm
+    if pm.get_plugin("fork") is not None:
+        return pm.get_plugin("fork")
+    if pm.get_plugin("tools") is None:
+        tools = ToolCollectionPlugin()
+        pm.register(tools, name="tools")
+        await tools.on_init(pm, {})
+    fork = ForkPlugin()
+    pm.register(fork, name="fork")
+    await fork.on_init(pm, {"agent": {"forks": {"enabled": True}}})
+    await fork.on_start({})
+    return fork
 
 
 async def memory_turn(memory, channel, trace_id=None, annotations=None):

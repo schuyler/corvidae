@@ -40,7 +40,7 @@ with optional_extra("corvidae_cognition"):
         RETENTION_WAKE_NOTE,
     )
 
-from helpers import FakeForkAgent, window_of
+from helpers import FakeForkAgent, window_of, use_fork
 
 from tests.cognition.test_appraisal_hooks import PeerSpy, _wire
 from tests.cognition.test_appraisal_stage2 import _read_appraisal
@@ -553,8 +553,7 @@ async def _appraise(tmp_path, reply, offer=OFFER, fork_prompt="Score it."):
     Returns (env, agent, stored stage2)."""
     env = await build_appraisal_env(tmp_path)
     agent = FakeForkAgent({"appraisal"}, text=json.dumps(reply))
-    env.pm.unregister(name="agent")
-    env.pm.register(agent, name="agent")
+    use_fork(env.appraisal, agent)
     env.channel.conversation = window_of(env.channel.id, [41, 42])
     # An overridden fork prompt: the block must come after it.
     new_config = {**env.appraisal.config, "appraisal": {"stage2_fork_prompt": fork_prompt}}

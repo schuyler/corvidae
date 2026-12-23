@@ -19,7 +19,7 @@ from corvidae.context import ContextWindow
 with optional_extra("corvidae_cognition"):
     from corvidae_cognition.funnel import FunnelPlugin
 from fake_clock import install_kernel_clock
-from helpers import add_kernel_held, add_kernel_registry
+from helpers import add_kernel_held, add_kernel_registry, add_kernel_fork
 
 from corvidae.hooks import create_plugin_manager
 from corvidae.llm_plugin import LLMPlugin
@@ -69,6 +69,7 @@ async def _start_daemon_plugins(state_dir: Path):
     pm.register(llm, name="llm")
     funnel = FunnelPlugin()
     pm.register(funnel, name="funnel")
+    add_kernel_fork(pm)
     memory = MemoryPlugin()
     pm.register(memory, name="memory")
     for plugin in (llm, funnel, memory):

@@ -3,6 +3,7 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from corvidae.context import ContextWindow, MessageType
+from helpers import FakeForkAgent, started_compaction
 
 
 def _make_channel(channel_id: str = "test:scope1") -> object:
@@ -43,8 +44,7 @@ class TestCompactCarriesForwardSummaries:
             seen["prefix"] = list(conversation.messages[:cut])
             return "carried forward summary"
 
-        from corvidae.compaction import CompactionPlugin
-        plugin = CompactionPlugin(pm=None)
+        plugin = await started_compaction()
         channel = _make_channel()
 
         with patch.object(plugin, "_view_summary", side_effect=capture_view):
@@ -78,6 +78,7 @@ class TestOnCompactionHookFired:
         mock_pm.ahook.before_compaction = AsyncMock()
 
         plugin = CompactionPlugin(pm=mock_pm)
+        plugin._fork = FakeForkAgent(set())
         channel = _make_channel()
 
         conv = ContextWindow("chan1")
@@ -269,8 +270,7 @@ class TestDeathSpiralPrevention:
             captured_prefix.extend(conversation.messages[:cut])
             return "User asked to investigate duplicate responses. Reading source files."
 
-        from corvidae.compaction import CompactionPlugin
-        plugin = CompactionPlugin(pm=None)
+        plugin = await started_compaction()
         channel = _make_channel()
 
         with patch.object(plugin, "_view_summary", side_effect=capture_view):
@@ -349,10 +349,9 @@ class TestSizingUnifiesAcrossSites:
         when content is small but reasoning_content is large (the trigger
         sizes what is stored, not just visible content). The summary call
         itself is the view seam, covered by tests/test_compaction_fork.py."""
-        from corvidae.compaction import CompactionPlugin
 
         conv = self._reasoning_shaped_conversation()
-        plugin = CompactionPlugin(pm=None)
+        plugin = await started_compaction()
         channel = _make_channel()
 
         max_tokens = 4000
@@ -383,7 +382,6 @@ class TestCooldownWithoutPriorFailure:
 
     async def test_compacts_within_30s_of_boot(self):
         """With the monotonic clock at 5 s, an over-threshold window compacts."""
-        from corvidae.compaction import CompactionPlugin
 
         # Ten short messages against a 50-token budget: over the threshold.
         conv = ContextWindow("chan1")
@@ -392,7 +390,7 @@ class TestCooldownWithoutPriorFailure:
             {"role": "user", "content": "a" * 35, "_message_type": MessageType.MESSAGE}
             for _ in range(10)
         ]
-        plugin = CompactionPlugin(pm=None)
+        plugin = await started_compaction()
 
         # Pretend the machine booted five seconds ago.
         with patch("corvidae.compaction.time.monotonic", return_value=5.0), \
@@ -411,7 +409,6 @@ class TestARaisingSiblingDoesNotStopCompaction:
     async def test_before_compaction_raise_does_not_abort_compaction(self, caplog):
         import logging
 
-        from corvidae.compaction import CompactionPlugin
         from corvidae.hooks import CorvidaePlugin, create_plugin_manager, hookimpl
 
         class Raising(CorvidaePlugin):
@@ -425,7 +422,7 @@ class TestARaisingSiblingDoesNotStopCompaction:
 
         pm = create_plugin_manager()
         pm.register(Raising(), name="raising")
-        plugin = CompactionPlugin(pm=pm)
+        plugin = await started_compaction(pm)
         channel = _make_channel()
         conv = ContextWindow("chan1")
         conv.system_prompt = ""

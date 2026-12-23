@@ -117,15 +117,14 @@ from corvidae.fork import (
     ViewInputs,
     WindowSnapshot,
     build_fork_prompt,
-    fork_agent,
     quote,
     snap_cut_forward,
     snap_cut_to_tool_boundary,
     snapshot_window,
-    view_agent,
     view_call,
     window_db_ids,
 )
+from corvidae.fork_plugin import ForkPlugin
 from corvidae.held import Contribution
 from corvidae.hooks import CorvidaePlugin, get_dependency, hookimpl
 from corvidae.llm_plugin import parse_llm_config
@@ -1910,7 +1909,7 @@ class MemoryPlugin(CorvidaePlugin):
     """
 
     # trace owns the hook the retrieval profile is reported on (#1179).
-    depends_on = frozenset({"persistence", "llm", "clock", "trace", "registry"})
+    depends_on = frozenset({"persistence", "llm", "clock", "trace", "registry", "fork"})
     # The heartbeat owns the hook spec memory's beat section implements; it
     # is optional so a config without a heartbeat starts quietly (#1079).
     optional_depends_on = frozenset({"heartbeat"})
@@ -2170,6 +2169,7 @@ class MemoryPlugin(CorvidaePlugin):
         on the kernel clock.
         """
         self._clock = get_dependency(self.pm, "clock", Clock)
+        self._fork = get_dependency(self.pm, "fork", ForkPlugin)
         try:
             db = await self._ensure_schema()
             if db is not None:
@@ -2235,8 +2235,7 @@ class MemoryPlugin(CorvidaePlugin):
         """
         if not compacted_ids:
             return
-        agent = fork_agent(self.pm, "consolidation")
-        if agent is None:
+        if not self._fork.fork_enabled("consolidation"):
             return
         conv = getattr(channel, "conversation", None)
         if conv is None:
@@ -2245,14 +2244,14 @@ class MemoryPlugin(CorvidaePlugin):
         snapshot = snapshot_window(conv, frozenset(channel.pending_tool_call_ids))
         range_end = max(compacted_ids)
         task = self._spawn(
-            self._compaction_fork(agent, channel, snapshot, cut, range_end)
+            self._compaction_fork(channel, snapshot, cut, range_end)
         )
         if task is None:
             return
         self._stash_put((channel.id, range_end), task)
 
     async def _compaction_fork(
-        self, agent, channel, snapshot: WindowSnapshot, cut: int, range_end: int,
+        self, channel, snapshot: WindowSnapshot, cut: int, range_end: int,
     ) -> tuple[int, Consolidation] | None:
         """The compaction-time record from a fork of ``snapshot`` (#628).
 
@@ -2287,7 +2286,7 @@ class MemoryPlugin(CorvidaePlugin):
                 )
                 return None
             record = await self._fork_record(
-                agent, channel, contained, cut, snapshot=snapshot,
+                channel, contained, cut, snapshot=snapshot,
                 msg_id_range=(rows[0][0], range_end),
             )
             return watermark, record
@@ -2358,7 +2357,7 @@ class MemoryPlugin(CorvidaePlugin):
         return prefix, dialog_ids
 
     async def _fork_record(
-        self, agent, channel, contained: tuple[list[dict], set[int]], cut: int | None,
+        self, channel, contained: tuple[list[dict], set[int]], cut: int | None,
         snapshot: WindowSnapshot | None = None,
         msg_id_range: tuple[int, int] | None = None,
     ) -> Consolidation:
@@ -2377,7 +2376,7 @@ class MemoryPlugin(CorvidaePlugin):
         # A snapshot (compaction, #628) is passed through; otherwise the
         # fork renders the live window.
         fork_kwargs = {"snapshot": snapshot} if snapshot is not None else {}
-        result = await agent.fork(
+        result = await self._fork.fork(
             channel, instruction, stage="consolidation", cut=cut,
             extra_body=CONSOLIDATION_EXTRA_BODY, **fork_kwargs,
         )
@@ -2519,7 +2518,7 @@ class MemoryPlugin(CorvidaePlugin):
         lives in the spawned task; this only fixes ``range_end`` now.
         """
         # Forks off: nothing to do, and nothing to log (PRD §3.8.5).
-        if fork_agent(self.pm, "consolidation") is None:
+        if not self._fork.fork_enabled("consolidation"):
             return
         # Tool calls outstanding: this reply is not a turn boundary.
         if channel.pending_tool_call_ids:
@@ -3546,8 +3545,7 @@ class MemoryPlugin(CorvidaePlugin):
             contained = self._range_in_window(conv, rows, cut) if conv is not None else None
             if contained is not None:
                 # Live-window work: fork or skip, never the rebuilt view (PRD §3.8.5).
-                agent = fork_agent(self.pm, "consolidation")
-                if agent is None:
+                if not self._fork.fork_enabled("consolidation"):
                     self._skip_consolidation(
                         channel_id, rows, watermark,
                         "forks are not enabled for consolidation "
@@ -3566,7 +3564,7 @@ class MemoryPlugin(CorvidaePlugin):
                 # No await between the containment check and the render.
                 try:
                     return "record", await self._fork_record(
-                        agent, channel, contained, cut,
+                        channel, contained, cut,
                         msg_id_range=(rows[0][0], range_end),
                     )
                 except Exception as exc:
@@ -3621,18 +3619,11 @@ class MemoryPlugin(CorvidaePlugin):
         range that has left the window. Makes no commits.
 
         Raises:
-            RuntimeError: no agent plugin can supply the channel's view
-                inputs, or the database is not open.
+            RuntimeError: the database is not open.
             ValueError, ChannelNotReady: from ``view_inputs`` (a malformed
                 channel id; a transport that cannot build the channel yet).
         """
-        agent = view_agent(self.pm)
-        if agent is None:
-            raise RuntimeError(
-                f"no agent plugin can supply view inputs for channel {channel_id}; "
-                "the catch-up range stays unconsolidated until it is registered"
-            )
-        inputs = await agent.view_inputs(channel_id)
+        inputs = await self._fork.view_inputs(channel_id)
         # Bound once (R3): the stamp's model and the requests share a client.
         client = self._llm().get_client("consolidation")
         stamp = RecordStamp(

@@ -23,10 +23,14 @@ from corvidae.fork import (
     snap_cut_forward,
     snap_cut_to_tool_boundary,
 )
-from corvidae.hooks import hookimpl
+from corvidae.hooks import create_plugin_manager, hookimpl
+from corvidae.tool_policy import ToolView
 
 from corvidae.outbound import OutboundMessage
-from helpers import LLMResponseRecorder, build_plugin_and_channel, sent, start_llm_plugin, attach_store
+from helpers import (
+    LLMResponseRecorder, attach_store, build_plugin_and_channel, sent, start_fork_plugin,
+    start_llm_plugin,
+)
 from llm_response_fixtures import _make_text_response, _make_tool_call, _make_tool_call_response
 
 INSTRUCTION = "Summarize the conversation above."
@@ -220,12 +224,13 @@ def test_forks_default_on(raw):
         assert cfg.stage_enabled(stage), f"stage {stage!r} should fork by default"
 
 
-async def test_agent_forks_default_on_without_forks_block():
-    """#320: an Agent started with no ``agent.forks`` block forks every stage."""
-    plugin, channel, db = await build_plugin_and_channel()
+async def test_fork_plugin_forks_default_on_without_forks_block():
+    """#320: a fork plugin started with no ``agent.forks`` block forks every stage."""
+    from corvidae.fork_plugin import ForkPlugin
+
+    plugin = ForkPlugin()
     # Initialise with an agent config that has no ``forks`` key at all.
-    await plugin.on_init(plugin.pm, {"agent": {}})
-    await db.close()
+    await plugin.on_init(create_plugin_manager(), {"agent": {}})
     for stage in ("compaction", "consolidation", "appraisal", "critique"):
         assert plugin.fork_enabled(stage), f"stage {stage!r} should fork by default"
 
@@ -294,7 +299,7 @@ def test_fork_body_stage_schema_and_tool_choice_win():
 
 
 # ---------------------------------------------------------------------------
-# Agent.fork
+# ForkPlugin.fork
 # ---------------------------------------------------------------------------
 
 
@@ -321,7 +326,6 @@ async def forking_agent(monkeypatch):
         "forks": {"enabled": True},
         "mid_conversation_system_role": "user",
     }})
-    plugin._tool_schemas = TOOL_SCHEMAS
     client = MagicMock()
     client.chat = AsyncMock(return_value=_make_text_response("fork says hi"))
     llm, _ = await start_llm_plugin(
@@ -334,6 +338,8 @@ async def forking_agent(monkeypatch):
     plugin._client = client
     plugin._mark_started()
     channel.conversation = _tool_window()
+    channel.conversation.tool_view = ToolView(schemas=TOOL_SCHEMAS)
+    await start_fork_plugin(plugin)
     yield plugin, channel, client
     await db.close()
 
@@ -364,20 +370,36 @@ async def mapped_agent(monkeypatch):
     session, stage consolidation mapped to profile ``forks``, appraisal not."""
     plugin, channel, db = await build_plugin_and_channel()
     await plugin.on_init(plugin.pm, {"agent": {"forks": {"enabled": True}}})
-    plugin._tool_schemas = TOOL_SCHEMAS
     recorder = LLMResponseRecorder()
     plugin.pm.register(recorder, name="recorder")
     llm, posts = await start_llm_plugin(monkeypatch, MAPPED_LLM, FORK_STAGES, pm=plugin.pm)
     plugin._client = llm.get_client()
     plugin._mark_started()
     channel.conversation = _tool_window()
+    channel.conversation.tool_view = ToolView(schemas=TOOL_SCHEMAS)
+    await start_fork_plugin(plugin)
     yield plugin, channel, posts, recorder
     await llm.on_stop()
     await db.close()
 
 
-async def test_fork_request_matches_main_turn(forking_agent):
-    plugin, channel, client = forking_agent
+@pytest.fixture
+def forking_plugin(forking_agent):
+    """(fork plugin, channel, client): ``forking_agent`` with the plugin first."""
+    agent, channel, client = forking_agent
+    return agent.pm.get_plugin("fork"), channel, client
+
+
+@pytest.fixture
+def mapped_plugin(mapped_agent):
+    """(fork plugin, channel, posts, recorder): ``mapped_agent`` with the
+    plugin first."""
+    agent, channel, posts, recorder = mapped_agent
+    return agent.pm.get_plugin("fork"), channel, posts, recorder
+
+
+async def test_fork_request_matches_main_turn(forking_plugin):
+    plugin, channel, client = forking_plugin
     channel.runtime_overrides = {"temperature": 0.3, "memory.k": 4, "tool_choice": "required"}
     channel.pending_tool_call_ids = {"zz"}
     recorder = _EventRecorder()
@@ -423,8 +445,8 @@ async def test_fork_request_matches_main_turn(forking_agent):
     _make_text_response("<function_call>{}</function_call>"),
     _make_text_response("<functions.shell>{}"),
 ])
-async def test_tool_calls_raise_fork_refused(forking_agent, response):
-    plugin, channel, client = forking_agent
+async def test_tool_calls_raise_fork_refused(forking_plugin, response):
+    plugin, channel, client = forking_plugin
     client.chat = AsyncMock(return_value=response)
     with pytest.raises(ForkRefused):
         await plugin.fork(channel, INSTRUCTION, stage="consolidation")
@@ -436,15 +458,15 @@ async def test_tool_calls_raise_fork_refused(forking_agent, response):
     "We debugged the name and arguments of a function.",
     "<functional> components came up; I summarized them.",
 ])
-async def test_ordinary_replies_are_not_refused(forking_agent, text):
-    plugin, channel, client = forking_agent
+async def test_ordinary_replies_are_not_refused(forking_plugin, text):
+    plugin, channel, client = forking_plugin
     client.chat = AsyncMock(return_value=_make_text_response(text))
     assert (await plugin.fork(channel, INSTRUCTION, stage="consolidation")).text == text
 
 
 @pytest.mark.parametrize("missing", ["conversation", "client"])
-async def test_fork_unavailable(forking_agent, missing):
-    plugin, channel, client = forking_agent
+async def test_fork_unavailable(forking_plugin, missing):
+    plugin, channel, client = forking_plugin
     if missing == "conversation":
         channel.conversation = None
     else:
@@ -453,18 +475,18 @@ async def test_fork_unavailable(forking_agent, missing):
         await plugin.fork(channel, INSTRUCTION, stage="consolidation")
 
 
-async def test_fork_config_reloads_and_unmapped_fork_sends_no_budget(forking_agent):
-    plugin, channel, client = forking_agent
+async def test_fork_config_reloads_and_unmapped_fork_sends_no_budget(forking_plugin):
+    plugin, channel, client = forking_plugin
     await plugin.on_config_reload({"agent": {"forks": {"enabled": True, "stages": ["appraisal"]}}})
     assert plugin.fork_enabled("appraisal") and not plugin.fork_enabled("compaction")
     await plugin.fork(channel, INSTRUCTION, stage="appraisal")
     assert "reasoning_budget_tokens" not in client.chat.call_args.kwargs["extra_body"]
 
 
-async def test_fork_requires_a_stage(forking_agent):
+async def test_fork_requires_a_stage(forking_plugin):
     """R7: stage is a required keyword; a missing one fails loudly instead of
     routing to the main profile."""
-    plugin, channel, client = forking_agent
+    plugin, channel, client = forking_plugin
     with pytest.raises(TypeError, match="stage"):
         await plugin.fork(channel, INSTRUCTION)
 
@@ -492,10 +514,10 @@ async def test_usage_log_mode_column_upgrades_and_records(db):
         assert await cursor.fetchall() == [("old", None), ("f", "fork"), ("s", "standalone"), ("t", None)]
 
 
-async def test_fork_result_carries_request_model(forking_agent):
+async def test_fork_result_carries_request_model(forking_plugin):
     """Issue #299 R1: ForkResult.model is what the fork was sent with, taken from
     the client's request_model for the fork's body, not a constant."""
-    plugin, channel, client = forking_agent
+    plugin, channel, client = forking_plugin
     # Echo the body's model override, else a fixed default.
     client.request_model = lambda extra_body=None: (extra_body or {}).get("model", "m")
 
@@ -508,10 +530,10 @@ async def test_fork_result_carries_request_model(forking_agent):
     assert plain.model == "m"
 
 
-async def test_fork_model_is_the_client_the_call_was_sent_with(forking_agent):
+async def test_fork_model_is_the_client_the_call_was_sent_with(forking_plugin):
     """Issue #299 R1: a config reload that swaps the client mid-call must not
     change the model the record is stamped with."""
-    plugin, channel, client = forking_agent
+    plugin, channel, client = forking_plugin
     client.request_model = lambda extra_body=None: "original-m"
     replacement = MagicMock()
     replacement.request_model = lambda extra_body=None: "replacement-m"
@@ -527,10 +549,10 @@ async def test_fork_model_is_the_client_the_call_was_sent_with(forking_agent):
     assert result.model == "original-m"
 
 
-async def test_fork_survives_client_cleared_mid_call(forking_agent):
+async def test_fork_survives_client_cleared_mid_call(forking_plugin):
     """Issue #299 R1: a plugin stop that clears the client mid-call must not
     make a successful fork raise; it keeps the original model."""
-    plugin, channel, client = forking_agent
+    plugin, channel, client = forking_plugin
     client.request_model = lambda extra_body=None: "original-m"
 
     async def chat(messages, **kwargs):
@@ -549,11 +571,11 @@ async def test_fork_survives_client_cleared_mid_call(forking_agent):
 # ---------------------------------------------------------------------------
 
 
-async def test_mapped_stage_fork_goes_to_the_mapped_profile(mapped_agent):
+async def test_mapped_stage_fork_goes_to_the_mapped_profile(mapped_plugin):
     """R7: a mapped stage's fork is sent to its profile's endpoint and model;
     an unmapped stage's fork goes to the default chat profile. The render is
     the main turn's: same messages and tools."""
-    plugin, channel, posts, _ = mapped_agent
+    plugin, channel, posts, _ = mapped_plugin
 
     await plugin.fork(channel, INSTRUCTION, stage="consolidation", cut=2)
     await plugin.fork(channel, INSTRUCTION, stage="appraisal", cut=2)
@@ -564,7 +586,7 @@ async def test_mapped_stage_fork_goes_to_the_mapped_profile(mapped_agent):
     assert unmapped["url"] == "http://main.test/v1/chat/completions"
     assert unmapped["json"]["model"] == "main-m"
     full = channel.conversation.build_prompt(
-        frozenset(), mid_conversation_system_role=plugin._mid_conversation_system_role
+        frozenset(), mid_conversation_system_role=plugin._agent.mid_conversation_system_role
     )
     expected = full[:3] + [{"role": "user", "content": INSTRUCTION}]
     for post in posts:
@@ -572,20 +594,20 @@ async def test_mapped_stage_fork_goes_to_the_mapped_profile(mapped_agent):
         assert post["json"]["tools"] == TOOL_SCHEMAS
 
 
-async def test_unmapped_fork_request_body_has_no_reasoning_budget(mapped_agent):
+async def test_unmapped_fork_request_body_has_no_reasoning_budget(mapped_plugin):
     """R9: nothing injects a budget; an unmapped fork's profile sets none."""
-    plugin, channel, posts, _ = mapped_agent
+    plugin, channel, posts, _ = mapped_plugin
 
     await plugin.fork(channel, INSTRUCTION, stage="appraisal")
 
     assert "reasoning_budget_tokens" not in posts[-1]["json"]
 
 
-async def test_profile_max_tokens_beats_channel_override_on_a_fork(mapped_agent):
+async def test_profile_max_tokens_beats_channel_override_on_a_fork(mapped_plugin):
     """R8: a channel's runtime max_tokens 200 against the stage profile's
     extra_body max_tokens 4096 sends 4096; an override the profile doesn't set
     still applies."""
-    plugin, channel, posts, _ = mapped_agent
+    plugin, channel, posts, _ = mapped_plugin
     channel.runtime_overrides = {"max_tokens": 200, "temperature": 0.3}
 
     await plugin.fork(channel, INSTRUCTION, stage="consolidation")
@@ -596,10 +618,10 @@ async def test_profile_max_tokens_beats_channel_override_on_a_fork(mapped_agent)
     assert sent_body["reasoning_budget_tokens"] == 8192
 
 
-async def test_stage_schema_and_tool_choice_still_win_on_a_fork(mapped_agent):
+async def test_stage_schema_and_tool_choice_still_win_on_a_fork(mapped_plugin):
     """R8: with a stage profile in play, the stage's response_format and
     tool_choice none are still what is sent."""
-    plugin, channel, posts, _ = mapped_agent
+    plugin, channel, posts, _ = mapped_plugin
     channel.runtime_overrides = {"tool_choice": "required"}
     fmt = {"type": "json_schema"}
 
@@ -609,9 +631,9 @@ async def test_stage_schema_and_tool_choice_still_win_on_a_fork(mapped_agent):
     assert posts[-1]["json"]["tool_choice"] == "none"
 
 
-async def test_fork_attribution_names_the_mapped_profile(mapped_agent):
+async def test_fork_attribution_names_the_mapped_profile(mapped_plugin):
     """R11: a fork's on_llm_response names the stage's profile."""
-    plugin, channel, _, recorder = mapped_agent
+    plugin, channel, _, recorder = mapped_plugin
 
     await plugin.fork(channel, INSTRUCTION, stage="consolidation")
     await plugin.fork(channel, INSTRUCTION, stage="appraisal")
@@ -619,13 +641,13 @@ async def test_fork_attribution_names_the_mapped_profile(mapped_agent):
     assert [r["profile"] for r in recorder.responses] == ["forks", "main"]
 
 
-async def test_fork_renders_a_snapshot_not_the_live_window(forking_agent):
+async def test_fork_renders_a_snapshot_not_the_live_window(forking_plugin):
     """#628: a fork given a snapshot renders the window as it stood when the
     snapshot was taken, even after the live window has changed (a compaction
     replaced it); the live window is not touched."""
     from corvidae.fork import snapshot_window
 
-    plugin, channel, client = forking_agent
+    plugin, channel, client = forking_plugin
     channel.pending_tool_call_ids = {"zz"}
     expected = channel.conversation.build_prompt(
         frozenset({"zz"}), mid_conversation_system_role="user"
@@ -642,6 +664,59 @@ async def test_fork_renders_a_snapshot_not_the_live_window(forking_agent):
 
     assert client.chat.call_args.args[0] == expected
     assert channel.conversation.messages == after
+
+
+OTHER_SCHEMAS = [{"type": "function", "function": {"name": "search", "parameters": {}}}]
+
+
+async def search() -> str:
+    """Search for something."""
+    return ""
+
+
+class _SearchProvider:
+    @hookimpl
+    def register_tools(self, tool_registry):
+        tool_registry.append(search)
+
+
+async def test_a_snapshot_fork_sends_the_schemas_the_window_had(forking_agent):
+    """A fork of a snapshot sends the tool schemas the window had when the
+    snapshot was taken, though the channel's tool view changed after."""
+    from corvidae.fork import snapshot_window
+    from corvidae.tool_policy import ToolView
+
+    agent, channel, client = forking_agent
+    fork = await start_fork_plugin(agent)
+    channel.conversation.tool_view = ToolView(schemas=TOOL_SCHEMAS)
+    snapshot = snapshot_window(channel.conversation, frozenset())
+    channel.conversation.tool_view = ToolView(schemas=OTHER_SCHEMAS)
+
+    await fork.fork(channel, INSTRUCTION, stage="consolidation", snapshot=snapshot)
+
+    assert client.chat.call_args.kwargs["tools"] == TOOL_SCHEMAS
+
+
+async def test_a_fork_sends_the_windows_tool_view_as_it_stands(forking_agent):
+    """A fork sends the window's own tool view and leaves it in place after
+    the registry has moved on."""
+    from corvidae.tool_policy import ToolView
+
+    agent, channel, client = forking_agent
+    fork = await start_fork_plugin(agent)
+    view = ToolView(schemas=TOOL_SCHEMAS, generation=0)
+    channel.conversation.tool_view = view
+    # The registry rebuilds with other tools, and the agent takes the new set.
+    tools = agent.pm.get_plugin("tools")
+    agent.pm.register(_SearchProvider(), name="search_provider")
+    await tools.rebuild_registry()
+    agent._snapshot_tools(tools)
+
+    await fork.fork(channel, INSTRUCTION, stage="consolidation")
+
+    assert client.chat.call_args.kwargs["tools"] == TOOL_SCHEMAS
+    assert channel.conversation.tool_view is view
+
 
 class TestStageLogLines:
     """#469: every stage fork logs its start and its duration.
@@ -662,13 +737,13 @@ class TestStageLogLines:
         return start[0], done[0]
 
     async def test_a_fork_logs_start_and_done_under_the_turns_trace(
-        self, forking_agent, caplog
+        self, forking_plugin, caplog
     ):
-        plugin, channel, client = forking_agent
+        plugin, channel, client = forking_plugin
         client.chat = AsyncMock(return_value=_make_text_response("fork says hi"))
         token = set_attribution(trace_id="trace-469")
         try:
-            with caplog.at_level(logging.INFO, logger="corvidae.agent"):
+            with caplog.at_level(logging.INFO, logger="corvidae.fork_plugin"):
                 await plugin.fork(channel, INSTRUCTION, stage="consolidation")
         finally:
             reset_attribution(token)
@@ -681,7 +756,7 @@ class TestStageLogLines:
         assert isinstance(done.duration_ms, int) and done.duration_ms >= 0
 
     async def test_two_forks_under_one_stage_pair_by_seq(
-        self, forking_agent, caplog
+        self, forking_plugin, caplog
     ):
         """A trace can fork more than once under one stage (critique's lenses).
 
@@ -689,11 +764,11 @@ class TestStageLogLines:
         (channel, stage, trace_id), so no reader can say which duration belongs
         to which call (#469 round 3).
         """
-        plugin, channel, client = forking_agent
+        plugin, channel, client = forking_plugin
         client.chat = AsyncMock(return_value=_make_text_response("fork says hi"))
         token = set_attribution(trace_id="trace-469")
         try:
-            with caplog.at_level(logging.INFO, logger="corvidae.agent"):
+            with caplog.at_level(logging.INFO, logger="corvidae.fork_plugin"):
                 await plugin.fork(channel, INSTRUCTION, stage="appraisal")
                 await plugin.fork(channel, INSTRUCTION, stage="appraisal")
         finally:
@@ -709,15 +784,15 @@ class TestStageLogLines:
         assert dones[0].seq != dones[1].seq
 
     async def test_the_result_carries_the_same_measurement_as_the_done_line(
-        self, forking_agent, caplog
+        self, forking_plugin, caplog
     ):
         """#1204: the row's latency is the fork's one measurement, not a second one.
 
-        fork_log rows learned to store latency_ms, but only if Agent.fork hands
+        fork_log rows learned to store latency_ms, but only if ForkPlugin.fork hands
         it out: the corpus and the log line must agree without any reader
         joining timestamps, so the same integer goes to both consumers.
         """
-        plugin, channel, client = forking_agent
+        plugin, channel, client = forking_plugin
 
         async def slow_chat(messages, **kwargs):
             # A floor of 30ms is what makes the equality below mean something:
@@ -727,7 +802,7 @@ class TestStageLogLines:
             return _make_text_response("fork says hi")
 
         client.chat = slow_chat
-        with caplog.at_level(logging.INFO, logger="corvidae.agent"):
+        with caplog.at_level(logging.INFO, logger="corvidae.fork_plugin"):
             result = await plugin.fork(channel, INSTRUCTION, stage="consolidation")
         _, done = self._records(caplog, channel.id)
         assert result.latency_ms == done.duration_ms
@@ -738,12 +813,12 @@ class TestStageLogLines:
         )
 
     async def test_a_refused_fork_still_logs_its_done_line(
-        self, forking_agent, caplog
+        self, forking_plugin, caplog
     ):
         """A refusal took real time, so it is measurable too — and says so."""
-        plugin, channel, client = forking_agent
+        plugin, channel, client = forking_plugin
         client.chat = AsyncMock(return_value=_make_tool_call_response([_call("c1")]))
-        with caplog.at_level(logging.INFO, logger="corvidae.agent"):
+        with caplog.at_level(logging.INFO, logger="corvidae.fork_plugin"):
             with pytest.raises(ForkRefused):
                 await plugin.fork(channel, INSTRUCTION, stage="appraisal")
 

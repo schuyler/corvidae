@@ -405,15 +405,11 @@ async def test_catch_up_asks_for_the_consolidation_stage(tmp_path):
 
     plugin._ensure_schema = _schema_ready
 
-    class _FakeAgent:
+    class _FakeFork:
         async def view_inputs(self, channel_id):
             return _view_inputs()
 
-    class _FakePM:
-        def get_plugin(self, name):
-            return _FakeAgent() if name == "agent" else None
-
-    plugin.pm = _FakePM()
+    plugin._fork = _FakeFork()
     await plugin._catch_up("irc:#s-compact", 0, 1)
 
     assert llm.stages_requested == ["consolidation"]

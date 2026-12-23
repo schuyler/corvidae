@@ -27,6 +27,7 @@ from helpers import (
     attach_store,
     fresh_session_db_path,
     memory_turn,
+    add_kernel_fork,
 )
 
 from corvidae.channel import Channel
@@ -152,6 +153,7 @@ async def build_retrieval_env(config=None, db_path=":memory:"):
     pm.register(funnel, name="funnel")
     await funnel.on_init(pm=pm, config=config)
 
+    add_kernel_fork(pm)
     memory = MemoryPlugin()
     pm.register(memory, name="memory")
     await memory.on_init(pm=pm, config=config)

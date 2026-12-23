@@ -15,6 +15,7 @@ import pytest
 from corvidae.compaction import CompactionPlugin
 from corvidae.context import ContextWindow, MessageType, message_tokens
 
+from helpers import started_compaction
 from test_mid_conversation_system_role import TemplateError, render_swift
 
 
@@ -52,9 +53,9 @@ def _window(messages: list[dict]) -> ContextWindow:
     return conv
 
 
-def _plugin_retaining(conv: ContextWindow, tail: int, max_tokens: int) -> CompactionPlugin:
+async def _plugin_retaining(conv: ContextWindow, tail: int, max_tokens: int) -> CompactionPlugin:
     """A CompactionPlugin whose retention budget fits exactly the last `tail` messages."""
-    plugin = CompactionPlugin(pm=None)
+    plugin = await started_compaction()
     tail_tokens = sum(message_tokens(m) for m in conv.messages[-tail:])
     plugin._compaction_retention = (tail_tokens + 0.5) / max_tokens
     return plugin
@@ -104,7 +105,7 @@ class TestSummaryRoleKeepsUserQuery:
         """Budget covers only tool traffic: the cut stays put; the summary becomes user."""
         conv = _window(_long_turn())
         max_tokens = conv.token_estimate()
-        plugin = _plugin_retaining(conv, tail=4, max_tokens=max_tokens)
+        plugin = await _plugin_retaining(conv, tail=4, max_tokens=max_tokens)
 
         assert await _compact(plugin, conv, max_tokens) is True
 
@@ -118,7 +119,7 @@ class TestSummaryRoleKeepsUserQuery:
         """The rebuilt prompt passes the Swift-1.5 template's user-query check."""
         conv = _window(_long_turn())
         max_tokens = conv.token_estimate()
-        plugin = _plugin_retaining(conv, tail=4, max_tokens=max_tokens)
+        plugin = await _plugin_retaining(conv, tail=4, max_tokens=max_tokens)
 
         await _compact(plugin, conv, max_tokens)
 
@@ -138,7 +139,7 @@ class TestSummaryRoleKeepsUserQuery:
         ])
         max_tokens = conv.token_estimate()
         tail = conv.messages[-5:]
-        plugin = _plugin_retaining(conv, tail=5, max_tokens=max_tokens)
+        plugin = await _plugin_retaining(conv, tail=5, max_tokens=max_tokens)
 
         assert await _compact(plugin, conv, max_tokens) is True
 
@@ -153,7 +154,7 @@ class TestSummaryRoleKeepsUserQuery:
         )
         before = conv.token_estimate()
         max_tokens = before
-        plugin = _plugin_retaining(conv, tail=4, max_tokens=max_tokens)
+        plugin = await _plugin_retaining(conv, tail=4, max_tokens=max_tokens)
 
         assert await _compact(plugin, conv, max_tokens) is True
 

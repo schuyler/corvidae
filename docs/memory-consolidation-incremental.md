@@ -186,7 +186,7 @@ which fires once per agent loop after the final reply text is produced,
 never on the tool-call branch. It is awaited before the reply is sent, so
 the hook only makes in-memory checks and spawns:
 
-1. If `fork_agent(self.pm, "consolidation")` is `None`, return, silently;
+1. If the fork plugin says forks are off for `consolidation` (`fork_enabled`), return, silently;
    with forks off this would otherwise warn on every turn.
 2. If `channel.pending_tool_call_ids` is non-empty, return. A reply can be
    produced while tools are still outstanding (a user message mid-loop);
@@ -430,7 +430,7 @@ Not designed here; listed so the change can be judged:
 
 - ~~**Compaction's fork off the response path**~~ Done in #628: a
   snapshot of the pre-compaction window (`snapshot_window`) forked in a
-  background task, through `Agent.fork(snapshot=...)`.
+  background task, through `ForkPlugin.fork(snapshot=...)`.
 - ~~**Compaction waiting for an in-flight turn task**~~ Done in #621:
   compaction's background fork task (#628) and the `on_compaction` task
   wait for an in-flight turn or idle task and take only the rest.

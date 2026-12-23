@@ -14,7 +14,7 @@ import aiosqlite
 import pytest
 from _optional_extras import optional_extra
 from fake_clock import install_kernel_clock
-from helpers import add_kernel_registry, attach_store, fresh_session_db_path
+from helpers import add_kernel_registry, attach_store, fresh_session_db_path, add_kernel_fork
 
 from corvidae.hooks import create_plugin_manager
 from corvidae.llm_plugin import LLMPlugin
@@ -64,6 +64,7 @@ async def build_memory_plugin(config: dict | None = None):
     pm.register(llm, name="llm")
     await llm.on_init(pm=pm, config=config)
 
+    add_kernel_fork(pm)
     memory = MemoryPlugin()
     pm.register(memory, name="memory")
     await memory.on_init(pm=pm, config=config)
@@ -209,6 +210,7 @@ class TestEncoderMismatch:
         pm.register(llm, name="llm")
         await llm.on_init(pm=pm, config=EMBED_CONFIG)
 
+        add_kernel_fork(pm)
         memory = MemoryPlugin()
         pm.register(memory, name="memory")
         await memory.on_init(pm=pm, config=EMBED_CONFIG)
@@ -284,6 +286,7 @@ class TestPrefixSupport:
         pm.register(llm, name="llm")
         await llm.on_init(pm=pm, config=EMBED_CONFIG_WITH_PREFIXES)
 
+        add_kernel_fork(pm)
         memory = MemoryPlugin()
         pm.register(memory, name="memory")
         await memory.on_init(pm=pm, config=EMBED_CONFIG_WITH_PREFIXES)
@@ -324,6 +327,7 @@ class TestPrefixSupport:
         pm.register(llm, name="llm")
         await llm.on_init(pm=pm, config=EMBED_CONFIG)
 
+        add_kernel_fork(pm)
         memory = MemoryPlugin()
         pm.register(memory, name="memory")
         await memory.on_init(pm=pm, config=EMBED_CONFIG)
@@ -365,6 +369,7 @@ class TestPrefixSupport:
         pm.register(llm, name="llm")
         await llm.on_init(pm=pm, config=EMBED_CONFIG_WITH_PREFIXES)
 
+        add_kernel_fork(pm)
         memory = MemoryPlugin()
         pm.register(memory, name="memory")
         await memory.on_init(pm=pm, config=EMBED_CONFIG_WITH_PREFIXES)

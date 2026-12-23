@@ -24,6 +24,7 @@ from corvidae.trace import mint_trace_id
 from corvidae.turn import AgentTurnResult
 from helpers import (
     RecordingClient, build_plugin_and_channel, drain, recording_llm_plugin,
+    start_with_fork,
 )
 from llm_response_fixtures import _make_text_response
 
@@ -127,6 +128,7 @@ async def make_rig(*, max_tokens: int = MAX_TOKENS, compaction: bool = True,
         else:
             plugin.pm.register(recording_llm_plugin(view_client), name="llm")
         plugin.pm.register(comp, name="compaction")
+        await start_with_fork(comp)
         rig.compaction = comp
     # Initialise the conversation, then clear it so each test seeds its own.
     await rig.send("hi")

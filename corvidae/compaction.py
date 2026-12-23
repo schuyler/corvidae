@@ -32,6 +32,7 @@ import logging
 import time
 from typing import TYPE_CHECKING
 
+from corvidae.agent import Agent
 from corvidae.attribution import reset_attribution, set_attribution
 from corvidae.context import (
     DEFAULT_CHARS_PER_TOKEN,
@@ -42,12 +43,11 @@ from corvidae.context import (
 )
 from corvidae.fork import (
     build_fork_prompt,
-    fork_agent,
     snap_cut_forward,
     snap_cut_to_tool_boundary,
-    view_agent,
     view_call,
 )
+from corvidae.fork_plugin import ForkPlugin
 from corvidae.hooks import CorvidaePlugin, get_dependency, hookimpl
 from corvidae.llm import is_backend_unreachable
 from corvidae.prompts import resolve_prompt
@@ -83,7 +83,7 @@ class CompactionPlugin(CorvidaePlugin):
 
     """Plugin that implements default token-budget conversation compaction."""
 
-    depends_on = frozenset({"llm"})
+    depends_on = frozenset({"llm", "fork", "agent"})
 
     # The instruction a compaction fork appends to the dropped prefix.
     # prompts/compaction_fork.md is the documented copy; the static config
@@ -164,6 +164,11 @@ class CompactionPlugin(CorvidaePlugin):
             )
 
         self._validate_config()
+
+    @hookimpl
+    async def on_start(self, config: dict) -> None:
+        self._fork = get_dependency(self.pm, "fork", ForkPlugin)
+        self._agent = get_dependency(self.pm, "agent", Agent)
 
     def _validate_config(self) -> None:
         """Warn if compaction config values are likely ineffective.
@@ -473,11 +478,10 @@ class CompactionPlugin(CorvidaePlugin):
                 The view call goes out on the same dead backend, so it is not
                 attempted (#400, PRD §3.1's unreachable-backend rule).
         """
-        agent = fork_agent(self.pm, "compaction")
-        if agent is None:
+        if not self._fork.fork_enabled("compaction"):
             return None
         try:
-            result = await agent.fork(channel, self._fork_prompt, stage="compaction", cut=cut)
+            result = await self._fork.fork(channel, self._fork_prompt, stage="compaction", cut=cut)
         except Exception as exc:
             if is_backend_unreachable(exc):
                 # One wait already spent; the turn's own retry loop waits for
@@ -511,24 +515,14 @@ class CompactionPlugin(CorvidaePlugin):
         uncapped prefix (the window was over budget, which is why compaction
         runs), so this call carries the summary's cost on the compaction
         stage's profile.
-
-        Raises:
-            RuntimeError: no Agent can supply a view; the over-budget
-                fallback then applies.
         """
-        agent = view_agent(self.pm)
-        if agent is None:
-            raise RuntimeError(
-                f"no agent plugin can render a view for channel {channel.id}; "
-                "the over-budget fallback applies"
-            )
         # The same render a fork would send, headed by the system prompt.
         messages = build_fork_prompt(
             conversation,
             cut,
             self._fork_prompt,
             frozenset(channel.pending_tool_call_ids),
-            agent.mid_conversation_system_role,
+            self._agent.mid_conversation_system_role,
         )
         from corvidae.llm_plugin import LLMPlugin
         llm = get_dependency(self.pm, "llm", LLMPlugin)

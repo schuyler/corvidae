@@ -72,7 +72,7 @@ triggers keep indexing into a table nothing reads. That is harmless.
 ### MemoryPlugin
 
 `memory.py` — autobiographical memory. Entry point
-name: `"memory"`; `depends_on = {"persistence", "llm", "clock", "trace", "registry"}`. Absorbs the former
+name: `"memory"`; `depends_on = {"persistence", "llm", "clock", "trace", "registry", "fork"}`. Absorbs the former
 `DreamPlugin` embryo (removed): compaction becomes memory formation instead
 of file-based fact scraping.
 
@@ -854,7 +854,7 @@ plus the rows reload would load under it. A run is cut into segments that
 each fit the channel's `max_context_tokens` (a tool cycle goes whole into one segment; a call whose result arrives after a later user or assistant row is no cycle, so a segment may end between them and show the call as still running, #1046), so a watermark that lagged
 across several compactions or a long unsummarized history yields several consolidations and every range row reaches some view. Each
 view is trimmed oldest-first to the budget, headed by the channel's system prompt (identity and
-register, from `Agent.view_inputs`, which also resolves the channel after a
+register, from `ForkPlugin.view_inputs`, which also resolves the channel after a
 restart) and ends with `memory.consolidation_fork_prompt` plus the entry size
 sentence and the range sentence. It goes on the `consolidation` stage's profile with no tools and the reply
 schema. Each segment is its own consolidation (one or more entries) and its own watermark advance; a
@@ -892,7 +892,7 @@ nullable `memory` columns:
   failed call's) or `direct`.
 - `model`: the model the call was sent with, after any
   `llm.profiles.<name>.extra_body.model` override, so a record says what actually
-  ran rather than what `llm.profiles.<name>.model` names. `Agent.fork` always sets
+  ran rather than what `llm.profiles.<name>.model` names. `ForkPlugin.fork` always sets
   `ForkResult.model` from `LLMClient.request_model`, so it is NULL only for a
   row written without a model (a pre-stamp row, or a `ForkResult` built
   without one).
@@ -1145,7 +1145,7 @@ plugin instead of a path, and `CritiquePlugin` now depends on `persistence`.
 Autobiographical memory: consolidates dialog (at turn ends, on idle, and at compaction) into first-person
 memory records (SQLite + sqlite-vec + FTS5) and retrieves them into the
 prompt as a `before_compose` contribution that the held-text store frames and appends. Entry point name: `"memory"`;
-`depends_on = {"persistence", "llm", "clock", "trace", "registry"}`. Absorbs the removed `DreamPlugin`.
+`depends_on = {"persistence", "llm", "clock", "trace", "registry", "fork"}`. Absorbs the removed `DreamPlugin`.
 
 Implements eight hooks and one kernel timer:
 

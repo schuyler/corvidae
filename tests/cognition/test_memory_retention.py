@@ -20,7 +20,7 @@ from _optional_extras import optional_extra
 
 # PRIMARY IMPORT FAILURE — all tests below fail at collection time with
 # ModuleNotFoundError: No module named 'corvidae.retention'
-from helpers import attach_store, fresh_session_db_path, memory_turn
+from helpers import attach_store, fresh_session_db_path, memory_turn, add_kernel_fork
 
 with optional_extra("corvidae_cognition"):
     from corvidae_cognition.retention import (
@@ -147,6 +147,7 @@ async def build_retention_env(config=None, fail_embed: bool = False):
     # The held-text store admits what memory contributes (#1176).
     add_kernel_registry(pm)
     await add_kernel_held(pm)
+    add_kernel_fork(pm)
     memory = MemoryPlugin()
     pm.register(memory, name="memory")
     await memory.on_init(pm=pm, config=config)

@@ -119,7 +119,8 @@ async def build_env(tmp_path, chat_text=VALID_STAGE2_JSON, start_worker=False):
     # with ``chat_text`` and a window holds every rowid these tests persist.
     # A miss skips, so without both the stage-2 vector would never exist.
     agent = FakeForkAgent({"appraisal"}, text=chat_text)
-    pm.register(agent, name="agent")
+    pm.register(agent, name="fork")
+    await appraisal.on_start(config=cfg)
     pm.add_hookspecs(AppraisalSpec)
     channel.conversation = window_of(channel.id, list(range(1, 200)))
     return SimpleNamespace(

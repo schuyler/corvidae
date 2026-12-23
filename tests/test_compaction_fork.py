@@ -10,11 +10,12 @@ import pytest
 from corvidae.compaction import CompactionPlugin
 from corvidae.context import ContextWindow, MessageType
 from corvidae.fork import ForkRefused, build_fork_prompt
-from corvidae.hooks import create_plugin_manager, hookimpl
+from corvidae.hooks import create_plugin_manager, hookimpl, validate_dependencies
+from corvidae.tool_policy import ToolView
 
 from helpers import (
     FakeForkAgent, RecordingClient, build_plugin_and_channel, collect_llm_stages,
-    recording_llm_plugin,
+    recording_llm_plugin, start_fork_plugin, start_with_fork,
 )
 from llm_response_fixtures import _make_text_response
 
@@ -82,9 +83,8 @@ async def _compact(conv, agent=None, summary="sum", max_tokens=MAX_TOKENS):
     pm = create_plugin_manager()
     order = _Order(conv)
     pm.register(order, name="order")
-    if agent is not None:
-        pm.register(agent, name="agent")
     plugin = CompactionPlugin(pm=pm)
+    await start_with_fork(plugin, agent)
     summarize = AsyncMock(side_effect=summary) if isinstance(summary, Exception) else AsyncMock(return_value=summary)
     channel = MagicMock()
     channel.id = "test:scope"
@@ -177,6 +177,7 @@ async def test_large_system_prompt_does_not_stall_compaction():
     the window climbs toward max_tokens."""
     pm = create_plugin_manager()
     plugin = CompactionPlugin(pm=pm)
+    await start_with_fork(plugin)
     conv = ContextWindow("test:scope")
     conv.system_prompt = "w " * 1800
     channel = MagicMock()
@@ -231,17 +232,17 @@ async def test_fork_produces_summary():
     }
 
 
-def _view_rig(agent, text="view summary", view_error=None):
-    """A CompactionPlugin on a pm holding ``agent`` and a stage-recording LLM
-    plugin; returns (plugin, channel, main client, background client, llm).
-    The view call resolves to main; background is configured but unreachable."""
+async def _view_rig(agent, text="view summary", view_error=None):
+    """A started CompactionPlugin on a pm holding the fork ``agent`` and a
+    stage-recording LLM plugin; returns (plugin, channel, main client,
+    background client, llm). The view call resolves to main; background is configured but unreachable."""
     pm = create_plugin_manager()
     main = RecordingClient(text, error=view_error)
     background = RecordingClient("BACKGROUND SHOULD NOT BE CALLED")
     llm = recording_llm_plugin(main, background)
     pm.register(llm, name="llm")
-    pm.register(agent, name="agent")
     plugin = CompactionPlugin(pm=pm)
+    await start_with_fork(plugin, agent)
     channel = MagicMock()
     channel.id = "test:scope"
     channel.pending_tool_call_ids = set()
@@ -258,7 +259,7 @@ async def test_fork_miss_summarizes_from_main_view(agent):
     fork instruction) as a plain call for the compaction stage with no tools;
     the stage resolves to its kind's default (main), not background."""
     conv = _straddling_window()
-    plugin, channel, main, background, llm = _view_rig(agent, text="view summary")
+    plugin, channel, main, background, llm = await _view_rig(agent, text="view summary")
     # The view the fork would have sent, rendered before the window changes.
     expected = build_fork_prompt(conv, 6, CompactionPlugin.DEFAULT_FORK_PROMPT, frozenset(), "system")
 
@@ -280,6 +281,19 @@ def test_compaction_registers_its_stage_as_chat():
     assert collect_llm_stages(CompactionPlugin(), "compaction") == {"compaction": "chat"}
 
 
+def test_startup_fails_naming_compaction_when_fork_is_disabled():
+    """With ``fork`` in plugins.disabled and compaction loaded, startup stops
+    and names both."""
+    pm = create_plugin_manager()
+    pm.register(CompactionPlugin(), name="compaction")
+    for name in CompactionPlugin.depends_on - {"fork"}:
+        pm.register(object(), name=name)
+    with pytest.raises(RuntimeError) as excinfo:
+        validate_dependencies(pm)
+    assert "CompactionPlugin" in str(excinfo.value)
+    assert "'fork'" in str(excinfo.value)
+
+
 @pytest.mark.parametrize("tail_has_user,role", [
     pytest.param(True, "assistant", id="tail_has_user"),
     pytest.param(False, "user", id="tool_only_tail"),
@@ -291,7 +305,7 @@ async def test_view_summary_role(tail_has_user, role):
     conv = _straddling_window()
     if not tail_has_user:
         conv.messages[-1] = _msg("assistant", "next", 10)
-    plugin, channel, main, background, _ = _view_rig(FakeForkAgent(set()), text="view reply")
+    plugin, channel, main, background, _ = await _view_rig(FakeForkAgent(set()), text="view reply")
 
     assert await plugin.resolve_compaction(channel=channel, conversation=conv, max_tokens=MAX_TOKENS)
 
@@ -317,12 +331,15 @@ async def test_fork_through_real_agent_is_prefix_of_main_render():
         # A fork's client comes from LLMPlugin, by stage.
         agent.pm.register(recording_llm_plugin(client), name="llm")
         agent._mark_started()
+        await start_fork_plugin(agent)
         conv = _straddling_window()
+        conv.tool_view = ToolView()
         channel.conversation = conv
         full = conv.build_prompt(frozenset())
 
         plugin = CompactionPlugin(pm=agent.pm)
         await plugin.on_init(agent.pm, {"agent": {"compaction_fork_prompt": "Sum it up."}})
+        await plugin.on_start({})
         assert await plugin.resolve_compaction(channel=channel, conversation=conv, max_tokens=MAX_TOKENS)
         assert client.chat.call_args.args[0] == full[:7] + [{"role": "user", "content": "Sum it up."}]
         assert conv.messages[0]["content"].endswith("real fork")

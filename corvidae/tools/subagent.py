@@ -342,10 +342,9 @@ class SubagentPlugin(CorvidaePlugin):
         ]
 
         # Every call the subagent dispatches is offered to should_execute_tool
-        # through the Agent's check (#148). Duck-typed, as fork.py reaches the
-        # Agent; shortcut: a plugin manager with no Agent (hand-built tests)
-        # runs subagent calls unchecked; make it a dependency if another
-        # entry point appears.
+        # through the Agent's check (#148). Duck-typed; shortcut: a plugin
+        # manager with no Agent (hand-built tests) runs subagent calls
+        # unchecked; make it a dependency if another entry point appears.
         check = getattr(self.pm.get_plugin("agent"), "check_tool_call", None)
 
         async def work():

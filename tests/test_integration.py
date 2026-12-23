@@ -23,6 +23,7 @@ from corvidae.clock import Clock
 from corvidae.agent import Agent
 from corvidae.channel import Channel, ChannelConfig, ChannelRegistry
 from corvidae.compaction import CompactionPlugin
+from corvidae.fork_plugin import ForkPlugin
 from corvidae.hooks import (
     TransportPlugin,
     create_plugin_manager,
@@ -237,6 +238,9 @@ async def _build_harness(config: dict) -> IntegrationHarness:
     compaction_plugin = CompactionPlugin(pm=pm)
     pm.register(compaction_plugin, name="compaction")
 
+    fork_plugin = ForkPlugin()
+    pm.register(fork_plugin, name="fork")
+
     thinking_plugin = ThinkingPlugin(pm)
     pm.register(thinking_plugin, name="thinking")
 
@@ -252,6 +256,7 @@ async def _build_harness(config: dict) -> IntegrationHarness:
 
     # The harness broadcasts no on_init; the spill service reads its config there.
     await spill.on_init(pm=pm, config=config)
+    await fork_plugin.on_init(pm=pm, config=config)
 
     # Patch LLMClient so LLMPlugin.on_start() uses the mock instead of creating a real session.
     with patch("corvidae.llm_plugin.LLMClient", return_value=mock_client):
@@ -323,6 +328,8 @@ class TestGroupALifecycle:
 
         compaction_plugin = CompactionPlugin(pm)
         pm.register(compaction_plugin, name="compaction")
+
+        pm.register(ForkPlugin(), name="fork")
 
         thinking_plugin = ThinkingPlugin(pm)
         pm.register(thinking_plugin, name="thinking")
@@ -1383,6 +1390,9 @@ class TestGroupEErrorHandling:
         compaction_plugin = CompactionPlugin(pm=pm)
         pm.register(compaction_plugin, name="compaction")
 
+        fork_plugin = ForkPlugin()
+        pm.register(fork_plugin, name="fork")
+
         thinking_plugin = ThinkingPlugin(pm)
         pm.register(thinking_plugin, name="thinking")
 
@@ -1399,6 +1409,7 @@ class TestGroupEErrorHandling:
             raise RuntimeError("no task plugin")
 
         config = make_config()
+        await fork_plugin.on_init(pm=pm, config=config)
         with patch("corvidae.llm_plugin.LLMClient", return_value=mock_client):
             await pm.ahook.on_start(config=config)
             await agent_loop.on_start(config=config)

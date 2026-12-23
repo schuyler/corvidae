@@ -599,7 +599,7 @@ top of a logical operation and reset in a `finally`: the Agent turn loop
 (`stage="compaction"`, shadowing the turn), and the subagent work loop
 (`stage="subagent"`). Stages that can run as forks (compaction,
 consolidation, appraisal, critique) add `mode="fork"` (set by
-`Agent.fork`) or `mode="standalone"` around their own LLM call, and the
+`ForkPlugin.fork`) or `mode="standalone"` around their own LLM call, and the
 importance prior's rubric call — which `consolidation` makes when a reply gave
 no usable `importance` — adds `mode="rubric"`, so its row is not read as a
 legacy consolidation row with a NULL mode (#929); the mode lands in
@@ -620,7 +620,7 @@ id when it doesn't — catch-up consolidation is
 the key rather than assumed unique per trace: two runs sharing a trace id would
 otherwise share a queue, and nothing in the code makes that impossible.
 Five sites open a scope: the channel turn in
-`_process_queue_item`, `Agent.fork`, the subagent `work()`, the `fork_self` tool's
+`_process_queue_item`, `ForkPlugin.fork`, the subagent `work()`, the `fork_self` tool's
 `work()` and `MemoryPlugin._consolidate_range`; everything else inherits.
 `LLMClient.chat` with no key is a plugin bug, but the call is not refused:
 it runs under the synthetic key `unleased:<stage>`, so on a provider with
@@ -909,9 +909,10 @@ go together (PRD §3.5.3), for the global list too.
 - **Schemas are fixed per conversation.** When `Agent` initializes a
   channel's `ContextWindow` it resolves a `ToolView` (disabled set, tools
   dict, schema list) beside the system prompt and stores it as
-  `conv.tool_view`. Every turn and every `Agent.fork` of the channel sends
-  that same list object, so the prompt head is byte-identical across turns
-  (principle 2) and forks keep prefix parity (see [Forks](#forks)).
+  `conv.tool_view`. Every turn sends that same list object, so the prompt
+  head is byte-identical across turns (principle 2), and `ForkPlugin.fork`
+  sends the schemas of the window it renders, so forks keep prefix parity
+  (see [Forks](#forks)).
   `Agent` also implements `on_compaction` and re-resolves the view there.
   Compaction already rebuilds the KV cache, so this is the only point where
   a running conversation's schemas can change, with one exception: a
@@ -926,7 +927,9 @@ go together (PRD §3.5.3), for the global list too.
   reloaded `channels.<id>.tools.disabled` still waits for compaction). With
   no change nothing is rebuilt and the schema list stays the same object.
   The change costs one prefix-cache miss on that channel. Dispatch reads the
-  refreshed dict, so a removed tool is refused as unknown.
+  refreshed dict, so a removed tool is refused as unknown. A fork neither
+  refreshes nor writes the view: it sends the window's view as it stands
+  until the channel's next turn rebuilds it.
 - **Dispatch enforces.** Each tool task checks the name against
   `disabled_on(channel)` when it runs. That is the conversation view's set
   plus the live `Channel.disabled_tools`. A disabled call returns
@@ -2490,7 +2493,7 @@ pass through to the channel.
 
 `compaction.py` — implements the `resolve_compaction` hook to keep
 conversation history within the configured token budget. Registered as
-the `"compaction"` entry point. Declares `depends_on = {"llm"}`.
+the `"compaction"` entry point. Declares `depends_on = {"llm", "fork", "agent"}`.
 Logger name: `corvidae.compaction`.
 
 **ContextCompactPlugin** (`context_compact.py`) has been removed: superseded
@@ -2564,8 +2567,7 @@ default priority) returned non-None first. The caller does not use the return va
    down. `_fork_summary` raises `BackendUnreachable`, `resolve_compaction`
    records the failure cooldown and returns, and the turn's own retry loop
    waits for the backend (#400, PRD §3.1). If the view call raises or returns
-   nothing (logged at WARNING; `RuntimeError` when no Agent can render a
-   view), compaction declines and the over-budget fallback (#308) brings the
+   nothing (logged at WARNING), compaction declines and the over-budget fallback (#308) brings the
    window back within budget. The client is resolved when
    compaction runs (`get_dependency(pm, "llm", LLMPlugin).get_client("compaction")`,
    a `chat` stage, so `llm.stages.compaction`, else the default chat profile), not in `on_start`. `agent.compaction_prompt` and the standalone summarizer
@@ -2597,9 +2599,12 @@ LLM context window is exceeded.
 
 ## Forks
 
-`fork.py` plus `Agent.fork` — background processes run as branches of the
-main window (GitHub issue #51; plan of record `plans/forks.md`). On by
-default (#320): `agent.forks.enabled`.
+`ForkPlugin` (`fork_plugin.py`, entry point `fork`) and the pure pieces in
+`fork.py` — background processes run as branches of the main window (GitHub
+issue #51; plan of record `plans/forks.md`). On by default (#320):
+`agent.forks.enabled`. Compaction, memory, appraisal and critique depend on
+`fork`, so `plugins.disabled` cannot name it while any of them loads
+([configuration.md](configuration.md#plugins--enabling-and-disabling-plugins)).
 
 A **fork** renders the channel's window exactly as the main turn does, up
 to a cut, and appends one `user` instruction. The prompt is then a prefix of
@@ -2613,7 +2618,7 @@ fork_prompt = build_prompt(window[:cut]) + [{"role": "user", "content": instruct
 
 That render is the **rendered view** (PRD §3.8), `build_fork_prompt` in
 `fork.py`: the system prompt, a window, and one `user` instruction. A fork
-sends the live window to its stage's profile with the channel's tools. The **view
+sends its rendered window (the live one, or a snapshot's copy) to its stage's profile with that window's tools. The **view
 call** (`view_call`) sends the same kind of render to its stage's profile with
 no tools and no `tool_choice`, attributed `mode="standalone"`. It has two
 producers: compaction on a fork miss (the live window at the cut, sent as
@@ -2622,18 +2627,18 @@ the `compaction` stage) and memory catch-up (a window rebuilt from
 benefit: it is a cold prefill, on the slot of the stage's profile (the default chat
 profile's when the stage is unmapped).
 
-**View API (kernel, `corvidae.fork` and the Agent).** Cognition gets
+**View API (`ForkPlugin`).** Cognition gets
 everything channel-specific from one value, `ViewInputs` (`system_prompt`,
-`max_tokens` and `mid_role`), returned by `view_agent(pm).view_inputs(channel_id)`.
-`view_agent` is duck-typed like `fork_agent` but ignores `agent.forks`, so
-forks off still gets a view. `Agent.view_inputs` resolves a persisted channel
+`max_tokens`, `mid_role` and `fence_key`), returned by
+`ForkPlugin.view_inputs(channel_id)`. It ignores `agent.forks`, so
+forks off still gets a view. `view_inputs` resolves a persisted channel
 id with `resolve_persisted_channel` (the registry, then the owning
 transport's `resolve_channel`, then a bare channel; it raises `ChannelNotReady`
 when a transport cannot build the channel yet, so a Signal alias unresolved
 after a restart retries on the next trigger), then fills the system prompt
 (the live conversation's own, else `Agent.channel_system_prompt`: identity,
 blank line, register), the resolved `max_context_tokens` and the
-`mid_conversation_system_role` property. The conversation
+`mid_conversation_system_role` property and the agent's fence key. The conversation
 init block calls `channel_system_prompt` too, so the two can't drift.
 `persistence.view_rows` (the rows reload loads under a summary, or the
 whole history) and `decodable_summaries` (every summary row that decodes,
@@ -2641,13 +2646,13 @@ newest first) are shared by `resolve_conversation` and the catch-up builder.
 `view_call` raises `ForkRefused` on a reply with tool calls (structured or
 written out); transport errors propagate.
 
-**The kernel's stage records (#469).** Every `Agent.fork` call logs
+**The fork plugin's stage records (#469).** Every `ForkPlugin.fork` call logs
 `stage start` at entry and `stage done` when it returns or raises, each
 carrying `stage`, `channel`, `trace_id`, `seq` (a per-call counter on the
-agent, so a trace that forks several times under one stage — critique's lenses
+plugin, so a trace that forks several times under one stage — critique's lenses
 do — gives each call its own pair), and — on the done record — `duration_ms`
-and `ok`. They are kernel records, not stage plugin ones, so a stage that
-later refuses (`ForkRefused`) still has a start; the pair is what makes a
+and `ok`. They are the fork plugin's records (logger `corvidae.fork_plugin`), not
+stage plugin ones, so a stage that later refuses (`ForkRefused`) still has a start; the pair is what makes a
 stage's duration derivable from the log without a clock. A stage run
 beside the main turn also has `queue item start` / `queue item timing`, whose
 close carries an `outcome`: `ok` on the step-11 completion record,
@@ -2661,10 +2666,10 @@ computed before step 4, so the pair still spans the persistence and
 conversation build, and `buffered` is not an outcome any record carries
 (#469 round 4).
 
-**Prefix parity.** `Agent.fork(channel, instruction, *, stage, cut=None,
-extra_body=None, snapshot=None)` renders with exactly what step 7 of the agent loop uses:
-the channel's
-conversation tool schemas (`conv.tool_view.schemas`, per-channel since #149),
+**Prefix parity.** `ForkPlugin.fork(channel, instruction, *, stage, cut=None,
+extra_body=None, snapshot=None, max_tool_calls=0, yield_to_caller=None)` renders with exactly what step 7 of the agent loop uses:
+the rendered
+window's tool schemas (`conv.tool_view.schemas`, per-channel since #149),
 `build_prompt(pending_ids, mid_conversation_system_role)`, and the same
 runtime-override filter (`_llm_overrides`). Any difference in what reaches
 the template breaks the prefix and the cache with it. Only where the request
@@ -2672,11 +2677,12 @@ goes differs: `stage` is a required keyword, and the call goes to
 `LLMPlugin.get_client(stage)`, the client of the profile `llm.stages` maps
 that stage to (else the default chat profile). Its endpoint, model and
 `extra_body` are the stage profile's, not the main turn's.
-With no client for the stage, `Agent.fork` raises `ForkUnavailable`.
+With no client for the stage, `ForkPlugin.fork` raises `ForkUnavailable`.
 `snapshot` (a `WindowSnapshot` from `corvidae.fork.snapshot_window`, #628)
 renders that copy of the window and its pending ids instead of the live
 window; it is how compaction's consolidation forks after the turn, from the
-window as it stood before `replace_with_summary`. The copy holds the whole
+window as it stood before `replace_with_summary`; the copy carries that
+window's tool view, so a fork of it sends the schemas the window had. The copy holds the whole
 message list, since the pending-at-cut rule looks past the cut.
 
 Whether a fork hits the cache is therefore the operator's configuration,
@@ -2725,7 +2731,7 @@ channel's main turns.
 
 **Invariants.** A fork mutates nothing, persists nothing and fires no
 hooks. (A cognition stage that runs a fork may record it afterwards — the fork
-log — but that write belongs to the plugin's recorder, not to `Agent.fork`; see
+log — but that write belongs to the plugin's recorder, not to `ForkPlugin.fork`; see
 [cognition.md](cognition.md#the-fork-log-1204-1229).) With `max_tool_calls=0` (the default) it never dispatches tools: a
 reply carrying `tool_calls`, or a tool call written out as text
 (`<tool_call>`, a `<function…>` tag, a bare `{"name", "arguments"}`
@@ -2733,7 +2739,7 @@ object), raises `ForkRefused`.
 
 **Read-only tool calls (#1190).** With `max_tool_calls=N` above 0, a fork
 may call tools whose function declares `reads_only = True`
-(`corvidae.tool.declares_read_only`). It sends the channel's tool schemas
+(`corvidae.tool.declares_read_only`). It sends the window's tool schemas
 as before, so the prefix still matches, with `tool_choice: "auto"` while
 calls remain. On a reply with tool calls:
 
@@ -2741,7 +2747,7 @@ calls remain. On a reply with tool calls:
    is not a non-empty string or repeats an id seen earlier in the fork, or
    whose `function` lacks a string `name` and `arguments`, raises
    `ForkRefused`.
-2. Each call, in order, is looked up in the channel's tool view and checked
+2. Each call, in order, is looked up in the rendered window's tool view and checked
    against the live `disabled_on` list, as the main loop does.
    - A tool that is missing, disabled, or not declared read-only is not run;
      its result is a refusal naming it.
@@ -2769,7 +2775,7 @@ under the caller's stage. `lease_scope` wraps each request only. The
 `ForkResult.usage` is the last request's. No live window or
 no client for its stage raises `ForkUnavailable`.
 
-**Yielding to the caller (#1190).** `Agent.fork` takes a keyword-only
+**Yielding to the caller (#1190).** `ForkPlugin.fork` takes a keyword-only
 `yield_to_caller: Callable[[], Awaitable[None]] | None`, a cooperative yield:
 the loop awaits it after each tool round's results, before the next model
 request, outside `lease_scope`, and continues when it returns. It is never
@@ -2795,8 +2801,9 @@ compaction. A JSON parse failure names the failing phase
 (consolidation, appraisal, or critique) and includes up to 500 characters of
 the provider text in the `ValueError`.
 
-**Which process forks from where.** Plugins reach the Agent through
-`fork_agent(pm, stage)`, which returns it only when that stage is enabled.
+**Which process forks from where.** Compaction, memory, critique and
+appraisal list `fork` in `depends_on`, hold the plugin, and ask
+`fork_enabled(stage)` before forking; a false answer is a miss.
 Stage names are opaque to core (it never names cognition plugins).
 
 | Stage | Cut | Runs | On a miss |
@@ -2883,13 +2890,14 @@ messages.
 
 `ForkResult.model` is the model the fork request was sent with
 (`LLMClient.request_model` of the fork's body, so an `extra_body` override
-shows). `Agent.fork` always sets it, so it is None only when a
+shows). `ForkPlugin.fork` always sets it, so it is None only when a
 `ForkResult` is built without it. Consolidation stamps it on a fork record, together with
 `memory.consolidation_fork_prompt` plus the entry size sentence (`memory.entry_target_tokens`) but not the range sentence
 ([cognition.md](cognition.md#record-stamps)).
 
 **Configuration** (`agent.forks`, validated at startup and on reload by
-`validate_agent_config`):
+`validate_agent_config`; `ForkPlugin` parses it at `on_init` and again on
+`on_config_reload`):
 
 ```yaml
 agent:
@@ -3101,7 +3109,7 @@ doesn't name the stage: with no embedding profile the `embedding` stage gets
 no client and memory degrades to keyword search). An unregistered name
 raises `ValueError`, profile names such as `"main"` included.
 `resolve_profile(stage)` returns the profile name and `profile_config(stage)`
-the resolved settings (read-only; `Agent.fork` reads its `extra_body`).
+the resolved settings (read-only; `ForkPlugin.fork` reads its `extra_body`).
 `resolve_provider(stage)` returns the provider name the stage's profile uses
 (`None` for no profile) and `provider_config(name)` the provider block, `heads`
 included (`{}` for an unknown name or before `on_start`; read-only). `heads`
@@ -5566,8 +5574,8 @@ fixed hand-written order:
 The kernel's entry points (`[project.entry-points.corvidae]` in the root
 `pyproject.toml`): `persistence`, `jsonl_log`, `shell_tools`, `file_tools`,
 `web_tools`, `cli`, `irc`,
-`signal`, `discord`, `web`, `webhook`, `acp`, `task`, `subagent`, `mcp`, `llm`,
-`compaction`, `thinking`, `runtime_settings`, `tools`, `metrics`,
+`signal`, `discord`, `web`, `webhook`, `acp`, `task`, `subagent`, `fork_self`, `mcp`, `llm`,
+`compaction`, `fork`, `thinking`, `runtime_settings`, `tools`, `metrics`,
 `usage_log`, `metrics_jsonl`, `scheduler`, `agent`,
 `config_watcher`, `held`. The cognition extra adds `memory`, `memory_tools`,
 `funnel`, `trace`, `outcome_log`, `appraisal`, `critique`, `goals` and `silence` from
@@ -5687,15 +5695,17 @@ IRCPlugin           → "registry"    (ChannelRegistry)
 WebPlugin           → "registry"    (ChannelRegistry); looks up "agent" and "persistence" lazily
 AcpPlugin           → "registry"    (ChannelRegistry)
 SubagentPlugin      → "llm", "tools"
+ForkToolPlugin      → "llm", "tools", "agent"
 McpClientPlugin     → "clock"       (background reconnect loop)
-CompactionPlugin    → "llm"         (LLMPlugin); soft-uses "agent" for forks
+ForkPlugin          → "agent", "llm", "tools", "registry"
+CompactionPlugin    → "llm", "fork", "agent"
 ThinkingPlugin      → (none)
-MemoryPlugin        → "persistence", "llm", "clock", "trace", "registry"; soft-uses "agent" for forks  (cognition extra)
+MemoryPlugin        → "persistence", "llm", "clock", "trace", "registry", "fork"  (cognition extra)
 MemoryToolsPlugin   → "memory"      (MemoryPlugin)                                (cognition extra)
-CritiquePlugin      → "task", "llm", "trace", "held", "persistence"; soft-uses "agent" for forks                  (cognition extra)
+CritiquePlugin      → "task", "llm", "trace", "held", "persistence", "fork", "agent"  (cognition extra)
 TracePlugin         → none; optional "outcome_log" (startup warning only)          (cognition extra)
 OutcomeLogPlugin    → "persistence", "trace"                                      (cognition extra)
-AppraisalPlugin     → "persistence", "trace"; soft-uses "agent" for forks                  (cognition extra)
+AppraisalPlugin     → "persistence", "trace", "task", "held", "fork"  (cognition extra)
 SilencePlugin       → "trace"; declines are reported through it                  (cognition extra)
 HeartbeatPlugin     → "registry", "clock", "agent"; optional "persistence" (without it: ERROR, never beats); no hard dependency on "memory"  (cognition extra)
 CacheWarmPlugin     → "clock", "llm", "tools", "agent"; optional "persistence" (without it: ERROR, inert)  (cognition extra)
@@ -5711,13 +5721,14 @@ Plugins with `depends_on = set()` (declared but empty):
 `FunnelPlugin` (cognition extra) declares `"held"` and `"clock"`; it resolves
 them when it first needs them, not in `on_init`.
 
-"Soft-uses" means `fork_agent(pm, stage)` (`pm.get_plugin("agent")`,
-duck-typed): with the agent plugin absent or forks off, the live-window stages skip
-(compaction's view call needs the agent plugin too; without it the call
-fails and #308 applies).
+`ForkPlugin` is a hard dependency of compaction, memory, critique and
+appraisal, so a config that disables `fork` while any of them is loaded
+stops at startup, naming the dependent and `fork`. With forks off
+(`agent.forks`), the live-window stages skip and `fork` stays loaded.
 
 Transport plugins use `get_dependency(pm, "registry", ChannelRegistry)` in
-`on_start` to retrieve the shared `ChannelRegistry`. `SubagentPlugin` calls
+`on_start` to retrieve the shared `ChannelRegistry`. `ForkPlugin` does the same
+for `agent`, `llm`, `tools` and `registry`, and its callers for `fork`. `SubagentPlugin` calls
 `get_dependency(pm, "tools", ToolCollectionPlugin)` and
 `get_dependency(pm, "llm", LLMPlugin)` at tool-call time inside `_launch`.
 
@@ -5745,6 +5756,7 @@ corvidae/
 ├── thinking.py           # ThinkingPlugin, strip_thinking()
 ├── compaction.py         # CompactionPlugin
 ├── fork.py               # fork prompt builder, cut snap, agent.forks parser (#51)
+├── fork_plugin.py        # ForkPlugin (forks of a window, the view lookup)
 ├── task.py               # Task, TaskQueue, TaskPlugin
 ├── mcp_client.py         # McpClientPlugin (MCP server bridge)
 ├── main.py               # daemon entry point

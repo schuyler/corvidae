@@ -1,7 +1,7 @@
-"""Agent.view_inputs: everything channel-specific a background view needs,
+"""ForkPlugin.view_inputs: everything channel-specific a background view needs,
 in one value (#380, #388, I2, D3, D5, D17).
 
-A real Agent and registry; no LLM is involved.
+A real Agent, fork plugin and registry; no LLM request is made.
 """
 
 import pytest
@@ -9,7 +9,7 @@ import pytest
 from corvidae.channel import load_channel_config
 from corvidae.context import ContextWindow
 
-from helpers import build_plugin_and_channel
+from helpers import build_plugin_and_channel, recording_llm_plugin, start_fork_plugin
 
 IDENTITY = "AGENT IDENTITY"
 WIDE_REGISTER = "WIDE REGISTER"
@@ -19,7 +19,7 @@ WIDE_BUDGET = 777
 
 @pytest.mark.parametrize("case", ["registered", "after_restart", "live_conversation"])
 async def test_view_inputs(case):
-    """R1/I2: the Agent resolves the channel (live, or not yet in the
+    """R1/I2: the fork plugin resolves the channel (live, or not yet in the
     registry after a restart) and returns its system prompt and budget. A
     live conversation's own prompt wins (D17)."""
     agent, channel, db = await build_plugin_and_channel(agent_defaults={
@@ -52,7 +52,10 @@ async def test_view_inputs(case):
             # The configured identity changed since the conversation began.
             registry.agent_defaults["system_prompt"] = "NEW IDENTITY"
 
-        inputs = await agent.view_inputs(channel_id)
+        # The plugin depends on an LLM plugin; no request is made.
+        agent.pm.register(recording_llm_plugin(None), name="llm")
+        fork = await start_fork_plugin(agent)
+        inputs = await fork.view_inputs(channel_id)
 
         resolved_channel = registry.get(channel_id)
         if case == "live_conversation":

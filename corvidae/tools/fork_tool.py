@@ -1,7 +1,7 @@
 """The ``fork_self`` tool — a background task that is *me*, fresh and focused.
 
 Unlike the subagent (a blank-context task with a generic system prompt) and
-the view fork (``corvidae/fork.py``, a single no-tools KV-prefix call),
+the view fork (``corvidae/fork_plugin.py``, a KV-prefix call with at most a read-only tool loop),
 ``fork_self`` runs the multi-turn agent loop with **the agent's own system prompt**
 — my identity, standards, voice — in a **fresh** window (no history from the
 invoking channel), with my query as the first user turn and the full tool set.

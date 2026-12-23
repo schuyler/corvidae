@@ -12,7 +12,7 @@ from _optional_extras import optional_extra
 
 with optional_extra("corvidae_cognition"):
     from corvidae_cognition.appraisal import DEFAULT_STAGE2_FORK_PROMPT, STAGE2_EXTRA_BODY
-from helpers import FakeForkAgent, window_of
+from helpers import FakeForkAgent, use_fork, window_of
 
 from corvidae.fork import ForkRefused
 
@@ -24,11 +24,9 @@ FORK_JSON = json.dumps({"past_claims": [{"claim": "the heater failed before", "q
 async def _run(tmp_path, agent, window_rowids=(41, 42), rowid=41, config=None, overrides=None):
     """Run one stage-2 task for exchange "k"; returns (env, stored stage2)."""
     env = await build_env(tmp_path)
-    # build_env registers a default fork agent; swap in the case's agent (or
-    # none at all) so the case alone decides whether the stage can fork.
-    env.pm.unregister(name="agent")
-    if agent is not None:
-        env.pm.register(agent, name="agent")
+    # build_env registers a default fork plugin; swap in the case's so the
+    # case alone decides whether the stage can fork.
+    use_fork(env.appraisal, agent)
     env.channel.conversation = window_of(env.channel.id, list(window_rowids)) if window_rowids else None
     if config:
         new_config = {**env.appraisal.config, **config}
@@ -66,7 +64,6 @@ async def test_fork_used_when_exchange_is_in_window(tmp_path):
     (FakeForkAgent({"appraisal"}, text=FORK_JSON), (41, 42), None, "not recorded"),  # never persisted
     (FakeForkAgent({"appraisal"}, text=FORK_JSON), None, 41, "no live window"),
     (FakeForkAgent(set(), text=FORK_JSON), (41, 42), 41, "forks are not enabled for appraisal"),
-    (None, (41, 42), 41, "forks are not enabled for appraisal"),  # no agent plugin
     (FakeForkAgent({"appraisal"}, error=ForkRefused("tool call")), (41, 42), 41, "ForkRefused"),
     # A plain backend error, not a fork refusal: the HTTP 400 in #360 (#377).
     (FakeForkAgent({"appraisal"}, error=RuntimeError("400 model is not loaded")),
@@ -126,8 +123,7 @@ async def test_a_reply_with_no_recorded_row_skips_stage2(tmp_path, caplog):
     """A cut with no reply to cut at is a miss, not a fork of the whole window."""
     agent = FakeForkAgent({"appraisal"}, text=FORK_JSON)
     env = await build_env(tmp_path)
-    env.pm.unregister(name="agent")
-    env.pm.register(agent, name="agent")
+    use_fork(env.appraisal, agent)
     env.channel.conversation = window_of(env.channel.id, [41, 42])
     await env.appraisal.on_message_persisted(
         channel=env.channel, trace_id="k", rowid=41,

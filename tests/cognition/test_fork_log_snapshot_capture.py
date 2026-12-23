@@ -22,7 +22,7 @@ from _optional_extras import optional_extra
 
 with optional_extra("corvidae_cognition"):
     from corvidae_cognition.fork_log import digest_of
-from helpers import add_kernel_registry, window_of
+from helpers import add_kernel_registry, window_of, use_fork
 
 from .test_memory_consolidation import (
     EMBED_CONFIG,
@@ -52,8 +52,7 @@ async def _compaction_fork_blocked_on_the_gate(tmp_path):
     channel.conversation = window_of(channel.id, ids[:4], contents=SNAPSHOT_MESSAGES)
 
     agent = GatedForkAgent({"consolidation"}, text=REPLY)
-    memory.pm.unregister(name="agent")
-    memory.pm.register(agent, name="agent")
+    use_fork(memory, agent)
     await memory.wait_for_background_tasks()
 
     # Compaction fires: the fork is spawned in the background and blocks on the

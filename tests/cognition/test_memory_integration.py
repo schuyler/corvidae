@@ -96,9 +96,9 @@ async def build_stack(db_path):
     llm._clients["embedding"] = stub
     stub_llm_config(llm, CONFIG["llm"])
 
-    # A view-capable agent with forks off: a range outside the live window
+    # A fork plugin with forks off: a range outside the live window
     # is written from the rendered view on llm.main (#380, #388).
-    pm.register(FakeForkAgent(set()), name="agent")
+    pm.register(FakeForkAgent(set()), name="fork")
 
 
     # The held-text store admits what memory contributes (#1176).

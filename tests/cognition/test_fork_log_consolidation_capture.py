@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import aiosqlite
 import pytest
-from helpers import FakeForkAgent, add_kernel_registry, window_of
+from helpers import FakeForkAgent, add_kernel_registry, window_of, use_fork
 
 from .test_memory_consolidation import (
     EMBED_CONFIG,
@@ -43,10 +43,8 @@ async def _consolidate_one_window(tmp_path):
     ids = await seed_dialog(persistence, channel, DIALOG)
     channel.conversation = window_of(channel.id, ids, contents=[c for _, c in DIALOG])
     agent = FakeForkAgent({"consolidation"}, text=FORK_JSON)
-    # the builder registers a forks-off agent; swap in one that can fork
-    if memory.pm.get_plugin("agent") is not None:
-        memory.pm.unregister(name="agent")
-    memory.pm.register(agent, name="agent")
+    # the builder registers a forks-off fork plugin; swap in one that can fork
+    use_fork(memory, agent)
 
     await memory._consolidate_range(channel.id, ids[-1], "idle")
     await memory.wait_for_background_tasks()

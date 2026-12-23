@@ -11,8 +11,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from corvidae.compaction import CompactionPlugin
 from corvidae.context import ContextWindow, MessageType
+from helpers import started_compaction
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "death_spiral_compaction.json"
 
@@ -185,7 +185,7 @@ class TestDeathSpiralCompaction:
         so the agent's own view carries it forward (the prior_summaries split is gone).
         """
         conv = self._build_death_spiral_conversation()
-        plugin = CompactionPlugin(pm=None)
+        plugin = await started_compaction()
         channel = _make_channel()
 
         captured_prefix: list[dict] = []
@@ -226,7 +226,7 @@ class TestDeathSpiralCompaction:
         summary in the rendered prefix ensures user instructions are preserved.
         """
         conv = self._build_death_spiral_conversation()
-        plugin = CompactionPlugin(pm=None)
+        plugin = await started_compaction()
         channel = _make_channel()
 
         async def mock_view_summary(channel, conversation, cut):
@@ -274,7 +274,7 @@ class TestFirstCompactionAgainstFixture:
             tagged["_message_type"] = MessageType.MESSAGE
             conv.messages.append(tagged)
 
-        plugin = CompactionPlugin(pm=None)
+        plugin = await started_compaction()
         channel = _make_channel()
 
         captured_prefix: list[dict] | None = None

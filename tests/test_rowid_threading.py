@@ -24,7 +24,7 @@ from corvidae.context import ContextWindow, MessageType
 from corvidae.hooks import resolve_single_result
 from corvidae.persistence import PersistencePlugin, init_db
 
-from helpers import build_plugin_and_channel, drain, attach_store
+from helpers import FakeForkAgent, build_plugin_and_channel, drain, attach_store
 from llm_response_fixtures import _make_text_response
 
 
@@ -190,6 +190,7 @@ class TestCompactionCarriesCompactedIds:
     async def test_on_compaction_receives_compacted_ids(self):
         """Compaction fires on_compaction with the ids of exactly the removed messages."""
         plugin = CompactionPlugin()
+        plugin._fork = FakeForkAgent(set())
         plugin.pm = MagicMock()
         plugin.pm.ahook.on_compaction = AsyncMock()
         # Both compaction hooks are awaited now that the guard is gone (#1097).
@@ -220,16 +221,16 @@ class TestCompactionCarriesCompactedIds:
         from corvidae.fork import ForkRefused
         from corvidae.hooks import create_plugin_manager
 
-        from helpers import FakeForkAgent, RecordingClient, recording_llm_plugin
+        from helpers import RecordingClient, recording_llm_plugin, start_with_fork
 
         # A real pm holding a failing-fork agent and a recording main client.
         pm = create_plugin_manager()
         main = RecordingClient("a summary")
         pm.register(recording_llm_plugin(main), name="llm")
-        pm.register(
-            FakeForkAgent({"compaction"}, error=ForkRefused("tool call")), name="agent"
-        )
         plugin = CompactionPlugin(pm=pm)
+        await start_with_fork(
+            plugin, FakeForkAgent({"compaction"}, error=ForkRefused("tool call"))
+        )
         plugin._min_messages = 2
         plugin._compaction_threshold = 0.0
         plugin._compaction_retention = 0.0

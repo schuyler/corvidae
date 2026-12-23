@@ -25,7 +25,7 @@ from corvidae.tool_policy import disabled_on, expand_disabled
 
 from helpers import (
     KERNEL_LLM_STAGES, build_plugin_and_channel, drain, drain_task_queue,
-    recording_llm_plugin, stub_llm_config,
+    recording_llm_plugin, start_fork_plugin, stub_llm_config,
 )
 from llm_response_fixtures import _make_text_response, _make_tool_call, _make_tool_call_response
 
@@ -249,7 +249,8 @@ class TestChannelSchemas:
             await drain(plugin, channel)
             turn_tools = client.chat.call_args_list[0].kwargs["tools"]
 
-            await plugin.fork(channel, "summarize", stage="compaction")
+            fork = await start_fork_plugin(plugin)
+            await fork.fork(channel, "summarize", stage="compaction")
             fork_tools = client.chat.call_args_list[1].kwargs["tools"]
             assert json.dumps(fork_tools) == json.dumps(turn_tools)
         finally:

@@ -92,7 +92,9 @@ from typing import Any, Callable
 from corvidae.attribution import reset_attribution, set_attribution
 from corvidae.persistence import PersistencePlugin
 from corvidae_cognition.fork_log import ForkRecorder, prompt_sha256
-from corvidae.fork import fork_agent, quote, window_db_ids
+from corvidae.agent import Agent
+from corvidae.fork import quote, window_db_ids
+from corvidae.fork_plugin import ForkPlugin
 from corvidae.held import HeldContext
 from corvidae.hooks import CorvidaePlugin, get_dependency, hookimpl, hookspec
 from corvidae.persistence import decode_message_row
@@ -822,7 +824,7 @@ class CritiqueSpec:
         (the retention root). The exchange quote and the reply format follow
         the sections and are not passed, so an implementer returns a section,
         not a whole prompt. It runs before the containment check and
-        ``agent.fork``. ``lens_name`` names the lens the section belongs to.
+        ``ForkPlugin.fork``. ``lens_name`` names the lens the section belongs to.
 
         Resolution: ``firstresult`` over a trylast seed (CritiquePlugin's
         own implementation) that returns ``instruction`` unchanged. A plain
@@ -851,7 +853,7 @@ class CritiquePlugin(CorvidaePlugin):
     """
 
     # trace owns the hook critique reports its outcomes on (#1179).
-    depends_on = frozenset({"task", "llm", "trace", "held", "persistence"})
+    depends_on = frozenset({"task", "llm", "trace", "held", "persistence", "fork", "agent"})
     optional_depends_on = frozenset({"appraisal"})
     # Owns the on_critique_init hook; its implementers add lenses at startup.
     hookspecs = CritiqueSpec
@@ -1238,6 +1240,8 @@ class CritiquePlugin(CorvidaePlugin):
         AppraisalPlugin the provenance check is off and one INFO line says
         lenses are sampled at ``critique.fallback_rate`` instead.
         """
+        self._fork = get_dependency(self.pm, "fork", ForkPlugin)
+        self._agent = get_dependency(self.pm, "agent", Agent)
         # The one presence check: critique acts through the hooks when
         # appraisal is registered and samples lenses itself when it is not.
         self._appraisal = self.pm.has_plugin("appraisal") if hasattr(self, "pm") else False
@@ -1747,7 +1751,7 @@ class CritiquePlugin(CorvidaePlugin):
             reset_attribution(token)
 
     def _provenance_fork(self, channel, trace_id):
-        """``(agent, cut)`` for the provenance fork, or the reason it can't run.
+        """``(fork plugin, cut)`` for the provenance fork, or the reason it can't run.
 
         ``cut`` ends the fork's prefix at the exchange's final reply, so
         later rows (unsent markers, a later turn) are absent. It isn't
@@ -1755,8 +1759,7 @@ class CritiquePlugin(CorvidaePlugin):
         a call whose result arrived after the reply rendered as a
         placeholder when the agent wrote it too.
         """
-        agent = fork_agent(self.pm if hasattr(self, "pm") else None, "critique")
-        if agent is None:
+        if not self._fork.fork_enabled("critique"):
             return "forks are not enabled for critique"
         conv = getattr(channel, "conversation", None)
         if conv is None:
@@ -1768,7 +1771,7 @@ class CritiquePlugin(CorvidaePlugin):
             return "the window was compacted after the reply"
         for index, message in enumerate(conv.messages):
             if message.get("_db_id") == rowid:
-                return agent, index + 1
+                return self._fork, index + 1
         return "the reply is not in the window"
 
     def _skip_provenance(self, channel, trace_id, reason, **kwargs) -> None:
@@ -1786,7 +1789,7 @@ class CritiquePlugin(CorvidaePlugin):
 
         Fork-only: a miss, before or after the evidence is gathered, skips
         the check with a warning and records no outcome. The fork's
-        containment is re-checked after the last await, and Agent.fork
+        containment is re-checked after the last await, and ForkPlugin.fork
         renders the prompt before its own first await, so the check and the
         render see the same window.
 
@@ -1815,12 +1818,12 @@ class CritiquePlugin(CorvidaePlugin):
         if isinstance(target, str):
             self._skip_provenance(channel, trace_id, target)
             return
-        agent, cut = target
+        fork, cut = target
         token = set_attribution(
             stage="critique", channel_id=channel.id, trace_id=trace_id
         )
         try:
-            result = await agent.fork(
+            result = await fork.fork(
                 channel, instruction, stage="critique", cut=cut,
                 extra_body=provenance_extra_body(len(evidence)))
             await self._record_fork(
@@ -2172,13 +2175,12 @@ class CritiquePlugin(CorvidaePlugin):
         )
 
     def _fork_target(self, channel, trace_id):
-        """The Agent to fork through, or a reason string when the lens must skip.
+        """The fork plugin to fork through, or a reason string when the lens must skip.
 
         A reason when the channel has no live window, the exchange's
         originating row was not recorded, or it has left the window.
         """
-        agent = fork_agent(self.pm if hasattr(self, "pm") else None, "critique")
-        if agent is None:
+        if not self._fork.fork_enabled("critique"):
             return FORKS_OFF_REASON
         rowid = self._originating_rowid.get(trace_id)
         conv = getattr(channel, "conversation", None)
@@ -2188,7 +2190,7 @@ class CritiquePlugin(CorvidaePlugin):
             return "no live window"
         if rowid not in window_db_ids(conv.messages):
             return "the exchange is not in the window"
-        return agent
+        return self._fork
 
     def _bound(self, key: str) -> Any:
         """The value of static fork bound ``key`` (``FORK_BOUND_KEYS``).
@@ -2210,9 +2212,9 @@ class CritiquePlugin(CorvidaePlugin):
         )
         return default
 
-    async def _wait_quiet(self, agent, channel) -> None:
+    async def _wait_quiet(self, channel) -> None:
         """Return once no user message waits on ``channel`` (polling)."""
-        while agent.waiting_messages().get(channel.id):
+        while self._agent.waiting_messages().get(channel.id):
             await asyncio.sleep(YIELD_POLL_SECONDS)
 
     @staticmethod
@@ -2254,12 +2256,11 @@ class CritiquePlugin(CorvidaePlugin):
         channel compacts meanwhile. ``critique.fork_timeout`` bounds all of it.
 
         Containment is checked after the last await that builds the
-        instruction; Agent.fork renders the prompt before its own first await,
+        instruction; ForkPlugin.fork renders the prompt before its own first await,
         so the check and the render see the same window.
         """
         # Forks may be switched off between exchanges (a config reload).
-        agent = fork_agent(self.pm if hasattr(self, "pm") else None, "critique")
-        if agent is None:
+        if not self._fork.fork_enabled("critique"):
             for lens in lenses:
                 self._skip_lens(channel, lens, trace_id, FORKS_OFF_REASON)
             return None
@@ -2292,7 +2293,7 @@ class CritiquePlugin(CorvidaePlugin):
             started = loop.time()
             async with asyncio.timeout(timeout) as deadline:
                 if idle:
-                    await self._wait_quiet(agent, channel)
+                    await self._wait_quiet(channel)
                 forking = True
                 sections = [await self._lens_section(channel, lens, trace_id) for lens in lenses]
                 if idle:
@@ -2315,7 +2316,7 @@ class CritiquePlugin(CorvidaePlugin):
                     for lens in lenses:
                         self._skip_lens(channel, lens, trace_id, target)
                     return None
-                agent, cut = target if idle else (target, None)
+                fork, cut = target if idle else (target, None)
                 epoch = self._compactions.get(channel.id, 0)
 
                 # The key of the prompt about to be dispatched, read here and not
@@ -2327,11 +2328,11 @@ class CritiquePlugin(CorvidaePlugin):
                 async def stay_quiet() -> None:
                     """Between rounds: wait out a waiting message, then stop
                     the fork if the channel compacted since it started."""
-                    await self._wait_quiet(agent, channel)
+                    await self._wait_quiet(channel)
                     if self._compactions.get(channel.id, 0) != epoch:
                         raise _ForkStale
 
-                result = await agent.fork(
+                result = await fork.fork(
                     channel, instruction, stage="critique", cut=cut,
                     extra_body=None if cap > 0 else reply_extra_body(lenses),
                     max_tool_calls=cap,

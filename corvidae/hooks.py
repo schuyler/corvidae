@@ -1745,9 +1745,9 @@ class AgentSpec:
         CompactionPlugin after the summary succeeded and before
         replace_with_summary, so the window still holds every message about
         to be dropped and the server still holds their rendered prefix. A
-        plugin that wants a fork over that prefix runs it here, with
-        ``Agent.fork(channel, instruction, stage=stage, cut=cut)`` (GitHub
-        issue #51).
+        plugin that wants a fork over that prefix runs it here, with the
+        fork plugin's ``fork(channel, instruction, stage=stage, cut=cut)``
+        (GitHub issue #51).
         Failures are logged and never block compaction.
 
         Args:

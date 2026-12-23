@@ -5,6 +5,7 @@ Red phase: every test fails at collection with
 because corvidae_cognition/goals.py does not exist yet.
 """
 
+from helpers import add_kernel_fork
 import asyncio
 import hashlib
 import json
@@ -102,6 +103,7 @@ async def env(tmp_path, monkeypatch):
     clock = install_kernel_clock(pm)
 
 
+    add_kernel_fork(pm)
     memory = MemoryPlugin()
     pm.register(memory, name="memory")
     await memory.on_init(pm=pm, config=CONFIG)
