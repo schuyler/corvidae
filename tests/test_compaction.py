@@ -440,3 +440,157 @@ class TestARaisingSiblingDoesNotStopCompaction:
         summary = [m for m in conv.messages if "still compacted" in (m.get("content") or "")]
         assert summary, conv.messages
         assert "raising" in caplog.text
+
+
+class TestSummaryFingerprint:
+    """corvidae#1485: every non-empty generated summary leaves a fingerprint
+    (chars, sha256, head) in the runtime log, so a post-compaction belief
+    about what it said is a read rather than an inference. The summary text
+    itself stays recoverable — persistence writes every successful summary to
+    message_log as a `summary` row — the fingerprint is an instrument, not
+    the only copy."""
+
+    async def test_fingerprint_logged_after_summary_generation(self, caplog):
+        import hashlib
+        import logging
+
+        from corvidae.compaction import CompactionPlugin
+
+        plugin = CompactionPlugin(pm=None)
+        channel = _make_channel()
+        conv = ContextWindow("chan1")
+        conv.system_prompt = ""
+        conv.messages = [{"role": "user", "content": "a" * 35} for _ in range(10)]
+
+        summary_text = "summary " * 60
+        with caplog.at_level(logging.INFO, logger="corvidae"):
+            with patch.object(
+                plugin, "_view_summary", AsyncMock(return_value=summary_text)
+            ):
+                compacted = await plugin.resolve_compaction(
+                    channel=channel, conversation=conv, max_tokens=50
+                )
+
+        assert compacted is True
+        records = [
+            r for r in caplog.records
+            if r.getMessage() == "compaction summary fingerprint"
+        ]
+        assert len(records) == 1
+        rec = records[0]
+        assert rec.levelno == logging.INFO
+        assert rec.summary_chars == len(summary_text)
+        assert rec.summary_sha256 == hashlib.sha256(
+            summary_text.encode(errors="surrogatepass")
+        ).hexdigest()
+        assert rec.summary_head == summary_text[:200]
+        assert rec.channel_id == conv.channel_id
+
+    async def test_no_fingerprint_when_summary_empty(self, caplog):
+        import logging
+
+        from corvidae.compaction import CompactionPlugin
+
+        plugin = CompactionPlugin(pm=None)
+        conv = ContextWindow("chan1")
+        conv.system_prompt = ""
+        conv.messages = [{"role": "user", "content": "a" * 35} for _ in range(10)]
+
+        with caplog.at_level(logging.INFO, logger="corvidae"):
+            with patch.object(
+                plugin, "_view_summary", AsyncMock(return_value="   ")
+            ):
+                compacted = await plugin.resolve_compaction(
+                    channel=_make_channel(), conversation=conv, max_tokens=50
+                )
+
+        assert compacted is None
+        assert not any(
+            r.getMessage() == "compaction summary fingerprint" for r in caplog.records
+        )
+
+    async def test_fingerprint_survives_a_lone_surrogate(self, caplog):
+        # A lone surrogate (JSON "\ud83d") can arrive from the LLM wire. A
+        # plain .encode() raises UnicodeEncodeError at the hash line — after
+        # the summary call and outside the try block — so the cooldown is
+        # never set and fit_to_budget then drops the oldest rows with no
+        # summary. The hash must encode with surrogatepass.
+        import hashlib
+        import logging
+
+        from corvidae.compaction import CompactionPlugin
+
+        plugin = CompactionPlugin(pm=None)
+        channel = _make_channel()
+        conv = ContextWindow("chan1")
+        conv.system_prompt = ""
+        conv.messages = [{"role": "user", "content": "a" * 35} for _ in range(10)]
+
+        summary_text = "emoji probe \ud83d lone surrogate tail"
+        with caplog.at_level(logging.INFO, logger="corvidae"):
+            with patch.object(
+                plugin, "_view_summary", AsyncMock(return_value=summary_text)
+            ):
+                compacted = await plugin.resolve_compaction(
+                    channel=channel, conversation=conv, max_tokens=50
+                )
+
+        assert compacted is True
+        records = [
+            r for r in caplog.records
+            if r.getMessage() == "compaction summary fingerprint"
+        ]
+        assert len(records) == 1
+        rec = records[0]
+        assert rec.summary_sha256 == hashlib.sha256(
+            summary_text.encode(errors="surrogatepass")
+        ).hexdigest()
+        assert rec.summary_chars == len(summary_text)
+        # The stated harm was "the cooldown is never set" — pin it. Success
+        # records the message count and clears any failure cooldown
+        # (compaction.py, the block after replace_with_summary).
+        assert conv.channel_id in plugin._last_compaction_msg_count
+        assert conv.channel_id not in plugin._last_failed_compaction
+
+    async def test_fingerprint_line_lands_with_the_surrogate_escaped(self, tmp_path):
+        # The write side, deployment-accurate: StructuredFormatter renders
+        # extras with repr(), which escapes a lone surrogate to the literal
+        # "\ud83d" text — so the strict UTF-8 file handler writes the line
+        # instead of dropping it (probe 00:05 PST), and the fingerprint
+        # survives precisely for the anomalous summary.
+        import logging
+
+        from corvidae.compaction import CompactionPlugin
+        from corvidae.logging import StructuredFormatter
+
+        plugin = CompactionPlugin(pm=None)
+        conv = ContextWindow("chan1")
+        conv.system_prompt = ""
+        conv.messages = [{"role": "user", "content": "a" * 35} for _ in range(10)]
+        log_path = tmp_path / "runtime.log"
+        lg = logging.getLogger("corvidae.compaction")
+        handler = logging.FileHandler(log_path, encoding="utf-8")
+        handler.setFormatter(StructuredFormatter("%(message)s"))
+        lg.addHandler(handler)
+        old_level = lg.level
+        lg.setLevel(logging.INFO)
+        try:
+            summary_text = "emoji probe \ud83d lone surrogate tail"
+            with patch.object(
+                plugin, "_view_summary", AsyncMock(return_value=summary_text)
+            ):
+                compacted = await plugin.resolve_compaction(
+                    channel=_make_channel(), conversation=conv, max_tokens=50
+                )
+            assert compacted is True
+        finally:
+            lg.removeHandler(handler)
+            handler.close()
+            lg.setLevel(old_level)
+        # surrogatepass on the read: a strict read would raise before the
+        # assertion could catch a regression that writes a raw surrogate —
+        # this way the assertion is the detector.
+        content = log_path.read_text(encoding="utf-8", errors="surrogatepass")
+        assert "compaction summary fingerprint" in content
+        assert "\\ud83d" in content    # the escaped form
+        assert "\ud83d" not in content  # no raw surrogate reached the file
