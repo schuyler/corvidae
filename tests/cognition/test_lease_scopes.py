@@ -27,7 +27,7 @@ with optional_extra("corvidae_cognition"):
     from corvidae_cognition.memory import DEFAULT_CONSOLIDATION_FORK_PROMPT, MemoryPlugin
     from corvidae_cognition.outcome_log import OutcomeLogPlugin
 from fake_clock import install_kernel_clock
-from helpers import build_plugin_and_channel, start_fork_plugin, window_of
+from helpers import add_kernel_held, build_plugin_and_channel, start_fork_plugin, window_of
 from test_lease_scopes import ScriptedSession, loud_unleased_records, usage_rows
 
 from corvidae.attribution import reset_attribution, set_attribution
@@ -111,6 +111,8 @@ async def env(tmp_path, monkeypatch: pytest.MonkeyPatch):
     pm = plugin.pm
     # memory's on_start resolves the kernel clock (#1180).
     install_kernel_clock(pm)
+    # Memory contributes through held and critique hands it verdicts.
+    await add_kernel_held(pm)
     config = {
         **EMBED_CONFIG,
         "daemon": {"session_db": db_path},

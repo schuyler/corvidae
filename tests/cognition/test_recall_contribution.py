@@ -1,21 +1,15 @@
-"""RED tests for #1176: recall sources contribute through ``before_compose``.
+"""Recall sources contribute through ``before_held_compose`` (#1176).
 
-Spec: the #1176 design doc in PR #1212's history, section 6 (callers,
-RecallSourceMixin) and requirements R2.3, R3.1. ``on_funnel_ingest`` and its
-promise go; the mixin's ``before_compose`` awaits the search itself (the
-gather's allowance bounds the turn's wait) and returns
+The mixin's ``before_held_compose`` awaits the search itself (the gather's
+allowance bounds the turn's wait) and returns
 ``Contribution(source=<source_name>, entries=<rendered hits>)``, or ``None``
 when the gate says this is not a user turn. Markdown recall inherits it.
 
-Criterion covered: R1 (this file's id; the cognition criteria list calls it R1).
-
-Equivalence note: the kernel's gather calls ``before_compose`` on each
+Equivalence note: ``held``'s gather calls ``before_held_compose`` on each
 implementation with ``channel``, ``trace_id`` and ``annotations`` keywords and
 reads the answer. These tests make that call on the real mixin and the real
 markdown plugin with a window shaped as the loop leaves it (a plain user
-message at the tail), so the source cannot tell them from the kernel.
-
-``corvidae.held`` does not exist yet, so it is imported on use.
+message at the tail), so the source cannot tell them from ``held``.
 """
 
 import inspect
@@ -38,7 +32,6 @@ from corvidae.persistence import PersistencePlugin, init_db
 
 
 def held_mod() -> Any:
-    # Imported on use: corvidae.held is written in Green.
     import corvidae.held as held
 
     return held
@@ -90,9 +83,9 @@ async def make_fake() -> SimpleNamespace:
 
 
 async def compose(env: SimpleNamespace) -> Any:
-    # The kernel's before_compose call for the window as it now stands.
+    # ``held``'s before_held_compose call for the window as it now stands.
     return await maybe_await(
-        env.source.before_compose(channel=env.channel, trace_id="trace-1", annotations={})
+        env.source.before_held_compose(channel=env.channel, trace_id="trace-1", annotations={})
     )
 
 
@@ -125,7 +118,7 @@ def write_folder(root: Path, files: dict[str, str]) -> None:
 
 
 class TestMarkdownRecall:
-    """R1: markdown_recall works through the mixin's before_compose."""
+    """R1: markdown_recall works through the mixin's before_held_compose."""
 
     async def test_hit_from_the_folder_is_contributed_under_its_source_name(self, tmp_path):
         root = tmp_path / "notes"
@@ -152,7 +145,7 @@ class TestMarkdownRecall:
             channel.conversation = ContextWindow(channel.id)
             channel.conversation.append({"role": "user", "content": "waterfall spectrum"})
             contribution = await maybe_await(
-                source.before_compose(channel=channel, trace_id="trace-1", annotations={})
+                source.before_held_compose(channel=channel, trace_id="trace-1", annotations={})
             )
             assert contribution is not None
             assert contribution.source == "markdown_recall"

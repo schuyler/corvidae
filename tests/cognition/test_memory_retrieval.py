@@ -1,6 +1,6 @@
 """Tests for the retrieval read path (Phase 1a WP1a.7, bootstrap-mapping §3.1).
 
-before_compose embeds the inbound user text, scores vec-KNN candidates
+before_held_compose embeds the inbound user text, scores vec-KNN candidates
 by similarity × recency decay, annotates relevance bands, admits the
 winners through the funnel, bumps access stats for what was admitted, and
 persists a retrieval_log row. Encoder failure degrades to FTS5.

@@ -125,8 +125,10 @@ class PreSendHold:
     def on_turn(self, channel, trace_id: str | None, annotations: dict) -> None:
         """Note which turn is running (``before_agent_turn``).
 
-        Invariant: ``before_agent_turn`` runs before every admit in the same
-        queue item, so the turn recorded here is the turn ``on_admitted`` sees.
+        Invariant: what a ``before_agent_turn`` implementation does before its
+        first suspension has happened by the time any ``on_held_admitted``
+        implementation runs, so the turn recorded here is the turn
+        ``on_admitted`` sees. Keep this method free of awaits.
         """
         revision = self._revisions.get(channel.id)
         if revision is None:
@@ -210,7 +212,6 @@ class PreSendHold:
                 channel, pending.origin, SOURCE, pending.objections,
                 stub_text=(REVISION_STUB_WITH_DECLINE
                            if self._decline_available(channel) else REVISION_STUB_REVISE_ONLY),
-                stub_text_wins=True,
             )
         except Exception:
             logger.warning(

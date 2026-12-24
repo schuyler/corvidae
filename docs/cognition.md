@@ -31,7 +31,7 @@ CI proves that path: the `cognition-fts` job installs cognition without
 |---|---|---|
 | `MemoryPlugin` | `memory` | Consolidates conversation (at turn ends, on idle, and at compaction) into durable memories and retrieves them into context; owns `sqlite-vec` |
 | `MemoryToolsPlugin` | `memory_tools` | `search_memory`, `search_transcripts` and `recall_raw` tools for the model |
-| `FunnelPlugin` | `funnel` | The admission policy for held text: dedupes it against the window, budgets it per source and drops it past a TTL (the kernel's `held` store frames and appends it); gives the agent `ponder`, a wait of at most 5 s for in-flight recall |
+| `FunnelPlugin` | `funnel` | The admission policy for held text: dedupes it against the window, budgets it per source and drops it past a TTL (the `held` store frames and appends it); gives the agent `ponder`, a wait of at most 5 s for in-flight recall |
 | `AppraisalPlugin` | `appraisal` | Appraises each exchange once the agent has answered, in a fork of the window: the reply's claims about the past and the critique vector |
 | `CritiquePlugin` | `critique` | Reviews the agent's replies after the fact through the stylistic lenses (predictive, constrained, adversarial; every lens chosen for an exchange runs in one fork of the window, which is skipped with a warning on a miss), the retention lens when a knowledge base root is known (`critique.retention.root`, else markdown_recall's root), the proactivity lens (permission asked for something the agent owns, #1126), the provenance check, and the lenses other plugins contribute through `on_critique_init` |
 | `GoalsPlugin` | `goals` | The agent's open goals: three tools to add, update and retire them, and a list of the open ones in every heartbeat beat |
@@ -352,7 +352,7 @@ forks run under the channel id. The key lands in `usage_log.lease_key`.
 Why retrieved memories come back vague, and what we propose to do about
 it, is written up in [memory-retrieval-fidelity.md](memory-retrieval-fidelity.md).
 
-Retrieval runs in `before_compose` (#1176), under the channel's check allowance,
+Retrieval runs in `before_held_compose` (#1176), under the channel's check allowance,
 when the window's last non-CONTEXT row is a plain user MESSAGE (CONTEXT rows
 below it, such as a timestamp stamped by `before_agent_turn`, are looked
 through; notification-triggered turns skip retrieval entirely). Memory returns
@@ -432,7 +432,7 @@ over-fetch and the channel's in-window count, and reads only the nearest
 rows. A KNN failure for any other reason logs `retrieval KNN query failed;
 degrading to FTS5`, separate from the embedding warning, so the operator is
 not sent to the embed server for a fault in the query — and a degraded query
-ranks the FTS rows by the decayed score, never through the hybrid fusion. Only `before_compose` passes it; `scripts/eval_memory.py`
+ranks the FTS rows by the decayed score, never through the hybrid fusion. Only `before_held_compose` passes it; `scripts/eval_memory.py`
 and `search_memory` see everything. It is not a scope: other channels'
 records, and this channel's once their rows leave the window, are
 retrieved normally. Known limit: the bound assumes the window is a
@@ -483,8 +483,8 @@ computed), which is what the z thresholds are refitted from; the starting
 values rest on six probes. The `(age)` shown always runs from
 `created_at`. Winners enter the window as `(age, memory <id>) summary`
 lines, or `[marginal] (age, memory <id>) summary` for a moderate record,
-through the kernel's held-text store — never by direct CONTEXT append: memory's
-`before_compose` returns them as a `Contribution` (source `memory`) and the
+through the held-text store — never by direct CONTEXT append: memory's
+`before_held_compose` returns them as a `Contribution` (source `memory`) and the
 store frames and appends them. The id is
 the record's `memory.id`, the one `recall_raw` takes; its tool description
 says where ids appear, so a model shown a memory can replay its dialog
@@ -585,7 +585,7 @@ in-window record the keyword query matches, found with one extra
 count but no `excluded_in_window` rows, and the count is not limited to
 records that would have made the top k.
 
-Only passive retrieval (`before_compose`) logs; the records are written from `on_held_admitted`. A direct `retrieve()`
+Only passive retrieval (`before_held_compose`) logs; the records are written from `on_held_admitted`. A direct `retrieve()`
 or `_retrieve_pool()` call (`scripts/eval_memory.py`) and `search_memory`
 write no `retrieval_log` rows. There is
 no `filtered` outcome: superseded and demoted records have no
@@ -674,7 +674,7 @@ What it does:
   nothing, so what the gate does admit is counted as false admits, split by
   the band that showed it — `strong` is shown bare, `moderate` as
   `[marginal]`. Recall@k and MRR stay `null` for it. The gate is the
-  daemon's own, `admitted_candidates`, shared with `before_compose`, so
+  daemon's own, `admitted_candidates`, shared with `before_held_compose`, so
   a threshold fitted from these counts is the one the daemon applies: on
   the degraded path the top k is admitted ungated, otherwise every
   candidate above the weak band. A negative probe whose pool degraded is
@@ -1000,7 +1000,7 @@ architecture.
 ### FunnelPlugin
 
 `funnel.py` — the admission policy for held text. Entry point name:
-`"funnel"`. The kernel's `held` store (`corvidae/held.py`) holds text for a
+`"funnel"`. The `held` store (`corvidae/held.py`) holds text for a
 channel's next turn, frames it as data and appends it, and the funnel decides
 *what* of the held text a turn admits. It implements
 `transform_held_admission`, which the store calls once per admitting turn with
@@ -1037,15 +1037,13 @@ to raise. A budget skip on a contribution (a batch offered at one turn only) is
 a drop; on a pushed batch (`hold`, `hold_and_wake`, a late check) the entry is
 left unlisted, so the store keeps it for a later turn.
 
-The kernel, not the funnel, does the rest: it frames every admitted batch in
+The `held` plugin, not the funnel, does the rest: it frames every admitted batch in
 the data-not-instructions wrapper with a source label (so disabling the funnel
-removes none of that), appends one CONTEXT message at the tail through
-`persist_message` with the rowid attached, cuts an entry over
-`agent.held_entry_max_chars`, and never places text between a tool call and its
-result. Stale CONTEXT retires by aging past the compaction boundary.
+removes none of that), appends one CONTEXT message at the tail of the window,
+which the loop logs, and cuts an entry over `agent.held_entry_max_chars`. Stale CONTEXT retires by aging past the compaction boundary.
 
 Callers are every source that contributes or holds text: memory retrieval and
-the recall sources (through `before_compose`), critique's findings and any plugin that calls
+the recall sources (through `before_held_compose`), critique's findings and any plugin that calls
 `held.hold` or `held.hold_and_wake`. The funnel also gives the agent the
 `ponder` tool. The held store is in memory by design: text still held at
 shutdown is dropped, with a WARNING. The reference below has the details.
@@ -1144,7 +1142,7 @@ plugin instead of a path, and `CritiquePlugin` now depends on `persistence`.
 
 Autobiographical memory: consolidates dialog (at turn ends, on idle, and at compaction) into first-person
 memory records (SQLite + sqlite-vec + FTS5) and retrieves them into the
-prompt as a `before_compose` contribution that the held-text store frames and appends. Entry point name: `"memory"`;
+prompt as a `before_held_compose` contribution that the held-text store frames and appends. Entry point name: `"memory"`;
 `depends_on = {"persistence", "llm", "clock", "trace", "registry", "fork"}`. Absorbs the removed `DreamPlugin`.
 
 Implements eight hooks and one kernel timer:
@@ -1161,7 +1159,7 @@ Implements eight hooks and one kernel timer:
   `compacted_ids` range above the per-channel watermark, using the stashed
   fork record when there is one for that range and watermark, else catch-up
   (after the drop the range has left the window).
-- `before_compose` — embeds the inbound user text, preceded by the
+- `before_held_compose` — embeds the inbound user text, preceded by the
   agent's previous reply (`memory.retrieval.query_context`), fuses the KNN
   with an FTS5 search (`memory.retrieval.candidates`), leaves out this
   channel's records still wholly in its window, scores candidates
@@ -1528,7 +1526,7 @@ reconcile rebuild it is an alternative to the `chunks_fts` steps.
 The admission policy for held text. Entry point name: `"funnel"`;
 `depends_on = frozenset({"held", "clock"})`, both resolved by type when first
 needed (not in `on_init`). The funnel holds nothing and appends nothing: the
-kernel's `held` store (`corvidae/held.py`, [design.md](design.md#held-text-and-before_compose))
+`held` store (`corvidae/held.py`, [design.md](design.md#held-text-and-before_held_compose))
 does, and asks the funnel once per admitting turn, through the hook
 `transform_held_admission(channel, conversation, batches)`, what to admit. The
 funnel answers with one `BatchPlan(batch, admit, duplicate, drop)` per batch,
@@ -1542,20 +1540,20 @@ What it removed with #1176: `admit()`, `admit_detailed()` and `Admission`,
 `ingest()` and `ingest_and_wake()`, the `on_funnel_ingest` hook with its
 `FunnelSpec`, `Ingest` and `submit` promises, and the per-turn expire, sweep,
 drain and collect steps. A plugin that held or admitted text through them now
-returns a `Contribution` from `before_compose` or calls `held.hold` and
+returns a `Contribution` from `before_held_compose` or calls `held.hold` and
 `held.hold_and_wake` ([plugin-guide.md](plugin-guide.md#contributing-text-for-the-next-turn)).
 
 **Without this plugin** (`plugins.disabled: [funnel]`): the agent has no
 `ponder` tool, and the store's seed policy admits every held entry as offered:
-no dedupe, no budget, no window cap, no TTL. The frame, the persistence and the
-`agent.held_entry_max_chars` cut stay, because the kernel owns them. Nothing
+no dedupe, no budget, no window cap, no TTL. The frame and the
+`agent.held_entry_max_chars` cut stay, because `held` owns them. Nothing
 logs a warning for the missing policy, and goals, critique and memory start
 without it.
 
 **Origin and the wake stub.** `held.hold_and_wake(channel, origin, source,
-entries, stub_text=None, *, stub_text_wins=False)` stamps `origin` into the wake stub's
+entries, stub_text=None)` stamps `origin` into the wake stub's
 `annotations["origin"]` (see [Traces](plugin-guide.md#traces)), together with
-the kernel's `held_stub` key, so the turn the stub triggers, and any plugin
+the `held_stub` key, so the turn the stub triggers, and any plugin
 gating eligibility off that origin, never has to infer it from stub text. The
 `'user'|'reminder'|'critique'|'heartbeat'|'task'` taxonomy is a convention
 cognition plugins (AppraisalPlugin, CritiquePlugin, OutcomeLogPlugin) share
@@ -1571,7 +1569,7 @@ channel's next turn whatever its origin.
 
 **`ponder` tool.** The funnel registers one tool, `ponder()`, which takes no
 arguments: a bounded wait for recall already in flight. The store keeps the
-stragglers of each turn's `before_compose` gather (the implementations that
+stragglers of each turn's `before_held_compose` gather (the implementations that
 had not answered within the check allowance, as futures), and the gather runs
 before the model call, so when the agent can call a tool the channel's
 stragglers are the recall still coming in for it. `ponder` waits on
@@ -1612,7 +1610,7 @@ stragglers are the recall still coming in for it. `ponder` waits on
 The model sees only the first docstring line (`tool_to_schema` keeps one line),
 so that line carries the guidance: pause for a moment (up to 5 seconds) to let
 your recollections catch up, and it returns at once if none are still coming in.
-Memory's retrieval and the recall sources both run in `before_compose`, so a
+Memory's retrieval and the recall sources both run in `before_held_compose`, so a
 retrieval that is slower than the channel's check allowance is the recall `ponder`
 waits for; one that answered in time is already in the prompt and `ponder`
 finds nothing in flight. A recall source is the plugin-guide's [Writing a recall
@@ -1627,7 +1625,7 @@ too, and starts cleanly: goals no longer depends on the funnel (#1176).
 Not a plugin: a helper for plugins that recall something on each user turn
 and contribute it to the turn's prompt (#718, part of #711). It has
 no entry point and no config of its own. `RecallSourceMixin` implements
-`before_compose` so a source supplies only `search(query, ctx)` and
+`before_held_compose` so a source supplies only `search(query, ctx)` and
 `render(hit)`; the how-to is in
 [plugin-guide.md](plugin-guide.md#writing-a-recall-source).
 
@@ -1647,7 +1645,7 @@ no entry point and no config of its own. `RecallSourceMixin` implements
 - **Failure.** A search that raises or times out contributes nothing (`None`) and logs at
   WARNING (logger `corvidae.recall`) with the source, the channel and the
   traceback. A gather cancelled at shutdown is not logged.
-- **Timing.** The mixin awaits the search inside `before_compose`, so a hit
+- **Timing.** The mixin awaits the search inside `before_held_compose`, so a hit
   that comes back within the channel's check allowance is in the same turn's
   prompt, and a slower one is held and admitted at the channel's next turn
   (#1176). It passes no dedupe keys, so the funnel dedupes it on whole-line
@@ -1656,7 +1654,7 @@ no entry point and no config of its own. `RecallSourceMixin` implements
 Nothing here decides relevance (#674) or sizes the result: the funnel's
 per-source budget does, when the funnel is loaded. Threat model: the mixin adds
 no route for untrusted text, because everything it hands over is framed by the
-kernel's held-text store; a source that
+held-text store; a source that
 reads from outside (an MCP tool, a folder) records its own entry in
 [threat-model.md](threat-model.md).
 
@@ -2094,10 +2092,10 @@ miss warns. The before-send scores are also reported on `on_trace_record`
 that draws objections before send ends one of two ways: sent as written, or
 held back for one revision. Nothing is withheld on a lens's say-so.
 
-- **Held.** The kernel decides whether the refusal came in time. If it did,
+- **Held.** The loop decides whether the refusal came in time. If it did,
   the draft is stored unsent with the window's not-sent marker, so
   transports never see it. The hold's owner (appraisal, or critique's fallback) records `{"held": {"objections":
-  [...]}}` on `on_trace_record` and hands the objections to the kernel's
+  [...]}}` on `on_trace_record` and hands the objections to the
   held-text store with `held.hold_and_wake` (source `pre-send check`,
   origin of the held exchange: the `origin` annotation, else the trace's
   recorded origin, else `user`). The stub that wakes the revising turn is chosen per channel, because
@@ -2153,17 +2151,16 @@ held back for one revision. Nothing is withheld on a lens's say-so.
 
 Known behaviours:
 
-- A stub turn the kernel defers while a tool call is outstanding still makes
+- A stub turn `held` defers while a tool call is outstanding still makes
   its LLM call, with no objections in its window, before the turn that pops
   the batch.
 - Held objections and the stub are in memory only; a restart between the hold
   and the revision loses both.
 - A hold whose origin already has a pending stub for the same (channel,
-  origin) queues behind it, and its revision text replaces that stub's
-  (#1222): the one turn reads the revision stub and admits both batches. If
-  that stub's turn was already deferred, its row with the earlier text stays
-  in the window ahead of the re-fired revision row; and a row whose text was
-  replaced keeps the earlier stub's source in its provenance.
+  origin) queues behind it and fires none: a wake notification keeps the text
+  it was queued with, so with a critique wake pending the one turn that
+  follows reads critique's note, not the revision stub, and admits both
+  batches.
 - Over ACP, `cancel_prompt` empties the channel's outstanding-call set, so
   an interleaved final can end the unchecked span early and the revision's
   final can then be checked.

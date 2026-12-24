@@ -514,7 +514,7 @@ class TestDemotion:
 
 
 # ---------------------------------------------------------------------------
-# WP1b.1 retrieval integration (before_compose exclusion + search_memory)
+# WP1b.1 retrieval integration (before_held_compose exclusion + search_memory)
 # ---------------------------------------------------------------------------
 
 
@@ -522,7 +522,7 @@ class TestDemotionRetrievalIntegration:
     """Demoted records: excluded from passive retrieval, visible to tools."""
 
     async def test_demoted_excluded_from_before_compose(self):
-        """Passive retrieval (before_compose) must skip demoted records."""
+        """Passive retrieval (before_held_compose) must skip demoted records."""
         memory, embedder, channel, db = await build_retention_env()
         channel.conversation = ContextWindow(channel.id)
 

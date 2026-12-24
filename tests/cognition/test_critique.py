@@ -186,12 +186,13 @@ async def build_critique(
     await task_plugin.on_init(pm=pm, config={})
     task_plugin.task_queue = TaskQueue(max_workers=1)
 
-    # The kernel's held-text store, which critique hands verdicts to (#1176);
-    # it reads the kernel clock and registry when it holds an entry.
+    # The held-text store, which critique hands verdicts to (#1176); it reads
+    # the kernel clock and registry when it holds an entry. Its hookspecs come
+    # from install_plugin_hookspecs below.
     held = None
     if with_held:
         install_kernel_clock(pm)
-        held = await add_kernel_held(pm)
+        held = await add_kernel_held(pm, hookspecs=False)
 
     if appraisal is not None:
         pm.register(appraisal, name="appraisal")

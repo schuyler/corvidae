@@ -1,6 +1,6 @@
 """FunnelPlugin — the held-text admission policy (#1176).
 
-The kernel's ``held`` store holds text for a channel's next turn, frames it as
+The ``held`` store holds text for a channel's next turn, frames it as
 data and appends it. What it leaves to policy is *what* of the held text a turn
 admits, and this plugin is that policy: it implements
 ``transform_held_admission``, which the store calls once per turn with every due
@@ -29,7 +29,7 @@ already in the window, for dedupe and the window cap alike, because the store
 appends them in the order the plans come back.
 
 Ponder: the funnel also gives the agent a ``ponder`` tool: a wait of at most
-``PONDER_TIMEOUT_SECONDS`` for recall already in flight. The before-compose
+``PONDER_TIMEOUT_SECONDS`` for recall already in flight. The ``before_held_compose``
 gather runs before the turn's model call, so the stragglers the store holds for
 the channel when the agent calls a tool are the recall still in flight for it.
 The tool waits on those (it returns at the first that brought entries, or once
@@ -159,8 +159,8 @@ class FunnelPlugin(CorvidaePlugin):
         "funnel.ingest_ttl",
     )
 
-    # Resolved when first needed (by type), never at on_init: the store and the
-    # clock are kernel plugins that exist by then, but a test registers its own.
+    # Resolved when first needed (by type), never at on_init: ``held`` and the
+    # clock exist by then, but a test registers its own.
     depends_on = frozenset({"held", "clock"})
 
     def __init__(self, pm=None) -> None:
@@ -334,7 +334,7 @@ class FunnelPlugin(CorvidaePlugin):
         tool_registry.append(Tool(name=ponder.__name__, fn=ponder, schema=tool_to_schema(ponder)))
 
     async def _ponder(self, ctx: ToolContext | None) -> str:
-        """Wait for this channel's before-compose stragglers, up to the timeout.
+        """Wait for this channel's ``before_held_compose`` stragglers, up to the timeout.
 
         The gather for the turn ran before its model call, so the store's
         stragglers for the channel are the recall in flight when this is

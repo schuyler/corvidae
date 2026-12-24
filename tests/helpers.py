@@ -171,10 +171,7 @@ async def build_plugin_and_channel(
     pm.register(thinking_plugin, name="thinking")
     await thinking_plugin.on_init(pm=pm, config={})
 
-    # The Agent depends on the held store (#1176), which cuts an over-long
-    # entry through the spill and stamps entries from the kernel clock; both
-    # are resolved when needed, so a test installs its clock afterwards.
-    await add_kernel_held(pm)
+    await add_kernel_spill(pm)
 
     plugin = Agent()
     pm.register(plugin, name="agent")
@@ -604,26 +601,35 @@ def skip_warnings(caplog, row_id: int, channel_id: str) -> list[str]:
     ]
 
 
-async def add_kernel_held(pm):
-    """Register the held store (and the spill it cuts through) and return it (#1176).
-
-    The Agent depends on ``held``, so a test that builds its plugin manager by
-    hand registers one here. Both are resolved when needed, so the test's
-    clock and registry may be added before or after. Anything already
-    registered under those names is kept.
-    """
-    from corvidae.held import HeldContext
+async def add_kernel_spill(pm):
+    """Register the notification spill, unless one is already registered."""
     from corvidae.spill import NotificationSpill
 
     if pm.get_plugin("spill") is None:
         spill = NotificationSpill()
         pm.register(spill, name="spill")
         await spill.on_init(pm=pm, config={})
+
+
+async def add_kernel_held(pm, *, hookspecs: bool = True):
+    """Register the held store (and the spill it cuts through) and return it (#1176).
+
+    ``held`` runs a turn's work from ``before_agent_turn``, so a manager on
+    which it does needs a registry and a kernel clock, which may be added
+    before or after, and ``HeldSpec`` installed once. Pass ``hookspecs=False``
+    when the test goes on to call ``install_plugin_hookspecs``, which refuses a
+    second spec. Anything already registered under those names is kept.
+    """
+    from corvidae.held import HeldContext, HeldSpec
+
+    await add_kernel_spill(pm)
     held = pm.get_plugin("held")
     if held is None:
         held = HeldContext()
         pm.register(held, name="held")
         await held.on_init(pm=pm, config={})
+        if hookspecs:
+            pm.add_hookspecs(HeldSpec)
     return held
 
 
@@ -774,14 +780,14 @@ async def start_fork_plugin(agent):
 async def memory_turn(memory, channel, trace_id=None, annotations=None):
     """One turn's passive memory retrieval, end to end (#1176).
 
-    Memory contributes through ``before_compose``; the kernel's held store
+    Memory contributes through ``before_held_compose``; the held store
     admits what it contributed, through whatever policy is registered, and
     announces the outcome on ``on_held_admitted``. This runs those two steps as
-    the agent loop does on a turn that can append: gather memory's answer,
+    ``held`` does on a turn that can append: gather memory's answer,
     then ``admit_for_turn`` with it. The test's plugin manager must register
     the held store (``add_kernel_held``) and a registry and clock.
     """
-    contribution = await memory.before_compose(
+    contribution = await memory.before_held_compose(
         channel=channel, trace_id=trace_id, annotations=annotations or {}
     )
     await memory.pm.get_plugin("held").admit_for_turn(

@@ -62,7 +62,9 @@ class TestShippedMinimalExample:
         assert "appraisal" in raw.lower() or "critique" in raw.lower()
 
 
-def _write_minimal_config(tmp_path, session_db_path, extra_channels=None):
+def _write_minimal_config(
+    tmp_path, session_db_path, extra_channels=None, disabled=MINIMAL_DISABLED_PLUGINS
+):
     config = {
         "agent": {
             "system_prompt": "You are a test assistant.",
@@ -73,7 +75,7 @@ def _write_minimal_config(tmp_path, session_db_path, extra_channels=None):
             "profiles": {"main": {"model": "test-model"}},
         },
         "daemon": {"session_db": str(session_db_path)},
-        "plugins": {"disabled": list(MINIMAL_DISABLED_PLUGINS)},
+        "plugins": {"disabled": list(disabled)},
     }
     if extra_channels:
         config["channels"] = extra_channels
@@ -293,3 +295,41 @@ class TestMinimalProfile:
             assert main_channel2.conversation.messages[-1]["role"] == "assistant"
         finally:
             await rt2.stop()
+
+
+class TestWithoutHeld:
+    async def test_daemon_starts_and_answers_with_held_and_its_dependents_disabled(
+        self, tmp_path
+    ):
+        """With ``held`` disabled beside the minimal profile's list, which
+        already holds every plugin that depends on it (funnel, critique,
+        appraisal), startup succeeds and a user message gets its reply."""
+        from unittest.mock import AsyncMock
+
+        from corvidae.runtime import Runtime
+
+        config_path = _write_minimal_config(
+            tmp_path, tmp_path / "sessions.db",
+            disabled=[*MINIMAL_DISABLED_PLUGINS, "held"],
+        )
+        rt = Runtime(config_path=config_path)
+        await rt.start()
+        try:
+            assert rt.pm.get_plugin("held") is None
+            agent = rt.pm.get_plugin("agent")
+            rt.pm.get_plugin("llm").get_client().chat = AsyncMock(
+                return_value=_make_text_response("hello back")
+            )
+            channel = rt.pm.get_plugin("registry").get_or_create("test", "main")
+
+            await rt.pm.ahook.on_message(
+                channel=channel, sender="user", text="hello there",
+                trace_id=mint_trace_id(),
+            )
+            await _drain_all(agent)
+
+            last = channel.conversation.messages[-1]
+            assert last["role"] == "assistant"
+            assert last["content"] == "hello back"
+        finally:
+            await rt.stop()

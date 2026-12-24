@@ -144,8 +144,8 @@ three mean the same thing to pluggy.
 
 An observe hook may mutate an object it was handed (`before_agent_turn`
 appends to `channel.conversation`), but its return value is never read. A transform
-returns the replacement and the core uses it. `before_compose` is the one
-observe hook whose return value the kernel does read: it never broadcasts it
+returns the replacement and the core uses it. `before_held_compose` is the one
+observe hook whose return value is read: `held` never broadcasts it
 through `pm.ahook`, and instead gathers each implementation's `Contribution`
 itself ([Contributing text for the next turn](#contributing-text-for-the-next-turn)).
 
@@ -529,9 +529,9 @@ Any plugin can send: `await self.pm.ahook.send(channel=channel, event=OutboundMe
 | `on_agent_response(channel, request_text: str, response_text: str, trace_id: str \| None, annotations: dict, logprobs: dict \| None)` | async broadcast | After agent produces a response. Fires for a final the output gate vetoed (or an empty one) too, after its assistant row is in the window and before the transport send; `final_was_unsent(channel)` tells the two apart |
 | `transform_system_prompt(channel, text: str) -> str \| None` | async `firstresult=True` wrapper chain | When a conversation's system prompt is composed (identity, then register): a new conversation, a restart, a compaction boundary, and the background views. Return the prompt with your section appended; see below |
 | `before_agent_turn(channel, trace_id: str \| None, annotations: dict)` | async broadcast | Before each LLM invocation |
-| `before_compose(channel, trace_id: str \| None, annotations: dict) -> Contribution \| None` | gathered under the check allowance (never `pm.ahook`) | Right after `before_agent_turn`, on every turn but a retry; return a `corvidae.held.Contribution` for this turn's prompt, or `None`. See [Contributing text for the next turn](#contributing-text-for-the-next-turn) |
-| `transform_held_admission(channel, conversation, batches: list[HeldBatch]) -> list[BatchPlan] \| None` | async `firstresult=True` wrapper chain with a seed in `_SeedHooksPlugin` | Once per admitting turn, with every held batch due; return one `BatchPlan` per batch. The seed admits everything. The kernel frames what is admitted whatever you return |
-| `on_held_admitted(channel, source: str, trace_id: str \| None, admitted_keys: list[str], duplicate_keys: list[str])` | async broadcast | Once per offered batch, after its plan is applied, one with nothing admitted included |
+| `before_held_compose(channel, trace_id: str \| None, annotations: dict) -> Contribution \| None` | declared by `held`; gathered under the check allowance (never `pm.ahook`) | From `held`'s `before_agent_turn`, on every turn but a retry; return a `corvidae.held.Contribution` for this turn's prompt, or `None`. List `held` in `optional_depends_on`. See [Contributing text for the next turn](#contributing-text-for-the-next-turn) |
+| `transform_held_admission(channel, conversation, batches: list[HeldBatch]) -> list[BatchPlan] \| None` | declared by `held`; async `firstresult=True` chain with `held`'s own seed | Once per admitting turn, with every held batch due; return one `BatchPlan` per batch. The seed admits everything. `held` frames what is admitted whatever you return |
+| `on_held_admitted(channel, source: str, trace_id: str \| None, admitted_keys: list[str], duplicate_keys: list[str])` | declared by `held`; async broadcast | Once per offered batch, after its plan is applied and before the admitted row is logged, one with nothing admitted included |
 | `persist_message(channel, message: dict, message_type: MessageType) -> int \| None` | async broadcast | After every `conv.append()` call; message is the untagged dict (no `_message_type` key). Persistence returns the inserted `message_log` rowid; **exactly one implementation may return non-None** (all others return None). Callers resolve with `resolve_single_result` and attach the rowid to the in-window message as `_db_id`. |
 | `before_compaction(channel, compacted_ids: list[int], cut: int)` | async broadcast, awaited | After the compaction summary succeeded and before `replace_with_summary`. The window still holds the messages about to be dropped (`channel.conversation.messages[:cut]`; `cut` is moved off tool cycles where compaction can afford it, see design.md), so this is where to fork over that prefix (see "Forking the window"). Runs on the response path; failures are logged and never block compaction. |
 | `on_compaction(channel, summary_msg: dict, retain_count: int, compacted_ids: list[int])` | async broadcast | After compaction replaces older messages with a summary; `summary_msg` is the untagged summary dict. `compacted_ids` carries the `message_log` rowids of exactly the removed messages (empty when unknown) — the consolidation range consumed by `MemoryPlugin`. |
@@ -1279,8 +1279,8 @@ implements it. New work never adds an entry. A missing kernel plugin is not
 something a plugin works around:
 `get_dependency` raises naming it, and a test that builds a plugin manager
 by hand registers the kernel plugins its plugin uses (`add_kernel_registry`
-in `tests/helpers.py`, `install_kernel_clock` in `tests/fake_clock.py`;
-#1180).
+and `add_kernel_held`, which also installs `HeldSpec`, in `tests/helpers.py`;
+`install_kernel_clock` in `tests/fake_clock.py`; #1180).
 
 **Choosing a fallback.** A plugin may call `pm.has_plugin(name)` for a name
 in its own `optional_depends_on`, once (at `on_start` is the usual place), to
@@ -1378,8 +1378,10 @@ Two cases, two log levels:
   the sense of AGENTS.md "Error messages".
 
 A `None` guard that changes behaviour without either line is a bug. The
-held-text store has no such fallback to log: it is a kernel plugin and always
-present, and without the `funnel` policy it admits every held entry as offered.
+held-text store has no such fallback to log: without the `funnel` policy it
+admits every held entry as offered. With `held` itself disabled, a plugin that
+lists it in `depends_on` stops startup, and one that lists it in
+`optional_depends_on` has its hookimpls for `held`'s hooks reported at DEBUG.
 
 ### `annotations` is stamped at creation
 
@@ -1405,7 +1407,7 @@ else the plugin may do, and what it owes.
 
 | Phase | Hook | Its CONTEXT reaches the model | It may also | It must |
 |---|---|---|---|---|
-| Before composition | `before_compose` | in the turn being composed if it answers within the channel's check allowance, else at the channel's next turn | nothing more; there is no output yet to judge | answer within the allowance ([Contributing text for the next turn](#contributing-text-for-the-next-turn)) |
+| Before composition | `before_held_compose` | in the turn being composed if it answers within the channel's check allowance, else at the channel's next turn | nothing more; there is no output yet to judge | answer within the allowance ([Contributing text for the next turn](#contributing-text-for-the-next-turn)) |
 | Before effect | `should_send_response`, `should_execute_tool` | with what is sent back to the model (a held reply's objections arrive as CONTEXT), or at the next turn if the verdict is late | refuse; an in-time refusal ends the wait for the others | answer within the channel's check allowance ([Output gating](#output-gating), [Refusing a tool call](#refusing-a-tool-call)) |
 | Idle | `on_idle`, background work | at the channel's next turn (`held.hold`), or in a turn it wakes (`held.hold_and_wake`) | nothing more; nothing is pending to stop | yield when a message arrives |
 
@@ -1416,12 +1418,12 @@ exchange exists yet, so it is outside the model and is not a phase. An
 producer, such as the scheduler or the heartbeat, starts a turn. The two
 gathering phases are one kernel primitive, `corvidae.checks.gather`: it
 publishes to every implementation of a hook, waits for the answers up to the
-channel's check allowance, and hands an answer that misses it to the held-text
-store, which admits it at the channel's next turn. Idle has no gather. A
+channel's check allowance, and hands an answer that misses it to its caller's
+`on_late` handler. Idle has no gather. A
 plugin that adds its own hook can run it under the same allowance by calling
-`gather` with a `phase` and an `on_late` handler; the kernel's own callers are
-`Agent._compose_held` (before composition) and the reply and tool-call gates
-(before effect).
+`gather` with a `phase` and an `on_late` handler, which may return whether the
+late answer brought something; its own callers are `held`'s `before_agent_turn`
+(before composition) and the loop's reply and tool-call gates (before effect).
 
 ## Plugin dependencies
 
@@ -1471,23 +1473,27 @@ never called. See [Declaring hooks in a plugin](#declaring-hooks-in-a-plugin).
 
 ## Contributing text for the next turn
 
-A plugin with text for the model (a recalled note, a reviewer's verdict, a heads-up) does not append CONTEXT to the window itself. It gives the text to the kernel's held-text store (`corvidae/held.py`, plugin `held`, #1176), which waits for a turn that can take it, frames it as data, appends it as one CONTEXT row per batch, persists the row with its id, and announces what went in. The store never places text between a tool call and its result. There are three routes, by when the text is ready:
+A plugin with text for the model (a recalled note, a reviewer's verdict, a heads-up) does not append CONTEXT to the window itself. It gives the text to the held-text store (`corvidae/held.py`, plugin `held`, #1176), which waits for a turn that can take it, frames it as data, appends it as one CONTEXT row per batch, and announces what went in; the loop logs the row. `held` works from its own `before_agent_turn` and `on_agent_response` and declares `before_held_compose`, `transform_held_admission` and `on_held_admitted`; the loop calls none of its methods. There are three routes, by when the text is ready:
 
 | Route | Use it when | The text reaches the model |
 |---|---|---|
-| `before_compose` returns a `Contribution` | you can answer for the turn being composed | in that turn's prompt if you answer within the channel's check allowance, else at the channel's next turn |
+| `before_held_compose` returns a `Contribution` | you can answer for the turn being composed | in that turn's prompt if you answer within the channel's check allowance, else at the channel's next turn |
 | `held.hold(channel, source, entries)` | the text is ready outside a turn and can wait for any turn | at the channel's next turn, whatever its origin; wakes nothing |
-| `held.hold_and_wake(channel, origin, source, entries, stub_text=None, *, stub_text_wins=False)` | the text should also start a turn | one `on_notify` stub wakes the channel; the text is admitted at the turn of that `origin` |
+| `held.hold_and_wake(channel, origin, source, entries, stub_text=None)` | the text should also start a turn | one `on_notify` stub wakes the channel; the text is admitted at the turn of that `origin` |
 
-### `before_compose`
+### `before_held_compose`
 
 ```python
 from corvidae.held import Contribution
 from corvidae.hooks import CorvidaePlugin, hookimpl
 
 class NotesPlugin(CorvidaePlugin):
+    # The hook is held's: without this, a daemon with held disabled logs the
+    # hookimpl as a possible typo.
+    optional_depends_on = frozenset({"held"})
+
     @hookimpl
-    async def before_compose(self, channel, trace_id, annotations) -> Contribution | None:
+    async def before_held_compose(self, channel, trace_id, annotations) -> Contribution | None:
         # Look up what this turn needs; None (or an empty Contribution) when nothing.
         notes = await search_notes(channel)  # your own lookup
         if not notes:
@@ -1500,13 +1506,13 @@ class NotesPlugin(CorvidaePlugin):
 ```
 
 - The hook must be `async` and return a `corvidae.held.Contribution` or `None`. Anything else is logged at WARNING and dropped (the plugin is named only when the answer was late; an in-time one is logged with its type and the channel). An empty `Contribution` is allowed: it admits nothing but still fires `on_held_admitted`, so a source can close its records.
-- It runs on every turn but a retry, after `before_agent_turn` and the persist loop for that hook's injections. The kernel does not fire it with `pm.ahook`: `Agent` calls every implementation concurrently with `corvidae.checks.gather` and waits no longer than the channel's [check allowance](configuration.md#check-allowance). Await your lookup in the hook itself. An answer in time is in this turn's prompt. A late one is held as it arrives and admitted at the channel's next turn; it wakes nothing, and your coroutine is not cancelled, so tolerate running past the turn. A hook that raises is logged and counts as no opinion. The miss is a `check.missed` metric tagged `phase: before_compose`.
+- It runs on every turn but a retry, from `held`'s `before_agent_turn`, which starts while other `before_agent_turn` implementations may still be running. `held` does not fire it with `pm.ahook`: it calls every implementation concurrently with `corvidae.checks.gather` and waits no longer than the channel's [check allowance](configuration.md#check-allowance). Await your lookup in the hook itself. An answer in time is in this turn's prompt. A late one is held as it arrives and admitted at the channel's next turn that can take it; it wakes nothing, and your coroutine is not cancelled, so tolerate running past the turn. A hook that raises is logged and counts as no opinion. The miss is a `check.missed` metric tagged `hook: before_held_compose` and `phase: before_compose`.
 - `source` is the frame label (`[CONTEXT from notes — …]`) and the key of `funnel.budgets.<source>`.
 - `keys`, if given, is one stable identity per entry. With the funnel loaded, an entry is then a duplicate when its key already appears in a CONTEXT row framed for your source, so a line that re-renders with a new age or score is not admitted twice. The match is containment, so render the key into the line (memory renders its record id; a folder source can carry `<!--notes/page.md#intro-->`), choose keys that cannot occur inside one another (memory's ends in a paren), and give exactly one per entry. A list of the wrong length is logged at WARNING naming the source and both lengths, and the entries are held unkeyed. Without keys, dedupe matches each entry's whole text against every CONTEXT row, so render stably.
 - A contribution is offered at one turn only. An entry the admission policy does not admit (over a budget, say) is dropped, not queued behind later turns, and a newer held contribution from your source replaces an older one still waiting (logged at WARNING), because the older is stale.
-- On a turn with a tool call outstanding on the channel, nothing is appended. The in-time contributions are held and admitted at the next turn that can append, so a message that arrives mid-call gets its recall one turn late.
+- On a turn with a tool call outstanding on the channel (its `pending_tool_call_ids` is not empty), nothing is appended. The in-time contributions are held and admitted at the next turn that can append, so a message that arrives mid-call gets its recall one turn late.
 
-`on_held_admitted(channel, source, trace_id, admitted_keys, duplicate_keys)` tells you what happened to a batch you contributed. It fires once per offered batch, one with nothing admitted included, after the admission is applied. A key is the entry's key, or its text when you gave none; a key in neither list was dropped. `trace_id` is the trace that produced the batch, not the admitting turn's, so stash what you need under `(channel.id, trace_id)` in `before_compose` and write your records here, as memory does for its access stats and retrieval log. Every source's batches arrive at every implementation, so return at once unless `source` is yours and you hold a stash for that trace.
+`on_held_admitted(channel, source, trace_id, admitted_keys, duplicate_keys)` tells you what happened to a batch you contributed. It fires once per offered batch, one with nothing admitted included, after the admission is applied and before the admitted row is logged, so read neither the log nor a row id there. A key is the entry's key, or its text when you gave none; a key in neither list was dropped. `trace_id` is the trace that produced the batch, not the admitting turn's, so stash what you need under `(channel.id, trace_id)` in `before_held_compose` and write your records here, as memory does for its access stats and retrieval log. Every source's batches arrive at every implementation, so return at once unless `source` is yours and you hold a stash for that trace.
 
 ### `hold` and `hold_and_wake`
 
@@ -1515,7 +1521,7 @@ from corvidae.held import HeldContext
 from corvidae.hooks import CorvidaePlugin, get_dependency
 
 class ReviewerPlugin(CorvidaePlugin):
-    # The store is a kernel plugin: name it, then resolve it by type (#1178).
+    # The store is a plugin under corvidae/: name it, then resolve it by type (#1178).
     depends_on = frozenset({"held"})
 
     async def deliver(self, channel, findings: list[str]) -> None:
@@ -1528,23 +1534,23 @@ class ReviewerPlugin(CorvidaePlugin):
 ```
 
 - Both are `async`; `entries` are pre-formatted lines, admitted as one frame in the order given. An empty list does nothing. `hold` wakes nothing.
-- `hold_and_wake` holds the entries for the channel's turn *of that origin*, and fires one `on_notify` stub (`tool_call_id=None`) to start it. While a stub for a `(channel, origin)` is pending, later batches for the pair queue behind it and fire no second stub, and the first stub's text stands. A batch passed with `stub_text_wins=True` (keyword-only, with a `stub_text`) replaces the pair's stub text instead: the queued stub's row, and any re-fire, carry the winner's text. Pass it only when the woken turn must read your text whatever else is pending; the pre-send revision is the one caller (#1222). `HeldContext.stub_text(channel_id, origin)` returns the pair's latest stub text, which the kernel writes into a stub's row when it builds it. With `stub_text=None` the stub reads `<n> pending <source> item(s)`. The stub's annotations are `{"origin": origin, "held_stub": True}`; `corvidae.held.STUB_ANNOTATION` is that key, and the kernel recognises a stub by it, never by origin (task completions and cross-channel notes carry origins too). Keep `origin` short: it shows in the notification header.
-- A stub whose turn cannot append (a tool call is outstanding) is deferred, not lost: the store re-fires it when the channel's next tool cycle ends. A stub that fails to fire, or whose turn raises before its batches are admitted, is retried the same way, logged at WARNING.
+- `hold_and_wake` holds the entries for the channel's turn *of that origin*, and fires one `on_notify` stub (`tool_call_id=None`) to start it. While a stub for a `(channel, origin)` is pending, later batches for the pair queue behind it and fire no second stub, and the first stub's text stands: a wake notification keeps the text it was queued with, so a batch queued behind another's stub does not choose what the woken turn is told. With `stub_text=None` the stub reads `<n> pending <source> item(s)`. The stub's annotations are `{"origin": origin, "held_stub": True}`; `corvidae.held.STUB_ANNOTATION` is that key, and `held` recognises a stub by it, never by origin (task completions and cross-channel notes carry origins too). Keep `origin` short: it shows in the notification header.
+- A stub whose turn cannot append (a tool call is outstanding) is deferred, not lost: `held` re-fires it from `on_agent_response` once the channel's pending set is empty. A stub that fails to fire is retried the same way, logged at WARNING. A stub whose turn raises before its batches are admitted is not retried by anyone: the pair stays pending, and later batches for it queue until a turn of that origin admits them.
 - Kept batches keep their keys and creation time when a policy leaves some of their entries out.
 - An entry over `agent.held_entry_max_chars` (default 8000) is cut to that many characters and the rest goes to the notification spill, with a line saying where. It is never dropped.
 - Held text is in memory only. A restart drops it, and `on_stop` logs one WARNING per channel naming the count and sources.
 
-### What the kernel owns and what a policy owns
+### What `held` owns and what a policy owns
 
-The kernel always frames: every admitted batch is wrapped in the data-not-instructions header and footer (`corvidae.held.frame`), and no hook can remove it, whatever `transform_held_admission` returns. Late-check rows get the same frame. It also owns the ceiling above, the never-between-call-and-result rule, persistence and the announcement. It applies no admission budget and no expiry.
+`held` always frames: every admitted batch is wrapped in the data-not-instructions header and footer (`corvidae.held.frame`), and no hook can remove it, whatever `transform_held_admission` returns. Late-check rows get the same frame. It also owns the ceiling above, the [admission rule](design.md#held-text-and-before_held_compose) and the announcement. It applies no admission budget and no expiry.
 
-`transform_held_admission(channel, conversation, batches)` is the policy hook (a `firstresult` hook with an admit-all seed). The store calls it once per admitting turn with every due batch, each a `HeldBatch(source, entries, keys, created, trace_id, once, origin)` (`created` is `Clock.monotonic()` when it was held, so a policy that wants a TTL reads it). It returns one `BatchPlan(batch, admit, duplicate, drop)` per batch it decides on, entry indexes in admission order; the order of the list is the order rows are appended. An entry it lists nowhere stays held when the batch was pushed (`hold`, `hold_and_wake`, a late check) and is dropped with a WARNING when it is a `once` contribution. A policy that raises, or returns a malformed plan (an index out of range, or listed twice), is logged at WARNING and the store admits every entry as offered. With no policy plugin loaded the same happens silently: `plugins.disabled: [funnel]` leaves held text framed and unbudgeted. The cognition `funnel` is the one policy that ships ([cognition.md](cognition.md#funnelplugin-packagescorvidae-cognitioncorvidae_cognitionfunnelpy)).
+`transform_held_admission(channel, conversation, batches)` is the policy hook (a `firstresult` hook with `held`'s own admit-all seed). The store calls it once per admitting turn with every due batch, each a `HeldBatch(source, entries, keys, created, trace_id, once, origin)` (`created` is `Clock.monotonic()` when it was held, so a policy that wants a TTL reads it). It returns one `BatchPlan(batch, admit, duplicate, drop)` per batch it decides on, entry indexes in admission order; the order of the list is the order rows are appended. An entry it lists nowhere stays held when the batch was pushed (`hold`, `hold_and_wake`, a late check) and is dropped with a WARNING when it is a `once` contribution. A policy that raises, or returns a malformed plan (an index out of range, or listed twice), is logged at WARNING and the store admits every entry as offered. With no policy plugin loaded the same happens silently: `plugins.disabled: [funnel]` leaves held text framed and unbudgeted. The cognition `funnel` is the one policy that ships ([cognition.md](cognition.md#funnelplugin-packagescorvidae-cognitioncorvidae_cognitionfunnelpy)).
 
 ### Writing a recall source
 
 If your plugin looks something up for each user turn (a wiki, a folder of
 notes) and wants the result in the prompt as CONTEXT, don't write the
-`before_compose` hook above yourself. `RecallSourceMixin` in
+`before_held_compose` hook above yourself. `RecallSourceMixin` in
 `corvidae_cognition.recall` (cognition extra) already does the parts every such
 source repeats: it checks that the turn is a user turn, builds the query, keeps
 a cooldown and a single search in flight per channel, runs your search under a
@@ -1578,12 +1584,14 @@ class NotesRecall(RecallSourceMixin, CorvidaePlugin):
 ```
 
 The mixin is a helper, not a plugin: it has no entry point. Your class does,
-and `plugins.disabled` switches your source off by that name. The rest of the
+and `plugins.disabled` switches your source off by that name. The mixin sets
+`optional_depends_on = frozenset({"held"})`; a source that sets its own lists
+`held` in it too. The rest of the
 contract:
 
 - **When it searches.** Only when the window ends in a plain user message
   with text. CONTEXT rows below that message are looked through, because
-  `before_compose` runs after `before_agent_turn`, where a plugin may have
+  another plugin's `before_agent_turn` may have
   appended CONTEXT (a timestamp, say) under the user's words. A turn that a tool result or an agent reply ends is skipped. The
   query is memory's `retrieval_query` with `previous_reply` context: the
   unanswered user messages, preceded by the agent's last reply.
@@ -1602,7 +1610,7 @@ contract:
   nothing. A hit whose `render` raises is dropped with a warning and the
   others stand. `search` must not swallow `CancelledError`.
 - **Same turn or the next.** The mixin awaits your search inside
-  `before_compose`, so a hit that comes back within the channel's check
+  `before_held_compose`, so a hit that comes back within the channel's check
   allowance is in the same turn's prompt. A slower one is held and admitted
   at the channel's next turn, and wakes nothing. `timeout` bounds the search
   itself; it is not the allowance.
@@ -1610,13 +1618,13 @@ contract:
   threshold. With the funnel loaded, what fits is
   `funnel.budgets.<source_name>`, an entry bigger than the whole budget is
   dropped with a warning, and `funnel.ingest_ttl` ages out a late result no
-  turn collected. Without it every hit is admitted as offered; the kernel's
+  turn collected. Without it every hit is admitted as offered; `held`'s
   only limit is `agent.held_entry_max_chars`. Whether a hit is relevant enough
   to show is not decided here (#674).
 - **Render stably.** `RecallSourceMixin` passes no dedupe keys, so a mixin
   source is deduped by whole-line containment, and a line that carries
   something that changes (an age, a rank) re-admits the same hit every turn.
-  A source that writes its own `before_compose` can pass `keys=` on its
+  A source that writes its own `before_held_compose` can pass `keys=` on its
   `Contribution`, and a keyed entry is deduped on the key instead.
 - **Leftovers are dropped.** A contribution is offered at one turn only, so a
   hit the funnel skips for budget is dropped, not queued behind later turns.
@@ -1626,7 +1634,9 @@ contract:
 
 ## Injecting context before agent turns
 
-`before_agent_turn` fires before every LLM call, and a plugin may append to `channel.conversation` in it. Use it for state that is not text for the model to weigh as data, or when you must append directly; a row you append there is persisted by the `Agent` (unless it carries a `_db_id`), with no framing, dedupe or budget. For text from retrieval, a reviewer or any other source, use [Contributing text for the next turn](#contributing-text-for-the-next-turn) instead: the kernel frames it as data, keeps it clear of tool calls, and persists it.
+`before_agent_turn` fires before every LLM call, and a plugin may append to `channel.conversation` in it. Use it for state that is not text for the model to weigh as data, or when you must append directly; a row you append there is persisted by the `Agent` (unless it carries a `_db_id`), with no framing, dedupe or budget. For text from retrieval, a reviewer or any other source, use [Contributing text for the next turn](#contributing-text-for-the-next-turn) instead: `held` frames it as data and the loop persists it.
+
+`before_agent_turn` implementations run concurrently, and `held`'s is one of them. What an implementation does before its first suspension has happened by the time any `on_held_admitted` implementation runs, so a plugin that forwards `before_agent_turn` and `on_held_admitted` to one helper can note the turn first and read it in the admission. Rows added in the hook are logged in window order after the hook returns.
 
 Compaction summarizes only `MESSAGE` entries, but a `MessageType.CONTEXT` row in the range it drops leaves the window with it; CONTEXT in the retained tail stays.
 
@@ -2207,7 +2217,7 @@ class NoShellForGuestsPlugin(CorvidaePlugin):
 
 The loop plugin (`agent`) declares one hook of its own, `on_agent_check_refused_late(channel, check, subject, plugin, refusal)`, an observe hook it fires when a `should_send_response` `final` check or a `should_execute_tool` check refuses after the channel's allowance ran out. By then the reply has gone out, or the call has run. `check` is the refusing hook's name; `subject` is the keyword arguments the loop called it with (`text`, `emission`, `trace_id` and `annotations` for a reply; `tool_name`, `arguments` and `trace_id` for a call; `channel` in both); `plugin` is the refusing plugin's registered name; `refusal` is what it returned, a `Refusal` or a bare `False`. `channel` is the channel the check ran for, the calling channel for a subagent's or `fork_self`'s call. It fires once per late refusal. It does not fire for a late answer that refuses nothing, for an implementation that raises late, or for a refusal that arrives after another check's in-time refusal ended the wait.
 
-`held` implements it, which is how a late refusal reaches the agent. To hear one yourself, write an `on_agent_check_refused_late` hookimpl and list `agent` in `optional_depends_on` ([Declaring hooks in a plugin](#declaring-hooks-in-a-plugin)). `subject` carries the reply's text or the call's arguments, which are model-written, and the reason, which is plugin-written; treat them as an implementer of either check does.
+`held` implements it, which is how a late refusal reaches the agent's window; with `held` disabled the refusal is announced to nobody. To hear one yourself, write an `on_agent_check_refused_late` hookimpl and list `agent` in `optional_depends_on` ([Declaring hooks in a plugin](#declaring-hooks-in-a-plugin)). `subject` carries the reply's text or the call's arguments, which are model-written, and the reason, which is plugin-written; treat them as an implementer of either check does.
 
 ## Async considerations
 

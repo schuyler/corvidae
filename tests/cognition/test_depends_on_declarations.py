@@ -90,7 +90,7 @@ def test_goals_no_longer_depends_on_the_funnel() -> None:
     """GoalsPlugin keeps memory and the clock but drops the funnel (#1176, R5.2b).
 
     Goals must load with the funnel switched off, so "funnel" cannot be a
-    hard dependency; the held-text store is the kernel's.
+    hard dependency; the held-text store is the ``held`` plugin.
     """
     goals = _load("corvidae_cognition.goals.GoalsPlugin")
     assert "funnel" not in goals.depends_on
@@ -105,14 +105,14 @@ def test_goals_no_longer_depends_on_the_funnel() -> None:
     ],
 )
 def test_recall_sources_no_longer_list_the_funnel_as_optional(dotted_name: str) -> None:
-    """Recall sources contribute through before_compose, not the funnel (#1176)."""
+    """Recall sources contribute through before_held_compose, not the funnel (#1176)."""
     cls = _load(dotted_name)
     assert "funnel" not in getattr(cls, "optional_depends_on", frozenset())
     assert "funnel" not in getattr(cls, "depends_on", frozenset())
 
 
 def test_critique_depends_on_held() -> None:
-    """CritiquePlugin hands verdicts to the kernel's held store, so it declares it (#1176)."""
+    """CritiquePlugin hands verdicts to the ``held`` plugin, so it declares it (#1176)."""
     critique = _load("corvidae_cognition.critique.CritiquePlugin")
     assert "held" in critique.depends_on
     assert "funnel" not in critique.depends_on

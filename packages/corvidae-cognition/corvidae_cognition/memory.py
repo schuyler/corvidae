@@ -3,7 +3,7 @@
 Compaction becomes memory formation: dialog leaving the active window is
 consolidated into first-person memory records (SQLite + sqlite-vec + FTS5),
 and inbound messages trigger retrieval whose results enter the window
-through the held-text store (before_compose) (bootstrap-mapping §3.1).
+through the held-text store (before_held_compose) (bootstrap-mapping §3.1).
 
 This module owns the memory schema:
   - ``memory``: one row per consolidated first-person record, linked back
@@ -1345,7 +1345,7 @@ def admitted_candidates(candidates: list[dict], degraded: bool) -> list[dict]:
     The FTS5-degraded path has no relevance to gate on, so it admits what it
     found; otherwise a candidate banded ``weak`` is dropped with no fallback
     (#409), so a query with nothing above weak admits nothing. Shared by
-    ``before_compose`` and ``scripts/eval_memory.py``, so the eval measures
+    ``before_held_compose`` and ``scripts/eval_memory.py``, so the eval measures
     what the daemon admits and the two cannot drift.
     """
     if degraded:
@@ -1356,10 +1356,9 @@ def admitted_candidates(candidates: list[dict], degraded: bool) -> list[dict]:
 def tail_is_plain_user_message(messages: list[dict]) -> bool:
     """True when the window's last non-CONTEXT row is a plain user MESSAGE with text.
 
-    CONTEXT rows at the tail are looked through: before compose runs after every
-    ``before_agent_turn``, and a stamp (timepiece) or a pending row (signal)
-    appended there leaves CONTEXT below the user's message, which is still a
-    user turn. Retrieval is skipped on turns that a tool result, a notification
+    CONTEXT rows at the tail are looked through: a stamp (timepiece) or a pending
+    row (signal) appended during ``before_agent_turn`` leaves CONTEXT below the
+    user's message, which is still a user turn. Retrieval is skipped on turns that a tool result, a notification
     or an agent reply ends. Shared by memory and the recall sources.
     """
     # Walk back past trailing CONTEXT rows to the last row that is not one.
@@ -1398,7 +1397,7 @@ def retrieval_query(messages: list[dict], query_context: str) -> str:
     ``query_context: previous_reply`` by the agent's previous reply when the
     window holds one. Parts are joined by blank lines, so the FTS query's
     per-paragraph token cap gives each its own budget and a long reply cannot
-    crowd out the user's words. Shared by ``before_compose`` and
+    crowd out the user's words. Shared by ``before_held_compose`` and
     ``scripts/eval_memory.py`` so the eval scores the query the daemon runs.
     shortcut: the reply is used whole, however long; trim or cap it if the
     labelled self-contained probes show it diluting short questions.
@@ -1912,7 +1911,7 @@ class MemoryPlugin(CorvidaePlugin):
     depends_on = frozenset({"persistence", "llm", "clock", "trace", "registry", "fork"})
     # The heartbeat owns the hook spec memory's beat section implements; it
     # is optional so a config without a heartbeat starts quietly (#1079).
-    optional_depends_on = frozenset({"heartbeat"})
+    optional_depends_on = frozenset({"heartbeat", "held"})
 
     def __init__(self, pm=None) -> None:
         if pm is not None:
@@ -3705,7 +3704,7 @@ class MemoryPlugin(CorvidaePlugin):
     # ------------------------------------------------------------------
 
     @hookimpl
-    async def before_compose(self, channel, trace_id, annotations) -> Contribution | None:
+    async def before_held_compose(self, channel, trace_id, annotations) -> Contribution | None:
         """Retrieve memories for the inbound user text and contribute them.
 
         Runs only when the window's last non-CONTEXT row is a plain user

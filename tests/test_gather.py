@@ -1,28 +1,24 @@
 """The one gather primitive (#1176 §1): ``corvidae.checks.gather``.
 
-RED phase. Before effect (``should_send_response`` final, ``should_execute_tool``)
-and before compose (``before_compose``) publish to every implementation,
-wait under the channel's check allowance and return what arrived in time.
-Acceptance criteria G1-G5 of the #1176 red-phase brief:
+Before effect (``should_send_response`` final, ``should_execute_tool``) and
+before compose (``before_held_compose``, fired by ``held``) publish to every
+implementation, wait under the channel's check allowance and return what
+arrived in time:
 
-* G1  both gates go through ``corvidae.checks.gather``; ``run_checks`` is gone;
-* G2  an in-time refusal ends the gather at once, and what the still-running
-      checks say afterwards is neither held late nor counted as missed;
-* G3  the missed metric carries a ``phase`` tag;
-* G4  no busy-wait: events plus one timer;
-* G5  stragglers resolve ``True`` only for a late non-empty ``Contribution``,
-      and only after ``on_late`` has returned.
+* both gates and before compose go through ``corvidae.checks.gather``;
+* an in-time refusal ends the gather at once, and what the still-running
+  checks say afterwards is neither held late nor counted as missed;
+* the missed metric carries a ``phase`` tag;
+* no busy-wait: events plus one timer;
+* a straggler resolves to what ``on_late`` returned (``True`` only for a True
+  return), and only after ``on_late`` has returned.
 
 The checks sleep on a FakeClock; each test moves time with ``advance``.
-``corvidae.held`` does not exist yet, so its names are reached through the
-``H`` fixture, which makes each test fail on its own instead of the whole
-module failing to collect.
 """
 
 from __future__ import annotations
 
 import asyncio
-import importlib
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -34,7 +30,7 @@ from corvidae.outbound import OutboundMessage
 from corvidae.tool import tool_to_schema
 from corvidae.trace import mint_trace_id
 from fake_clock import install_kernel_clock
-from helpers import build_plugin_and_channel, drain, drain_task_queue, sent_texts
+from helpers import add_kernel_held, build_plugin_and_channel, drain, drain_task_queue, sent_texts
 from llm_response_fixtures import (
     _make_text_response,
     _make_tool_call,
@@ -48,13 +44,6 @@ DEFAULT_MINIMUM = 5.0
 # ---------------------------------------------------------------------------
 # Fixtures and helpers
 # ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def H():
-    """The not-yet-written ``corvidae.held`` module, imported lazily so a
-    missing module fails the test that needs it (the expected red)."""
-    return importlib.import_module("corvidae.held")
 
 
 def is_refusal(answer: object) -> bool:
@@ -101,8 +90,8 @@ class ClockGate:
 
 
 class ClockSource:
-    """A before_compose implementation answering after ``delay`` fake-clock
-    seconds with ``answer`` (raised when it is an exception)."""
+    """A before_held_compose implementation answering after ``delay``
+    fake-clock seconds with ``answer`` (raised when it is an exception)."""
 
     def __init__(self, clock, delay: float, answer) -> None:
         self.clock = clock
@@ -112,7 +101,7 @@ class ClockSource:
         self.finished = 0
 
     @hookimpl
-    async def before_compose(self, channel, trace_id, annotations):
+    async def before_held_compose(self, channel, trace_id, annotations):
         self.started.set()
         if self.delay:
             await self.clock.sleep(self.delay)
@@ -140,12 +129,12 @@ def _final_kwargs(channel: Channel) -> dict:
 
 
 def _compose_kwargs(channel: Channel) -> dict:
-    """The kwargs a before_compose firing carries."""
+    """The kwargs a before_held_compose firing carries."""
     return {"channel": channel, "trace_id": "t-1", "annotations": {}}
 
 
 @pytest.fixture
-async def env(tmp_path):
+async def env():
     """(plugin, channel, db, clock, metrics): an Agent with a held store and a
     ``shell`` stand-in, on a channel that gets the minimum allowance."""
     plugin, channel, db = await build_plugin_and_channel()
@@ -153,22 +142,7 @@ async def env(tmp_path):
     metrics = MetricsSpy()
     plugin.pm.register(metrics, name="metrics_spy")
 
-    # The agent depends on the held store; register it the way Runtime does
-    # unless the shared helper already did.
-    from corvidae.held import HeldContext
-    from corvidae.spill import NotificationSpill
-
-    # Guarded like held, so a shared helper that registers spill does not collide.
-    if plugin.pm.get_plugin("spill") is None:
-        spill = NotificationSpill()
-        plugin.pm.register(spill, name="spill")
-        await spill.on_init(
-            pm=plugin.pm, config={"daemon": {"notification_spill_dir": str(tmp_path / "spill")}}
-        )
-    if plugin.pm.get_plugin("held") is None:
-        held = HeldContext()
-        plugin.pm.register(held, name="held")
-        await held.on_init(pm=plugin.pm, config={})
+    await add_kernel_held(plugin.pm)
 
     async def shell(command: str) -> str:
         """Run a command."""
@@ -202,14 +176,16 @@ class TestOnePrimitive:
     async def test_g1_both_effect_gates_and_compose_go_through_gather(
         self, env, monkeypatch
     ):
-        """G1: the reply gate, the tool gate and before compose each call
-        ``corvidae.checks.gather``; the phase says which. Drives a real turn
-        (tool call, then final) so the call sites are the Agent's own.
+        """The reply gate and the tool gate (fired by the Agent) and
+        before compose (fired by ``held``) each call ``corvidae.checks.gather``;
+        the phase says which. Drives a real turn (tool call, then final) so
+        the call sites are the plugins' own.
 
-        The spy replaces the name in both modules, because the Agent may bind
-        it with ``from corvidae.checks import gather``."""
+        The spy replaces the name in every module that may bind it with
+        ``from corvidae.checks import gather``."""
         import corvidae.agent as agent_mod
         import corvidae.checks as checks_mod
+        import corvidae.held as held_mod
 
         plugin, channel, db, clock, metrics = env
         real = checks_mod.gather
@@ -224,6 +200,7 @@ class TestOnePrimitive:
 
         monkeypatch.setattr(checks_mod, "gather", spy)
         monkeypatch.setattr(agent_mod, "gather", spy, raising=False)
+        monkeypatch.setattr(held_mod, "gather", spy, raising=False)
         plugin._client.chat.side_effect = [
             _make_tool_call_response([_make_tool_call("c1", "shell", {"command": "id"})]),
             _make_text_response("done"),
@@ -233,10 +210,10 @@ class TestOnePrimitive:
 
         assert ("should_execute_tool", "before_effect") in seen
         assert ("should_send_response", "before_effect") in seen
-        assert ("before_compose", "before_compose") in seen
+        assert ("before_held_compose", "before_compose") in seen
         # And nothing else gathered: three hooks, two phases.
         assert {hook for hook, _ in seen} == {
-            "should_execute_tool", "should_send_response", "before_compose",
+            "should_execute_tool", "should_send_response", "before_held_compose",
         }
 
     def test_g1_gather_symbol_exists(self):
@@ -325,8 +302,9 @@ class TestMissedPhase:
         ]
 
     async def test_g3_before_compose_miss_carries_the_phase(self, env):
-        """G3: a before_compose source that misses its allowance emits
-        ``check.missed`` tagged ``phase=before_compose``."""
+        """A before_held_compose source that misses its allowance emits
+        ``check.missed`` tagged with the hook's name and
+        ``phase=before_compose``."""
         plugin, channel, db, clock, metrics = env
         source = ClockSource(clock, 60, None)
         plugin.pm.register(source, name="slow_source")
@@ -343,7 +321,7 @@ class TestMissedPhase:
         assert metrics.named(CHECK_MISSED_METRIC) == [
             (CHECK_MISSED_METRIC, 1, {
                 "channel": channel.id,
-                "hook": "before_compose",
+                "hook": "before_held_compose",
                 "plugin": "slow_source",
                 "phase": "before_compose",
             }),
@@ -421,55 +399,65 @@ class TestNoBusyWait:
 
 
 class TestStragglers:
-    async def test_g5_one_future_per_running_implementation_settles_by_what_it_brought(
-        self, H
+    async def test_one_future_per_running_implementation_settles_by_what_on_late_returned(
+        self,
     ):
         """G5: at the deadline there is one future per implementation still
-        running (the in-time one has none). Each resolves ``True`` only when
-        the late answer is a non-empty ``Contribution``; an empty one, a
-        ``None`` and a raise resolve ``False``."""
+        running (the in-time one has none). Each resolves to what ``on_late``
+        returned for its answer: ``True`` only for a True return; False for a
+        False or None return, when ``on_late`` raised, and when the
+        implementation raised (``on_late`` is not called)."""
         from corvidae.checks import gather
 
         pm, clock, channel, metrics = _gather_env()
-        quick = ClockSource(clock, 0, H.Contribution("quick", ["in time"]))
-        full = ClockSource(clock, 60, H.Contribution("full", ["late entry"]))
-        empty = ClockSource(clock, 60, H.Contribution("empty", []))
-        nothing = ClockSource(clock, 60, None)
-        boom = ClockSource(clock, 60, RuntimeError("source exploded"))
-        for name, impl in [("quick", quick), ("full", full), ("empty", empty),
-                           ("nothing", nothing), ("boom", boom)]:
+        quick = ClockSource(clock, 0, "in time")
+        sources = {
+            "brought": ClockSource(clock, 60, "late answer"),
+            "declined": ClockSource(clock, 60, "late answer"),
+            "silent": ClockSource(clock, 60, "late answer"),
+            "failing": ClockSource(clock, 60, "late answer"),
+            "boom": ClockSource(clock, 60, RuntimeError("source exploded")),
+        }
+        pm.register(quick, name="quick")
+        for name, impl in sources.items():
             pm.register(impl, name=name)
-        late: list = []
+        late: list[str] = []
+        returns = {"brought": True, "declined": False, "silent": None}
 
         async def on_late(plugin_name, answer):
             late.append(plugin_name)
+            if plugin_name == "failing":
+                raise RuntimeError("handler exploded")
+            return returns[plugin_name]
 
         task = asyncio.create_task(gather(
-            pm, "before_compose", channel=channel, kwargs=_compose_kwargs(channel),
+            pm, "before_held_compose", channel=channel, kwargs=_compose_kwargs(channel),
             allowance=5, clock=clock, on_late=on_late, phase="before_compose",
         ))
-        for impl in (full, empty, nothing, boom):
+        for impl in sources.values():
             await asyncio.wait_for(impl.started.wait(), 1)
         await clock.advance(5)
         gathered = await asyncio.wait_for(task, 1)
 
-        # The in-time answer is a result; the four others are stragglers.
-        assert gathered.results == [H.Contribution("quick", ["in time"])]
-        assert len(gathered.stragglers) == 4
+        # The in-time answer is a result; the five others are stragglers.
+        assert gathered.results == ["in time"]
+        assert len(gathered.stragglers) == 5
         assert not any(f.done() for f in gathered.stragglers)
 
         await clock.advance(60)
         outcomes = await asyncio.wait_for(asyncio.gather(*gathered.stragglers), 1)
-        assert sorted(outcomes) == [False, False, False, True]
+        # Only "brought" has on_late return True.
+        assert sorted(outcomes) == [False, False, False, False, True]
+        assert sorted(late) == ["brought", "declined", "failing", "silent"]
 
-    async def test_g5_a_straggler_resolves_only_after_on_late_returned(self, H):
+    async def test_g5_a_straggler_resolves_only_after_on_late_returned(self):
         """G5: ``ponder`` must never see an entry as landed before it is held,
-        so the future settles after ``on_late`` has returned, not when the
-        implementation returned."""
+        so the future settles with ``on_late``'s return after ``on_late`` has
+        returned, not when the implementation returned."""
         from corvidae.checks import gather
 
         pm, clock, channel, metrics = _gather_env()
-        full = ClockSource(clock, 60, H.Contribution("full", ["late entry"]))
+        full = ClockSource(clock, 60, "late answer")
         pm.register(full, name="full")
         order: list[str] = []
         release = asyncio.Event()
@@ -479,9 +467,10 @@ class TestStragglers:
             entered.set()
             await release.wait()
             order.append("on_late returned")
+            return True
 
         task = asyncio.create_task(gather(
-            pm, "before_compose", channel=channel, kwargs=_compose_kwargs(channel),
+            pm, "before_held_compose", channel=channel, kwargs=_compose_kwargs(channel),
             allowance=5, clock=clock, on_late=on_late, phase="before_compose",
         ))
         await asyncio.wait_for(full.started.wait(), 1)

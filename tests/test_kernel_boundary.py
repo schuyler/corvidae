@@ -64,3 +64,16 @@ def test_kernel_files_import_no_loop_file() -> None:
         if any(module == m or module.startswith(m + ".") for m in LOOP_MODULES)
     ]
     assert offenders == [], "kernel file imports a loop file:\n" + "\n".join(offenders)
+
+
+def test_kernel_files_import_nothing_from_held() -> None:
+    """The kernel files import nothing from corvidae.held, at module level,
+    under TYPE_CHECKING or inside a function: ``held`` is a plugin that may
+    be disabled, and its hooks are its own."""
+    offenders = [
+        f"{path.relative_to(REPO)}:{line}: {module}"
+        for path in (KERNEL / name for name in KERNEL_FILES)
+        for line, module in _imported_modules(path)
+        if module == "corvidae.held" or module.startswith("corvidae.held.")
+    ]
+    assert offenders == [], "kernel file imports corvidae.held:\n" + "\n".join(offenders)

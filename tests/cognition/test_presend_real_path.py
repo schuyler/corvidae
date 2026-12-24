@@ -1,6 +1,6 @@
 """The pre-send hold-and-revise state machine through a real Agent loop (#1149, #1169 part 2).
 
-RED phase. Everything here drives a real ``Agent`` through its queue, in the
+Everything here drives a real ``Agent`` through its queue, in the
 order the kernel runs it: a message or notification is queued,
 ``before_agent_turn`` fires, the held store admits what is due, the scripted
 LLM answers, the ``should_send_response`` "final" gate runs under the check
@@ -52,7 +52,7 @@ from unittest.mock import AsyncMock, MagicMock
 import aiohttp
 import pytest
 from fake_clock import install_kernel_clock
-from helpers import build_plugin_and_channel, drain, drain_task_queue, sent_texts
+from helpers import add_kernel_held, build_plugin_and_channel, drain, drain_task_queue, sent_texts
 from llm_response_fixtures import (
     _make_text_response,
     _make_tool_call,
@@ -69,7 +69,7 @@ from corvidae.trace import mint_trace_id
 #: The minimum allowance a channel gets when nothing else sets one (seconds).
 DEFAULT_MINIMUM = 5.0
 
-#: How the pre-send frame opens (R4); the rest of the header is the kernel's.
+#: How the pre-send frame opens (R4); the rest of the header is ``held``'s.
 PRESEND_FRAME = "[CONTEXT from pre-send check"
 
 #: How a framed late-check row opens (R5).
@@ -299,6 +299,8 @@ async def make_env(P, tmp_path):
         from corvidae.hooks import install_plugin_hookspecs
 
         plugin.pm.register(TracePlugin(plugin.pm), name="trace")
+        # hookspecs=False: install_plugin_hookspecs below installs held's.
+        await add_kernel_held(plugin.pm, hookspecs=False)
         trace, spy, offers = TraceSpy(), NotifySpy(), OfferSpy()
         plugin.pm.register(trace, name="trace_spy")
         plugin.pm.register(spy, name="notify_spy")
@@ -936,10 +938,10 @@ class TestRevisionIsNeverHeld:
 
 
 # ---------------------------------------------------------------------------
-# #1222: a revision queued behind another pending stub keeps its own text
+# A revision queued behind a pending critique wake runs under critique's note
 # ---------------------------------------------------------------------------
 
-#: Stands in for critique's wake note: text that must not stand in for the revision's.
+#: Stands in for critique's wake note: the text the pending wake was queued with.
 CRITIQUE_NOTE = "CRITIQUE WAKE NOTE: reply NO_REPLY unless the findings change something"
 
 #: A finding critique holds for its own origin's turn.
@@ -947,14 +949,14 @@ FINDING = "critique finding: the plan skips a step"
 
 
 class TestRevisionBehindPendingStub:
-    async def test_r1_r2_revision_row_reads_the_revision_stub_and_both_batches_are_admitted(
+    async def test_the_revising_turn_keeps_critiques_note_and_both_batches_are_admitted(
         self, make_env, P
     ):
-        """#1222 R1/R2: a draft of a ``critique``-origin turn is refused while
-        critique's wake stub is pending for the same channel. The revising turn
-        (one turn) has the window's notification row read ``REVISION_STUB_REVISE_ONLY``,
-        not critique's note (R1), and both critique's finding and the pre-send
-        objections are admitted at it (R2)."""
+        """A draft of a ``critique``-origin turn is refused while critique's
+        wake is pending for the same channel. One turn follows: its
+        notification row, in the window and in its prompt, carries critique's
+        note and not the revision's text, and both critique's finding and the
+        pre-send objections are admitted and announced at it."""
         from corvidae.held import HeldContext
         from corvidae.hooks import get_dependency
 
@@ -983,13 +985,13 @@ class TestRevisionBehindPendingStub:
 
         # One draft call and one revising call.
         assert env.plugin._client.chat.await_count == 2
-        # R1: the stub row in the window and the revising prompt carry the revision's text.
+        # The wake's row keeps the text it was queued with, in the window and the prompt.
         window = "\n".join(str(m.get("content")) for m in env.channel.conversation.messages)
-        assert P.REVISION_STUB_REVISE_ONLY in window
-        assert CRITIQUE_NOTE not in window
-        assert P.REVISION_STUB_REVISE_ONLY in prompt_text(env.plugin, 1)
-        assert CRITIQUE_NOTE not in prompt_text(env.plugin, 1)
-        # R2: both batches reach the revising turn's prompt, and both were announced.
+        assert CRITIQUE_NOTE in window
+        assert P.REVISION_STUB_REVISE_ONLY not in window
+        assert CRITIQUE_NOTE in prompt_text(env.plugin, 1)
+        assert P.REVISION_STUB_REVISE_ONLY not in prompt_text(env.plugin, 1)
+        # Both batches reach the revising turn's prompt, and both were announced.
         assert FINDING in prompt_text(env.plugin, 1)
         assert OBJECTIONS[0] in prompt_text(env.plugin, 1)
         assert len(env.offers.of(P.SOURCE)) == 1

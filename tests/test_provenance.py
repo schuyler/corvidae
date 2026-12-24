@@ -31,7 +31,7 @@ from corvidae.scheduler import SchedulerPlugin
 from corvidae.tool import DEFAULT_TOOL_TIMEOUTS
 from corvidae.tool_collection import ToolCollectionPlugin
 from corvidae.trace import mint_trace_id
-from tests.helpers import build_plugin_and_channel, drain, skip_warnings
+from tests.helpers import add_kernel_held, build_plugin_and_channel, drain, skip_warnings
 
 KEY = b"k" * 32
 CH = "signal:a"
@@ -296,7 +296,7 @@ def test_names_are_cut_and_ids_render_whole():
 
 
 class Declarer(CorvidaePlugin):
-    # Not "origin": the kernel's held store declares that one, so a test with
+    # Not "origin": the ``held`` plugin declares that one, so a test with
     # no declarer would still see it (#1176).
     model_visible_annotations = frozenset({"mood"})
 
@@ -326,6 +326,7 @@ async def started(tmp_path):
         from fake_clock import install_kernel_clock
 
         install_kernel_clock(plugin.pm)
+        await add_kernel_held(plugin.pm)
         await plugin._start_plugin({"_base_dir": tmp_path})
         made.append((plugin, db))
         return plugin, channel, db, persisted

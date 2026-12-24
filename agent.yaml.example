@@ -141,7 +141,7 @@ agent:
 #                                     # agent's rebuilt view; replaces the removed consolidation_prompt
 #                                     # (still set: startup warning, ignored)
 
-# Admission policy for held text (optional; see docs/configuration.md). The kernel frames and
+# Admission policy for held text (optional; see docs/configuration.md). The `held` plugin frames and
 # appends held text; the funnel decides what of it a turn admits: dedupe, budgets, caps, TTL.
 # funnel:
 #   default_budget: 512               # tokens per held batch offered to a turn when the source has no override
@@ -155,7 +155,7 @@ agent:
 # docs/configuration.md "markdown_recall"). Searches a folder of markdown
 # files for the turn the agent is about to take and contributes the hits to
 # that turn's prompt as framed CONTEXT. The files are untrusted text; the
-# kernel's held-text store frames them and is the only route to the window.
+# held-text store frames them and is the only route to the window.
 # markdown_recall:
 #   root: state/markdown_recall       # the folder to mirror (relative to the workspace)
 #   db_path: state/markdown_recall/index.db  # the SQLite index (vec0 + FTS5); the files are the source of truth

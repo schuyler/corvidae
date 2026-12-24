@@ -2,9 +2,9 @@
 
 A *recall source* looks something up for the turn the agent is about to take
 (a wiki, a folder of notes) and contributes the result to the turn's prompt.
-The kernel's ``before_compose`` gather calls it and its held-text store owns
-admission (framing, persistence, and through the funnel's policy dedupe and
-budgets); this module owns what every source repeats:
+``held`` calls it through its ``before_held_compose`` gather and owns
+admission (framing, and through the funnel's policy dedupe and budgets); this
+module owns what every source repeats:
 
 - the gate: search only when the window tail is a plain user message, with the
   query memory builds (``retrieval_query``);
@@ -14,7 +14,7 @@ budgets); this module owns what every source repeats:
   rejected-value messages;
 - fail-soft wrapping: a search that raises or times out is logged with the
   source, the channel and the traceback and contributes nothing;
-- the ``before_compose`` implementation that runs the search and returns a
+- the ``before_held_compose`` implementation that runs the search and returns a
   ``Contribution``.
 
 A source is a plugin that subclasses ``RecallSourceMixin`` and
@@ -24,10 +24,10 @@ a plugin: it has no entry point. Retrieved text reaches the window only through
 the store's framing (PRD principle 9), so the mixin adds no route for
 untrusted text of its own.
 
-Same-turn admission (R2.3): the mixin awaits its search inside
-``before_compose``, so a hit that comes back within the channel's check
-allowance is in the same turn's prompt. A slower one is held by the kernel and
-admitted at the channel's next turn.
+Same-turn admission: the mixin awaits its search inside
+``before_held_compose``, so a hit that comes back within the channel's check
+allowance is in the same turn's prompt. A slower one is held and admitted
+at the channel's next turn.
 """
 
 from __future__ import annotations
@@ -171,6 +171,9 @@ class RecallSourceMixin:
     and override ``search`` and ``render``.
     """
 
+    # The plugin implementing before_held_compose names ``held`` here, so a
+    # daemon without it logs the hookimpl as inactive, not as a typo.
+    optional_depends_on = frozenset({"held"})
     # The frame label for the held-text store; the host sets it.
     source_name: str = ""
     # The host's agent.yaml block, holding cooldown and timeout; the host sets it.
@@ -213,7 +216,7 @@ class RecallSourceMixin:
         )
 
     @hookimpl
-    async def before_compose(self, channel, trace_id, annotations) -> Contribution | None:
+    async def before_held_compose(self, channel, trace_id, annotations) -> Contribution | None:
         """Search for this turn and contribute the rendered hits.
 
         Returns None, without searching, when the tail is not a plain user

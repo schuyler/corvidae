@@ -23,7 +23,7 @@ from corvidae.channel import ChannelConfig, ChannelRegistry, load_channel_config
 from corvidae.context import ContextWindow
 from corvidae.persistence import init_db
 from corvidae.channel import resolve_system_prompt
-from helpers import add_kernel_held, started_compaction, stub_llm_config, attach_store
+from helpers import started_compaction, stub_llm_config, attach_store
 
 
 # ---------------------------------------------------------------------------
@@ -850,7 +850,6 @@ class TestAgentLogging:
         tools_plugin.registry = ToolRegistry()
         pm.register(tools_plugin, name="tools")
 
-        await add_kernel_held(pm)
         from fake_clock import install_kernel_clock
 
         install_kernel_clock(pm)
@@ -894,7 +893,6 @@ class TestAgentLogging:
         persistence._registry = registry
         pm.register(persistence, name="persistence")
 
-        await add_kernel_held(pm)
         plugin = Agent(pm)
         pm.register(plugin, name="agent")
         plugin._registry = registry

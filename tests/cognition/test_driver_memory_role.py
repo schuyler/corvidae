@@ -59,7 +59,7 @@ async def _start_daemon_plugins(state_dir: Path):
     config["_base_dir"] = state_dir
     pm = create_plugin_manager()
     # Kernel clock MemoryPlugin.on_start resolves, and the
-    # kernel's held-text store that admits what memory contributes (#1176).
+    # ``held`` plugin that admits what memory contributes (#1176).
     install_kernel_clock(pm)
     add_kernel_registry(pm)
     await add_kernel_held(pm)
@@ -82,7 +82,7 @@ async def _turn(pm, memory: MemoryPlugin, channel: Channel, text: str) -> None:
     """The turn-loop entry: append the user message, gather memory's
     contribution, and let the held store admit it through the funnel's policy."""
     channel.conversation.append({"role": "user", "content": text})
-    contribution = await memory.before_compose(channel=channel, trace_id=None, annotations={})
+    contribution = await memory.before_held_compose(channel=channel, trace_id=None, annotations={})
     await pm.get_plugin("held").admit_for_turn(
         channel, channel.conversation, trace_id=None, origin=None,
         contributions=[contribution] if contribution is not None else [],

@@ -77,7 +77,7 @@ class MarkdownRecallPlugin(RecallSourceMixin, CorvidaePlugin):
         await super().on_init(pm, config)  # stores self.pm and self.config
         self._pm = pm
         # The recall gate (cooldown/timeout) is always initialized, even
-        # when the plugin is inert: the mixin's before_compose runs on
+        # when the plugin is inert: the mixin's before_held_compose runs on
         # every user turn and raises if _recall_gate is None (#739). An
         # inert source's search() returns None, so the gate is never
         # exercised.

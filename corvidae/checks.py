@@ -5,8 +5,8 @@ every implementation of a hook, waits for the answers for no longer than the
 channel's check allowance, and returns what arrived in time is ``gather``. It
 has two kinds of caller, told apart by ``phase``: the before-effect gates
 (the final ``should_send_response``, ``should_execute_tool``), which ask for
-verdicts, and before compose (``before_compose``), which asks for context
-contributions. Each implementation is called separately and concurrently; the
+verdicts, and before compose (``before_held_compose``, fired by ``held``),
+which asks for context contributions. Each implementation is called separately and concurrently; the
 caller resolves the in-time answers its own way. An implementation still
 running at the deadline is left running: the miss is recorded (a debug line
 and the ``check.missed`` counter, tagged with the phase), and what it returns
@@ -24,7 +24,6 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from corvidae.held import Contribution
 from corvidae.hooks import owning_transport
 
 if TYPE_CHECKING:
@@ -41,9 +40,10 @@ CHECK_MISSED_METRIC = "check.missed"
 #: unset. It is also what a channel whose transport declares none gets.
 DEFAULT_CHECK_ALLOWANCE_MIN = 5.0
 
-#: Called with (plugin name, verdict) for a check that returns after the
-#: deadline without raising.
-LateHandler = Callable[[str, object], Awaitable[None]]
+#: Called with (plugin name, answer) for an implementation that returns after
+#: the deadline without raising. A True return settles that implementation's
+#: straggler future True; None or False settles it False.
+LateHandler = Callable[[str, object], Awaitable[bool | None]]
 
 #: Late-answer deliveries in flight, held so the loop does not drop them.
 _LATE_DELIVERIES: set[asyncio.Future[None]] = set()
@@ -59,8 +59,8 @@ class Gathered:
     #: In-time answers in pluggy's call order, after the wrappers ran.
     results: list[object]
     #: One future per implementation not answered in time; it resolves True
-    #: when its late answer was a non-empty ``Contribution`` (after ``on_late``
-    #: returned), False otherwise (a raise, an empty answer, a discarded one).
+    #: when ``on_late`` returned True for its late answer (after it returned),
+    #: False otherwise (a raise, a None or False return, a discarded answer).
     stragglers: list["asyncio.Future[bool]"]
 
 
@@ -179,8 +179,7 @@ async def gather(
         """Hand one late answer to ``on_late``, then settle its straggler future."""
         brought = False
         try:
-            await on_late(plugin_name, verdict)
-            brought = isinstance(verdict, Contribution) and bool(verdict.entries)
+            brought = bool(await on_late(plugin_name, verdict))
         except Exception:
             logger.warning(
                 "%s: handling the late answer of %s on %s failed",

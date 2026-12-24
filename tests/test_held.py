@@ -1,26 +1,20 @@
-"""The held-text store (#1176 §2-3): ``corvidae.held``, a kernel plugin named
-``held``.
+"""The held-text store (#1176): ``corvidae.held``, the plugin named ``held``.
 
-RED phase. These tests drive the store directly (``hold``, ``hold_and_wake``,
+These tests drive the store directly (``hold``, ``hold_and_wake``,
 ``admit_for_turn``, ``on_stop``) on a hand-built plugin manager with a
 FakeClock, real persistence and a real ``NotificationSpill``. They cover the
 store's own contract: what it appends, in what order, what it announces, what
 it cuts and what it logs. Behaviour that depends on the agent loop (a call
 outstanding, a stub turn arriving, the before-compose gather) is proven
 through the Agent in ``tests/test_held_turn.py``; admitting directly is
-equivalent here because the Agent only calls ``admit_for_turn`` on a turn that
-can append, with the origin it read from the item's annotations.
-
-Criteria covered: H2, H3, H6, H7, H8, H9, H10, H11, H12.
-
-``corvidae.held`` does not exist yet; its names are reached through the ``H``
-fixture so each test fails on its own.
+equivalent here because ``held``'s ``before_agent_turn`` calls
+``admit_for_turn`` only on a turn that can append, with the origin it read
+from the item's annotations.
 """
 
 from __future__ import annotations
 
 import importlib
-import json
 import logging
 import re
 from dataclasses import dataclass
@@ -50,7 +44,7 @@ FRAME_END = "[end CONTEXT from {source}]"
 
 @pytest.fixture
 def H():
-    """The not-yet-written ``corvidae.held`` module, imported lazily."""
+    """The ``corvidae.held`` module."""
     return importlib.import_module("corvidae.held")
 
 
@@ -98,7 +92,7 @@ async def store(H, tmp_path):
     """A pm with clock, registry, persistence, spill and the held store.
 
     ``on_notify`` is an AsyncMock so stub firings are observable without an
-    Agent. Only the kernel's own seeds are registered for the policy hook.
+    Agent. Only ``held``'s own seed is registered for the policy hook.
     """
     db, _reader, _writer = await open_test_store()
     pm = create_plugin_manager()
@@ -117,6 +111,7 @@ async def store(H, tmp_path):
 
     held = H.HeldContext()
     pm.register(held, name="held")
+    pm.add_hookspecs(H.HeldSpec)
     await held.on_init(pm=pm, config={})
 
     notify = AsyncMock()
@@ -128,16 +123,6 @@ async def store(H, tmp_path):
     yield Store(pm, held, clock, channel, conv, db, notify, spill, registry, spill_dir)
     await clock.close()
     await db.close()
-
-
-async def logged_rows(db, channel_id: str) -> list[tuple[dict, str]]:
-    """(message dict, message_type) for each message_log row of a channel."""
-    async with db.execute(
-        "SELECT message, message_type FROM message_log WHERE channel_id = ? ORDER BY id",
-        (channel_id,),
-    ) as cursor:
-        rows = await cursor.fetchall()
-    return [(json.loads(m), t) for m, t in rows]
 
 
 class Reverse:
@@ -207,9 +192,7 @@ class TestHold:
         self, store, origin
     ):
         """H2: ``hold`` waits for no stub. Whatever origin the next turn
-        carries, the entries land as ONE framed CONTEXT row, persisted, with
-        the log id set on the window row (so the agent's persist loop does not
-        store it twice)."""
+        carries, the entries land as ONE framed CONTEXT row."""
         await store.held.hold(store.channel, "notes", ["first fact", "second fact"])
         assert store.context_rows() == []
 
@@ -220,11 +203,6 @@ class TestHold:
         assert row.endswith(FRAME_END.format(source="notes"))
         assert "first fact" in row and "second fact" in row
         assert row.index("first fact") < row.index("second fact")
-        window_row = store.conv.messages[-1]
-        assert isinstance(window_row.get("_db_id"), int)
-        persisted = await logged_rows(store.db, store.channel.id)
-        assert [t for _, t in persisted] == ["context"]
-        assert persisted[0][0]["content"] == row
 
         # Admitted once: the next turn finds nothing held.
         await store.admit(origin=origin)
@@ -241,7 +219,7 @@ class TestHoldAndWake:
     async def test_h3_one_stub_per_pair_while_one_is_pending(self, store, H):
         """H3: two ``hold_and_wake`` calls for the same (channel, origin) fire
         exactly one ``on_notify`` stub; it is an ordinary notification (no
-        tool_call_id) carrying the origin and the kernel's stub annotation
+        tool_call_id) carrying the origin and ``held``'s stub annotation
         key, so the agent can tell it from a task completion that has the
         same origin."""
         await store.held.hold_and_wake(store.channel, "critique", "critique", ["verdict one"])
@@ -289,16 +267,22 @@ class TestHoldAndWake:
 
 class TestPolicy:
     async def test_h6_without_a_policy_plugin_every_entry_is_admitted_in_order(
-        self, store, H
+        self, store, H, caplog
     ):
-        """H6: only the kernel's admit-all seed answers
-        ``transform_held_admission``: every entry of every batch is admitted,
-        in the order offered (held batches first, then this turn's
-        contributions), one CONTEXT row per batch."""
+        """With no policy plugin, only ``held``'s own admit-all seed
+        answers ``transform_held_admission``: every entry of every batch is
+        admitted, in the order offered (held batches first, then this turn's
+        contributions), one CONTEXT row per batch, and nothing warns."""
         await store.held.hold(store.channel, "a", ["a1", "a2"])
         await store.held.hold(store.channel, "b", ["b1"])
 
-        await store.admit(contributions=[H.Contribution("c", ["c1", "c2", "c3"])])
+        with caplog.at_level(logging.WARNING):
+            await store.admit(contributions=[H.Contribution("c", ["c1", "c2", "c3"])])
+
+        assert [
+            r.getMessage() for r in caplog.records
+            if r.name == "corvidae.held" and r.levelno >= logging.WARNING
+        ] == []
 
         rows = store.context_rows()
         assert len(rows) == 3
@@ -312,7 +296,7 @@ class TestPolicy:
     async def test_h7_policy_order_is_the_order_rows_are_appended(self, store, H):
         """H7: a ``transform_held_admission`` implementation that returns the
         plans reversed makes the rows land in that order: ordering across
-        sources belongs to policy, not to the kernel."""
+        sources belongs to policy, not to the store."""
         store.pm.register(Reverse(), name="reverse_policy")
         await store.held.hold(store.channel, "a", ["a1"])
         await store.held.hold(store.channel, "b", ["b1"])
@@ -376,7 +360,7 @@ class TestUnlisted:
     ):
         """H9: a policy that admits entry 0 and lists nothing else leaves
         entry 1 of a ``once`` batch (a before-compose contribution) unlisted:
-        the kernel drops it, and logs a WARNING naming channel and source. It
+        the store drops it, and logs a WARNING naming channel and source. It
         is not offered again at the next turn."""
         store.pm.register(AdmitFirstOnly(), name="policy")
 
@@ -476,7 +460,7 @@ class TestNoExpiry:
         self, store, caplog
     ):
         """H11: a held batch records ``created`` from the kernel clock's
-        monotonic time, and the kernel drops nothing for age: ten days later
+        monotonic time, and the store drops nothing for age: ten days later
         it is still offered to policy with the same ``created`` and admitted."""
         observe = Observe()
         store.pm.register(observe, name="observe")
@@ -584,21 +568,23 @@ class TestStubLifecycle:
         assert store.notify.await_count == 2
 
     async def test_a_batch_held_mid_drain_still_fires_its_stub(self, store):
-        """A batch held while the drain persists its row (flag already spent)
-        fires its own stub and is not wedged behind a stale flag."""
-        orig = store.pm.ahook.persist_message
-        registered = {"done": False}
+        """A batch held while the drain announces its batch (flag already
+        spent) fires its own stub and is not wedged behind a stale flag."""
+        held = store.held
 
-        async def holding_persist(**kwargs):
-            # Hold batch B exactly once, in the middle of the drain.
-            if not registered["done"]:
-                registered["done"] = True
-                await store.held.hold_and_wake(
-                    store.channel, "critique", "critique", ["payload B"]
-                )
-            return await orig(**kwargs)
+        class HoldsOnAdmitted:
+            done = False
 
-        store.pm.ahook.persist_message = holding_persist
+            @hookimpl
+            async def on_held_admitted(
+                self, channel, source, trace_id, admitted_keys, duplicate_keys
+            ):
+                # Hold batch B exactly once, in the middle of the drain.
+                if not self.done:
+                    self.done = True
+                    await held.hold_and_wake(channel, "critique", "critique", ["payload B"])
+
+        store.pm.register(HoldsOnAdmitted(), name="holds_on_admitted")
         await store.held.hold_and_wake(store.channel, "critique", "critique", ["payload A"])
         assert store.notify.await_count == 1
 
@@ -610,7 +596,8 @@ class TestStubLifecycle:
 
     async def test_a_failed_stub_marks_the_pair_so_it_fires_again(self, store, caplog):
         """A stub whose firing raises clears its pending flag and marks the
-        pair: the channel's next ``turn_ended`` fires it again."""
+        pair: the channel's next ``on_agent_response``, with no call
+        outstanding, fires it again."""
         failing = RaisingNotify()
         # The real hook, so the failure comes from a sibling hookimpl.
         del store.pm.ahook_raise.on_notify
@@ -621,7 +608,10 @@ class TestStubLifecycle:
         assert failing.calls == 1
         assert any("failed to fire" in r.getMessage() for r in caplog.records)
 
-        await store.held.turn_ended(store.channel)
+        await store.pm.ahook.on_agent_response(
+            channel=store.channel, request_text="verdict", response_text="ok",
+            trace_id=None, annotations={}, logprobs=None,
+        )
 
         assert failing.calls == 2
 
@@ -715,71 +705,3 @@ class TestPolicyFailure:
         ]
         assert "Fix the transform_held_admission" in warning
         assert "every held entry is admitted" in warning
-
-
-class FailFirstThenRecord:
-    """A sibling ``on_notify`` that fails its first call and records the texts of later ones."""
-
-    def __init__(self) -> None:
-        self.calls = 0
-        self.texts: list[str] = []
-
-    @hookimpl
-    async def on_notify(self, channel, source, text, tool_call_id, annotations):
-        self.calls += 1
-        # Only the first firing fails, so the pair is marked for a re-fire.
-        if self.calls == 1:
-            raise RuntimeError("sibling on_notify exploded")
-        self.texts.append(text)
-
-
-class TestStubTextWins:
-    """#1222: a caller may declare its stub text the one a pending stub carries."""
-
-    async def test_a_winning_batch_replaces_the_pending_stub_text_and_a_later_plain_one_does_not(
-        self, store
-    ):
-        """#1222: with a critique stub pending, a ``stub_text_wins=True`` batch
-        makes ``stub_text`` return its text; a later batch without the flag
-        leaves it (the reverse-order case: the winner is not displaced)."""
-        await store.held.hold_and_wake(
-            store.channel, "critique", "critique", ["finding"], stub_text="critique note"
-        )
-        assert store.held.stub_text(store.channel.id, "critique") == "critique note"
-
-        # A winning batch queues behind the pending stub and takes its text.
-        await store.held.hold_and_wake(
-            store.channel, "critique", "pre-send check", ["objection"],
-            stub_text="revise please", stub_text_wins=True,
-        )
-        assert store.held.stub_text(store.channel.id, "critique") == "revise please"
-
-        # A later batch without the flag does not replace the winner.
-        await store.held.hold_and_wake(
-            store.channel, "critique", "critique", ["finding two"], stub_text="critique again"
-        )
-        assert store.held.stub_text(store.channel.id, "critique") == "revise please"
-        # Still one stub: every batch queued behind the first.
-        store.notify.assert_awaited_once()
-
-    async def test_a_winning_batch_text_is_what_a_rearmed_pair_refires(self, store):
-        """#1222: when the pair's stub failed to fire (marked for re-arm), a
-        winning batch's text is what ``turn_ended`` fires."""
-        recorder = FailFirstThenRecord()
-        # The real hook, so the failure comes from a sibling hookimpl.
-        del store.pm.ahook_raise.on_notify
-        store.pm.register(recorder, name="fail_first")
-
-        await store.held.hold_and_wake(
-            store.channel, "critique", "critique", ["finding"], stub_text="critique note"
-        )
-        assert recorder.calls == 1
-
-        # The pair is marked for re-arm; the winning batch queues behind it.
-        await store.held.hold_and_wake(
-            store.channel, "critique", "pre-send check", ["objection"],
-            stub_text="revise please", stub_text_wins=True,
-        )
-        await store.held.turn_ended(store.channel)
-
-        assert recorder.texts == ["revise please"]

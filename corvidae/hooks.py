@@ -49,7 +49,6 @@ if TYPE_CHECKING:
     from corvidae.admission import WorkRefusal
     from corvidae.channel import Channel
     from corvidae.context import ContextWindow, MessageType
-    from corvidae.held import BatchPlan, Contribution, HeldBatch
 
 T = TypeVar("T")
 
@@ -285,9 +284,9 @@ class Refusal:
     """A veto that says why (#1162).
 
     A veto implementation may return one in place of a bare ``False``; both
-    veto. The reason is what a refusal that arrives after its check allowance
-    ran out carries to the channel's window, where a bare ``False`` has
-    nothing to say.
+    veto. The reason, which a bare ``False`` lacks, is what a refusal that
+    arrives after its check allowance ran out carries to the channel's window
+    when the ``held`` plugin is loaded.
 
     Attributes:
         reason: Plain-language text naming what the check found.
@@ -444,15 +443,6 @@ class _SeedHooksPlugin:
     @hookimpl(trylast=True)
     async def transform_tool_result(self, result, **kwargs) -> str:
         return result
-
-    @hookimpl(trylast=True)
-    async def transform_held_admission(self, channel, conversation, batches) -> "list[BatchPlan]":
-        # The admit-all seed (#1176): one plan per batch, in the order offered,
-        # admitting every entry. A policy plugin's plain hookimpl runs before this one to dedupe, budget
-        # and reorder. Imported here because corvidae.held imports this module.
-        from corvidae.held import admit_all_plans
-
-        return admit_all_plans(batches)
 
 
 def _check_hook_arg_binding(pm: pluggy.PluginManager) -> None:
@@ -1253,8 +1243,9 @@ class AgentSpec:
         no opinion while its siblings' verdicts stand, and the reply waits
         for verdicts no longer than the allowance. A verdict that arrives
         later decides nothing; a refusal among them (``Refusal``, or a bare
-        ``False`` with no reason given) reaches the channel's window as a
-        framed CONTEXT row at its next turn, and wakes no turn. The other
+        ``False`` with no reason given) reaches the channel's window, when the
+        ``held`` plugin is loaded, as a framed CONTEXT row at its next turn,
+        and wakes no turn. The other
         firings are dispatched as before, with no allowance, and one raising
         implementation there still discards every verdict.
 
@@ -1312,8 +1303,9 @@ class AgentSpec:
         (``corvidae.checks.gather``): every implementation runs
         concurrently and the call waits no longer than the allowance, then
         runs unchecked; the miss is recorded. A refusal that arrives later
-        refuses nothing but reaches the channel's window as a framed CONTEXT
-        row at its next turn, and wakes no turn. An implementation that raises
+        refuses nothing but reaches the channel's window, when the ``held``
+        plugin is loaded, as a framed CONTEXT row at its next turn, and wakes
+        no turn. An implementation that raises
         is logged at warning and counts as no refusal (fail open, PRD
         principle 5); one that must refuse when it fails catches its own
         failure and refuses.
@@ -1817,88 +1809,6 @@ class AgentSpec:
             annotations: The annotations dict; producers of notifications
                 may stamp keys into it through ``on_notify``, and the dict
                 travels with the trace id through task cycles.
-        """
-
-    @hookspec
-    async def before_compose(
-        self,
-        channel: "Channel",
-        trace_id: str | None,
-        annotations: dict,
-    ) -> "Contribution | None":
-        """Offer context for this turn's prompt, under the check allowance (#1176).
-
-        Grammar class: observe (the kernel gathers it itself, never through
-        ``pm.ahook``).
-
-        Runs at step 6 of the agent loop, after ``before_agent_turn``. The
-        kernel calls every implementation concurrently with
-        ``corvidae.checks.gather`` and waits at most the channel's check
-        allowance. An answer in time is admitted into this turn's prompt as a
-        framed CONTEXT row; one that misses the allowance is held and admitted
-        at the channel's next turn, and wakes nothing. Return a
-        ``corvidae.held.Contribution`` (an empty one is allowed and closes the
-        source's records), or None for nothing. Any other value is logged at
-        WARNING and dropped.
-
-        Args:
-            channel: The Channel whose turn is being composed.
-            trace_id: The current turn's trace id, or None.
-            annotations: The turn's annotations dict.
-        """
-
-    @hookspec(firstresult=True)
-    async def transform_held_admission(
-        self,
-        channel: "Channel",
-        conversation: "ContextWindow",
-        batches: "list[HeldBatch]",
-    ) -> "list[BatchPlan] | None":
-        """Decide what of the held batches this turn admits (#1176).
-
-        Grammar class: transform (firstresult=True wrapper chain with a
-        trylast seed on _SeedHooksPlugin). The seed admits every entry of
-        every batch in the order offered. A wrapper (``@hookimpl(wrapper=True)``)
-        dedupes, budgets and reorders by returning a different plan list: the
-        list's order is the order rows are appended. A malformed plan (an
-        index out of range, a duplicated entry or batch) is logged at WARNING
-        and every batch is admitted as offered. The kernel frames what is
-        admitted whatever this hook returns.
-
-        Args:
-            channel: The Channel being admitted to.
-            conversation: Its ContextWindow, for dedupe against what the
-                window already holds.
-            batches: Every batch due this turn, in the order offered.
-
-        Returns:
-            One ``BatchPlan`` per batch it decides on.
-        """
-
-    @hookspec
-    async def on_held_admitted(
-        self,
-        channel: "Channel",
-        source: str,
-        trace_id: str | None,
-        admitted_keys: list[str],
-        duplicate_keys: list[str],
-    ) -> None:
-        """A held batch was offered to a turn and its outcome is known (#1176).
-
-        Grammar class: observe (broadcast; return value ignored).
-
-        Fires once per offered batch, one with nothing admitted included, so a
-        source can close its records. A key is the entry's key, or its text
-        when the batch has no keys. ``trace_id`` is the trace that produced
-        the batch, not the admitting turn's.
-
-        Args:
-            channel: The Channel admitted to.
-            source: The batch's source label.
-            trace_id: The producing trace id, or None.
-            admitted_keys: Keys of the entries appended to the window.
-            duplicate_keys: Keys of the entries policy marked duplicates.
         """
 
     @hookspec

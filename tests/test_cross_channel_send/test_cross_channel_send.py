@@ -13,7 +13,6 @@ from unittest.mock import AsyncMock, MagicMock
 import aiosqlite
 import pytest
 from _optional_extras import optional_extra
-from helpers import add_kernel_held
 
 with optional_extra("cross_channel_send"):
     from cross_channel_send import CrossChannelSendPlugin
@@ -61,7 +60,6 @@ async def _build_harness(
     pm.register(thinking_plugin, name="thinking")
     await thinking_plugin.on_init(pm=pm, config=full_config)
 
-    await add_kernel_held(pm)
     plugin = Agent()
     pm.register(plugin, name="agent")
     plugin.pm = pm
@@ -712,7 +710,6 @@ class TestIntegration:
         pm.register(thinking_plugin, name="thinking")
         await thinking_plugin.on_init(pm=pm, config={})
 
-        await add_kernel_held(pm)
         agent = Agent()
         pm.register(agent, name="agent")
         agent.pm = pm
@@ -799,7 +796,6 @@ class TestIntegration:
         pm.register(thinking_plugin, name="thinking")
         await thinking_plugin.on_init(pm=pm, config={})
 
-        await add_kernel_held(pm)
         agent = Agent()
         pm.register(agent, name="agent")
         agent.pm = pm
@@ -884,7 +880,6 @@ class TestIntegration:
         pm.register(thinking_plugin, name="thinking")
         await thinking_plugin.on_init(pm=pm, config={})
 
-        await add_kernel_held(pm)
         agent = Agent()
         pm.register(agent, name="agent")
         agent.pm = pm
@@ -1113,7 +1108,6 @@ class TestHopPropagation:
         pm.register(thinking_plugin, name="thinking")
         await thinking_plugin.on_init(pm=pm, config={})
 
-        await add_kernel_held(pm)
         agent = Agent()
         pm.register(agent, name="agent")
         agent.pm = pm
@@ -1193,7 +1187,6 @@ class TestHopPropagation:
         pm.register(thinking_plugin, name="thinking")
         await thinking_plugin.on_init(pm=pm, config={})
 
-        await add_kernel_held(pm)
         agent = Agent()
         pm.register(agent, name="agent")
         agent.pm = pm

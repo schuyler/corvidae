@@ -568,7 +568,7 @@ def probe_query(query: LabelQuery, query_context: str) -> str:
 
     The probe becomes a two-row window (its context as the previous reply,
     then its text as the unanswered user message) and goes through
-    ``retrieval_query``, so the eval cannot drift from ``before_compose``.
+    ``retrieval_query``, so the eval cannot drift from ``before_held_compose``.
     """
     from corvidae_cognition.memory import retrieval_query
 
@@ -812,7 +812,7 @@ async def run_snapshot_evaluation(
             top = pool.ranked[: pool.k]
             top_ids = [c["id"] for c in top]
             # The gate is the daemon's (#802), so a threshold fitted here is
-            # the one before_compose applies.
+            # the one before_held_compose applies.
             admitted = admitted_candidates(top, pool.degraded)
             admitted_ids = {c["id"] for c in admitted}
             # False admits are measured only where the gate ran: a degraded

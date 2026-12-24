@@ -1,23 +1,19 @@
 """The held-text store inside the agent loop (#1176 §2, §4).
 
-RED phase. Everything here drives a real Agent through its queue: a user
-message or a notification goes in, ``before_agent_turn`` and the new
-``before_compose`` gather run at step 6, the prompt goes to a scripted LLM
-client, and the tests read what the model was shown (``chat.await_args_list``)
-and what the window holds. A hand-call of ``admit_for_turn`` would skip the
-step-6 order, the can-append check and the ``turn_ended`` hook, which is what
-these criteria are about. (The store's own contract is in tests/test_held.py.)
-
-Criteria covered: H1, H4, H5, H13, H14.
-
-``corvidae.held`` does not exist yet; its names are reached through the ``H``
-fixture so each test fails on its own.
+Everything here drives a real Agent through its queue: a user message or a
+notification goes in, ``before_agent_turn`` runs (``held`` fires
+``before_held_compose`` from it), the prompt goes to a scripted LLM client, and
+the tests read what the model was shown (``chat.await_args_list``) and what the
+window holds. A hand-call of ``admit_for_turn`` would skip the hook order, the
+pending-call check and the re-fire from ``on_agent_response``, which is what
+these tests are about. (The store's own contract is in tests/test_held.py.)
 """
 
 from __future__ import annotations
 
 import asyncio
 import importlib
+import json
 import logging
 from unittest.mock import AsyncMock, MagicMock
 
@@ -30,7 +26,7 @@ from corvidae.queue import SerialQueue
 from corvidae.tool import tool_to_schema
 from corvidae.trace import mint_trace_id
 from fake_clock import install_kernel_clock
-from helpers import build_plugin_and_channel, drain, drain_task_queue
+from helpers import add_kernel_held, build_plugin_and_channel, drain, drain_task_queue
 from llm_response_fixtures import (
     _make_text_response,
     _make_tool_call,
@@ -52,14 +48,15 @@ LATE_FOOTER = "[end CONTEXT from late check]"
 
 @pytest.fixture
 def H():
-    """The not-yet-written ``corvidae.held`` module, imported lazily."""
+    """The ``corvidae.held`` module."""
     return importlib.import_module("corvidae.held")
 
 
 class Source:
-    """A before_compose implementation. Each firing takes the next
-    ``(delay, answer)`` from ``plan`` (None at once when the plan runs out)
-    and sleeps ``delay`` fake-clock seconds before answering."""
+    """A before_held_compose implementation. Each firing takes the next
+    ``(delay, answer)`` from ``plan`` (None at once when the plan runs out),
+    sleeps ``delay`` fake-clock seconds, then answers, or raises when the
+    answer is an exception."""
 
     def __init__(self, clock, plan):
         self.clock = clock
@@ -69,13 +66,30 @@ class Source:
         self.offers = 0
 
     @hookimpl
-    async def before_compose(self, channel, trace_id, annotations):
+    async def before_held_compose(self, channel, trace_id, annotations):
         self.offers += 1
         self.started.set()
         delay, answer = self.plan.pop(0) if self.plan else (0, None)
         if delay:
             await self.clock.sleep(delay)
+        if isinstance(answer, Exception):
+            raise answer
         return answer
+
+
+class Appender:
+    """A before_agent_turn implementation that appends one CONTEXT row
+    before its first suspension, then suspends."""
+
+    def __init__(self, content: str):
+        self.content = content
+
+    @hookimpl
+    async def before_agent_turn(self, channel, trace_id, annotations):
+        channel.conversation.append(
+            {"role": "system", "content": self.content}, MessageType.CONTEXT
+        )
+        await asyncio.sleep(0)
 
 
 class ClockGate:
@@ -151,27 +165,13 @@ class MetricsSpy:
 
 
 @pytest.fixture
-async def env(H, tmp_path):
+async def env(H):
     """(plugin, channel, db, clock): an Agent with a held store, a ``shell``
     stand-in and a scripted LLM, on a channel with the minimum allowance."""
-    plugin, channel, db = await build_plugin_and_channel()
+    # The default replaces on_agent_response, which is where held re-fires a wake.
+    plugin, channel, db = await build_plugin_and_channel(mock_on_agent_response=False)
     clock = install_kernel_clock(plugin.pm)
-
-    # Register spill and held the way Runtime does, unless the shared helper
-    # already did.
-    from corvidae.spill import NotificationSpill
-
-    if plugin.pm.get_plugin("spill") is None:
-        spill = NotificationSpill()
-        plugin.pm.register(spill, name="spill")
-        await spill.on_init(
-            pm=plugin.pm,
-            config={"daemon": {"notification_spill_dir": str(tmp_path / "spill")}},
-        )
-    if plugin.pm.get_plugin("held") is None:
-        held = H.HeldContext()
-        plugin.pm.register(held, name="held")
-        await held.on_init(pm=plugin.pm, config={})
+    await add_kernel_held(plugin.pm)
 
     async def shell(command: str) -> str:
         """Run a command."""
@@ -378,34 +378,6 @@ class TestPlacement:
 
 
 class TestRearm:
-    async def test_h5_stub_turn_mid_call_is_deferred_and_admits_nothing(self, env, monkeypatch):
-        """H5: a stub whose turn arrives while a call is outstanding cannot
-        append (R3.3): the agent calls ``held.stub_deferred(channel, origin)``
-        for that stub (recognised by the kernel's stub annotation, not by its
-        origin), the batch stays held and the turn's prompt lacks it."""
-        plugin, channel, db, clock = env
-        held = plugin.pm.get_plugin("held")
-        deferred: list[tuple] = []
-        real = held.stub_deferred
-
-        def spy(channel, origin):
-            deferred.append((channel, origin))
-            return real(channel, origin)
-
-        monkeypatch.setattr(held, "stub_deferred", spy)
-        release = slow_tool_setup(plugin)
-        script(plugin, slow_call(), _make_text_response("noted"))
-
-        await asyncio.wait_for(await send(plugin, channel, "use the tool"), 1)
-        await held.hold_and_wake(channel, "critique", "critique", ["the verdict"])
-        await drain(plugin, channel)
-
-        assert plugin._client.chat.await_count == 2
-        assert deferred == [(channel, "critique")]
-        assert "the verdict" not in prompt_text(plugin, 1)
-        assert [m for m in context_rows(channel) if "the verdict" in m["content"]] == []
-        release.set()
-
     @pytest.mark.parametrize("extra_steps", [0, 1], ids=["one-step", "two-step-chain"])
     async def test_h5_one_stub_is_refired_when_the_tool_cycle_ends(self, env, extra_steps):
         """H5: after the deferred stub turn, exactly one stub for the pair is
@@ -448,45 +420,6 @@ class TestRearm:
         last_result = max(i for i, m in enumerate(messages) if m.get("role") == "tool")
         assert last_result < messages.index(rows[0])
 
-    async def test_a_stub_turn_that_raises_before_admission_is_refired(self, env, monkeypatch, caplog):
-        """#1237: a stub item whose turn raises before admission is dropped by
-        the queue; its pair must not stay pending forever. It is re-fired when
-        the channel's next turn ends, and its batch is admitted then."""
-        plugin, channel, db, clock = env
-        held = plugin.pm.get_plugin("held")
-        spy = NotifySpy()
-        plugin.pm.register(spy, name="notify_spy")
-        # The first item processed (the stub) raises before admission; later ones run.
-        real_refresh = plugin._refresh_tools_if_changed
-        calls = {"n": 0}
-
-        def flaky_refresh() -> None:
-            calls["n"] += 1
-            if calls["n"] == 1:
-                raise RuntimeError("boom before admission")
-            real_refresh()
-
-        monkeypatch.setattr(plugin, "_refresh_tools_if_changed", flaky_refresh)
-        script(plugin, _make_text_response("hi"), _make_text_response("after verdict"))
-
-        await held.hold_and_wake(channel, "critique", "critique", ["the verdict"])
-        await drain(plugin, channel)
-        # The dropped stub made no LLM call and admitted nothing, and a warning
-        # names the origin, the channel and when it is re-fired.
-        assert plugin._client.chat.await_count == 0
-        assert any(
-            "critique stub" in r.getMessage() and channel.id in r.getMessage()
-            and "re-fired" in r.getMessage()
-            for r in caplog.records if r.levelname == "WARNING"
-        )
-
-        # The next turn's end re-fires the pair's stub, which admits the batch.
-        await asyncio.wait_for(await send(plugin, channel, "hello"), 1)
-        await settle_all(plugin, channel)
-        assert len(spy.stubs("critique")) == 2
-        assert plugin._client.chat.await_count == 2
-        assert "the verdict" in prompt_text(plugin, 1)
-
 
 # ---------------------------------------------------------------------------
 # H13: before compose in the loop
@@ -495,7 +428,7 @@ class TestRearm:
 
 class TestBeforeCompose:
     async def test_h13_in_time_contribution_is_in_the_same_turns_prompt(self, env, H):
-        """H13: a ``before_compose`` implementation answering inside the
+        """H13: a ``before_held_compose`` implementation answering inside the
         allowance has its entries in that same turn's prompt, framed with its
         source, and in the window as one persisted CONTEXT row."""
         plugin, channel, db, clock = env
@@ -623,3 +556,129 @@ class TestMidCall:
         assert [m for m in context_rows(channel) if "an old fact" in m["content"]] == []
         warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
         assert any(channel.id in w and "src" in w for w in warnings), warnings
+
+
+# ---------------------------------------------------------------------------
+# held's rows reach the log in window order
+# ---------------------------------------------------------------------------
+
+
+async def logged_contents(db, channel_id: str) -> list[str]:
+    """The content of every message_log row of a channel, in log order."""
+    async with db.execute(
+        "SELECT message FROM message_log WHERE channel_id = ? ORDER BY id", (channel_id,)
+    ) as cursor:
+        rows = await cursor.fetchall()
+    return [json.loads(m)["content"] for (m,) in rows]
+
+
+class TestLogOrder:
+    @pytest.mark.parametrize("appender_first", [True, False], ids=["before-held", "after-held"])
+    async def test_held_rows_are_logged_in_window_order(self, env, appender_first):
+        """A plugin's ``before_agent_turn`` appends a row before its first
+        suspension, and ``held`` admits a batch at the same turn: every
+        window row carries its log id, and the log holds the rows in window
+        order, whichever of the two plugins was registered first."""
+        plugin, channel, db, clock = env
+        held = plugin.pm.get_plugin("held")
+        appender = Appender("appended by a plugin")
+        if appender_first:
+            plugin.pm.unregister(name="held")
+            plugin.pm.register(appender, name="appender")
+            plugin.pm.register(held, name="held")
+        else:
+            plugin.pm.register(appender, name="appender")
+        await held.hold(channel, "notes", ["held fact"])
+        script(plugin, _make_text_response("the reply"))
+
+        await asyncio.wait_for(await send(plugin, channel, "hi"), 1)
+
+        messages = channel.conversation.messages
+        assert all(isinstance(m.get("_db_id"), int) for m in messages), messages
+        assert [m["_db_id"] for m in messages] == sorted(m["_db_id"] for m in messages)
+        window = [m["content"] for m in messages]
+        assert await logged_contents(db, channel.id) == window
+        appended = window.index("appended by a plugin")
+        (held_row,) = [i for i, c in enumerate(window) if "held fact" in c]
+        assert window[0] == "hi"
+        assert {appended, held_row} == {1, 2}
+
+
+# ---------------------------------------------------------------------------
+# held waits for each contributor no longer than the allowance
+# ---------------------------------------------------------------------------
+
+
+class TestComposeAllowance:
+    async def test_a_contributor_that_never_answers_costs_the_allowance_and_no_more(self, env, H):
+        """One contributor answers at once and one sleeps past the
+        allowance: the model call is made when the allowance runs out and not
+        before, the miss is counted once against the slow one under the
+        compose hook's name, and the quick one's entry is in that turn's
+        prompt."""
+        plugin, channel, db, clock = env
+        quick = Source(clock, [(0, H.Contribution("quick", ["a quick fact"]))])
+        slow = Source(clock, [(60, None)])
+        plugin.pm.register(quick, name="quick_src")
+        plugin.pm.register(slow, name="slow_src")
+        metrics = MetricsSpy()
+        plugin.pm.register(metrics, name="metrics_spy")
+        script(plugin, _make_text_response("the reply"))
+
+        drained = await send(plugin, channel, "hi")
+        await asyncio.wait_for(slow.started.wait(), 1)
+        await clock.advance(DEFAULT_MINIMUM - 0.5)
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(asyncio.shield(drained), 0.2)
+        assert plugin._client.chat.await_count == 0
+
+        await clock.advance(0.5)
+        await asyncio.wait_for(drained, 1)
+        assert plugin._client.chat.await_count == 1
+        assert "a quick fact" in prompt_text(plugin, 0)
+        assert [e for e in metrics.events if e[0] == CHECK_MISSED_METRIC] == [
+            (CHECK_MISSED_METRIC, 1, {
+                "channel": channel.id,
+                "hook": "before_held_compose",
+                "plugin": "slow_src",
+                "phase": "before_compose",
+            }),
+        ]
+
+    async def test_ponder_sees_one_future_per_late_contributor_true_only_for_entries(
+        self, env, H
+    ):
+        """Four contributors outlast the allowance: one with entries, one
+        empty, one with no answer, one that raises. At the allowance
+        ``held.in_flight`` holds four unfinished futures; once they finish,
+        exactly one is True, and the entries it stands for are held for the
+        channel's next turn."""
+        plugin, channel, db, clock = env
+        held = plugin.pm.get_plugin("held")
+        contributors = {
+            "full_src": Source(clock, [(60, H.Contribution("full", ["a late fact"]))]),
+            "empty_src": Source(clock, [(60, H.Contribution("empty", []))]),
+            "none_src": Source(clock, [(60, None)]),
+            "boom_src": Source(clock, [(60, RuntimeError("source exploded"))]),
+        }
+        for name, contributor in contributors.items():
+            plugin.pm.register(contributor, name=name)
+        script(plugin, _make_text_response("the reply"), _make_text_response("second reply"))
+
+        drained = await send(plugin, channel, "hi")
+        for contributor in contributors.values():
+            await asyncio.wait_for(contributor.started.wait(), 1)
+        await clock.advance(DEFAULT_MINIMUM)
+        await asyncio.wait_for(drained, 1)
+
+        futures = held.in_flight(channel.id)
+        assert len(futures) == 4
+        assert not any(f.done() for f in futures)
+
+        await clock.advance(60)
+        outcomes = await asyncio.wait_for(asyncio.gather(*futures), 1)
+        assert sorted(outcomes) == [False, False, False, True]
+
+        await asyncio.wait_for(await send(plugin, channel, "next"), 1)
+        assert "a late fact" in prompt_text(plugin, 1)
+

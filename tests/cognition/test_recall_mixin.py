@@ -2,10 +2,10 @@
 
 Covers ``SearchGate`` (cooldown and single-flight on an injected clock),
 ``parse_recall_settings`` (rejected-value messages), and the mixin's
-``before_compose`` on a real plugin manager with a fake source. The mixin
-answers the kernel's before-compose gather with a ``Contribution`` (what that
+``before_held_compose`` on a real plugin manager with a fake source. The mixin
+answers ``held``'s before-compose gather with a ``Contribution`` (what that
 contribution holds for a real folder is pinned by ``test_recall_contribution.py``);
-these tests call ``before_compose`` as the gather does, with ``channel``,
+these tests call ``before_held_compose`` as the gather does, with ``channel``,
 ``trace_id`` and ``annotations`` keywords. ``recall`` is imported lazily through
 ``recall_mod``.
 """
@@ -120,8 +120,8 @@ async def build():
 
 
 async def compose(env: SimpleNamespace) -> Contribution | None:
-    # One turn's before_compose answer from the source, as the gather calls it.
-    return await env.source.before_compose(
+    # One turn's before_held_compose answer from the source, as the gather calls it.
+    return await env.source.before_held_compose(
         channel=env.channel, trace_id="t", annotations={"origin": "user"}
     )
 
@@ -252,8 +252,8 @@ class TestGate:
         assert env.source.queries == []
 
     async def test_context_rows_after_the_user_message_are_looked_through(self, build):
-        # before_compose runs after every before_agent_turn, which may have
-        # appended CONTEXT below the user message; the turn is still a user turn.
+        # Another plugin's before_agent_turn may have appended CONTEXT below the
+        # user message; the turn is still a user turn.
         env = await build({"fake_recall": {"cooldown": 0}})
         user(env, "real question")
         env.conv.append({"role": "user", "content": "ctx"}, MessageType.CONTEXT)
@@ -359,7 +359,7 @@ class TestFailSoft:
         channel = Channel(transport="test", scope="bare")
         channel.conversation = ContextWindow(channel.id)
         with pytest.raises(RuntimeError, match="init_recall"):
-            await Bare().before_compose(channel=channel, trace_id="t", annotations={})
+            await Bare().before_held_compose(channel=channel, trace_id="t", annotations={})
 
 
 class TestSingleFlight:

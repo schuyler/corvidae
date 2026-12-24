@@ -18,6 +18,10 @@ They are plugins.
 - `scheduler.py`, `cron.py`, `scheduler_file.py`, `scheduler_watch.py`: the
   scheduler.
 - `compaction.py`: answers `resolve_compaction`.
+- `held.py`: the `held` plugin. It keeps text for a channel until a turn can
+  take it, then appends it as a framed context row. It works from
+  `before_agent_turn` and `on_agent_response`, declares `before_held_compose`,
+  `transform_held_admission` and `on_held_admitted`, and can be disabled.
 - `fork_plugin.py`: the `fork` plugin, which runs forks of a channel's window
   and builds the inputs of a view call.
 - `config_watcher.py`: reloads `agent.yaml`.
@@ -36,12 +40,6 @@ Features `agent.py` imports and calls on the dispatch path:
 
 - `task`: runs each tool call on a worker queue and returns its result with
   `on_notify`. The loop needs it for every tool dispatch.
-- `held`: keeps text for a channel until a turn can take it, then appends it as
-  a framed context row. The loop calls it before each model call except a
-  retried turn's and an in-turn re-run's, at the end of each item, and for a
-  held notification's text. A check's late refusal does not go through those
-  calls: the loop announces it with its own hook,
-  `on_agent_check_refused_late`, which `held` implements.
 - `spill`: cuts an over-long tool result or notification and writes the full
   text to a file. The loop calls it for every tool result over the cap.
 - `provenance`: what the loop observed about an item, stored with its row and
@@ -50,10 +48,11 @@ Features `agent.py` imports and calls on the dispatch path:
   running call. The loop sets it around every item so that tool tasks and model
   calls carry the trace id.
 - `checks`: calls a hook's implementations concurrently and waits no longer
-  than a channel's allowance. The loop uses it for `should_execute_tool`, the
-  final `should_send_response` and `before_compose`, and waits for each. A
-  check's refusal that arrives after the wait reaches the loop's `on_late`,
-  which announces it and does nothing else with it.
+  than a channel's allowance. The loop uses it for `should_execute_tool` and
+  the final `should_send_response`, and waits for each; `held` uses it for
+  `before_held_compose`. A check's refusal that arrives after the wait reaches
+  the loop's `on_late`, which announces it with `on_agent_check_refused_late`
+  and does nothing else with it.
 
 Every other module under `corvidae/`, none of which the contract names: `llm`,
 `llm_plugin`, `fork` (the pure helpers the window's budget cut, `channel`, `compaction`,
@@ -67,8 +66,6 @@ the `fork` plugin and the cognition plugins import; `fork.py` is not a plugin), 
 
 Hooks in `hooks.py` that the contract does not list:
 
-- `before_compose`, `transform_held_admission`, `on_held_admitted`: serve
-  `held`. The loop fires the first; `held` fires the other two.
 - `should_start_work`: offers a task, a fork or a note for a verdict before it
   starts. The tools that start the work fire it.
 - `transform_display_text`: the loop fires it; `thinking` is the only
@@ -124,8 +121,8 @@ meet. The list is not complete, and nothing depends on it being so.
   `tools.timeouts.<name>`, removes the limit. A call that never returns then
   keeps its exchange waiting and one of the `daemon.max_task_workers` workers,
   which every channel shares.
-- Loop 4: rows a plugin appends in `before_agent_turn`, and held text, enter
-  the window after it is cut to the limit. A system prompt over the limit, or
+- Loop 4: rows a plugin appends in `before_agent_turn`, held text included,
+  enter the window after it is cut to the limit. A system prompt over the limit, or
   a newest row that cannot be cut to fit, is sent as it is with a warning.
 - Loop 5: the record that carries the exception has the channel and no trace
   id; the trace id is on the item's `queue item timing` record. An exception
@@ -171,7 +168,7 @@ meet. The list is not complete, and nothing depends on it being so.
   as `register_tools` and `on_trace_started` as `on_message_persisted`.
 - Hooks, `on_send`: `send` is not dispatched as an observe hook, so an
   implementation that raises raises to the caller.
-- Hooks, `on_message_logged`: not declared. The loop and `held` fire
+- Hooks, `on_message_logged`: not declared. The loop fires
   `persist_message` for each message but a summary. Persistence writes the
   message from its implementation and returns the id, and `jsonl_log`
   implements it too, so the JSONL mirror gets a message whether or not the
@@ -186,6 +183,7 @@ meet. The list is not complete, and nothing depends on it being so.
   limits, `task` tool dispatch and results. A change to one of them does not
   go to the owner.
 - Hooks, load order: tool schemas reach the model, and `before_agent_turn`
-  rows enter the window, in entry-point order. `silence` and `skills` both wrap
+  rows enter the window, in entry-point order. `held`'s rows land after its
+  `transform_held_admission` policy answers. `silence` and `skills` both wrap
   `transform_system_prompt`, and wrappers apply in registration order, so the
   order of their text in the prompt follows entry-point order.

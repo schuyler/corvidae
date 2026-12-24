@@ -1,19 +1,24 @@
 """The held-text store: one place where text waits for a channel's turn (#1176).
 
-PRD principle 3 and §3.5. Text that reaches a channel without being a message
-or a tool result (a late check refusal, a before-compose contribution that
+PRD principle 3. Text that reaches a channel without being a message
+or a tool result (a late check refusal, a ``before_held_compose`` contribution that
 missed its allowance, a background reviewer's verdict, recall) is *held* here until the
 channel's next turn that can take it, then framed as data, not instructions,
-and appended as one CONTEXT row per batch. The store replaces the agent's
-late-check list and the policy plugin's queues and promises.
+and appended as one CONTEXT row per batch.
+
+The plugin works from hooks and declares its own (``HeldSpec``): at
+``before_agent_turn`` it fires ``before_held_compose``, waiting for each
+contributor no longer than the channel's check allowance, and admits what is
+due; at ``on_agent_response`` it re-fires a wake that could not be spent.
 
 What the store decides, and what it leaves to policy:
 
 * The store holds, cuts an entry over ``agent.held_entry_max_chars`` (spilling
-  the rest, never dropping it), frames, appends, persists and announces
-  (``on_held_admitted``). It never places text between a tool call and its
-  result: the agent calls ``admit_for_turn`` only on a turn that can append.
-* Dedupe, budgets and order are ``transform_held_admission``'s: the kernel's
+  the rest, never dropping it), frames, appends and announces
+  (``on_held_admitted``). It admits only on a turn whose channel has no tool
+  call outstanding, as ``pending_tool_call_ids`` records it. The loop logs
+  the rows it appends.
+* Dedupe, budgets and order are ``transform_held_admission``'s: the store's own
   trylast seed admits every entry as offered, and a policy plugin's
   plain hookimpl runs before it. No hook can remove the frame.
 * The store never expires text: each batch carries its creation time on the
@@ -30,6 +35,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from corvidae.channel import Channel, ChannelRegistry
+from corvidae.checks import gather, resolve_check_allowance
 from corvidae.clock import Clock
 from corvidae.context import (
     LATE_CHECK_LABEL,
@@ -44,7 +50,7 @@ from corvidae.hooks import (
     Refusal,
     get_dependency,
     hookimpl,
-    resolve_single_result,
+    hookspec,
 )
 from corvidae.provenance import cut_text
 from corvidae.spill import NotificationSpill
@@ -54,9 +60,9 @@ logger = logging.getLogger(__name__)
 #: ``agent.held_entry_max_chars`` when unset: one held entry's character ceiling.
 DEFAULT_HELD_ENTRY_MAX_CHARS = 8000
 
-#: The annotation key ``held`` stamps on every stub it fires, so the agent can
-#: tell a held-text stub from a task completion or a note that carries the same
-#: origin. Kernel-owned: a stub is recognised by this key, never by its origin.
+#: The annotation key ``held`` stamps on every stub it fires, so it can tell a
+#: held-text stub from a task completion or a note that carries the same
+#: origin: a stub is recognised by this key, never by its origin.
 STUB_ANNOTATION = "held_stub"
 
 #: The mandatory injection-defense frame around every admitted batch. Policy
@@ -75,7 +81,7 @@ LATE_CHECK_SOURCE = LATE_CHECK_LABEL
 
 @dataclass(frozen=True)
 class Contribution:
-    """One source's answer to the before-compose gather."""
+    """One source's answer to the ``before_held_compose`` gather."""
 
     source: str
     entries: list[str]
@@ -134,13 +140,102 @@ def _key_of(batch: HeldBatch, index: int) -> str:
     return batch.keys[index] if batch.keys is not None else batch.entries[index]
 
 
+class HeldSpec:
+    """The hooks the held-text store declares."""
+
+    @hookspec
+    async def before_held_compose(
+        self,
+        channel: Channel,
+        trace_id: str | None,
+        annotations: dict,
+    ) -> Contribution | None:
+        """Offer context for this turn's prompt, under the check allowance (#1176).
+
+        Grammar class: observe (``held`` gathers it itself, never through
+        ``pm.ahook``).
+
+        Fires from ``held``'s ``before_agent_turn``. ``held`` calls every
+        implementation concurrently with ``corvidae.checks.gather`` and waits
+        at most the channel's check allowance. An answer in time is admitted
+        into this turn's prompt as a framed CONTEXT row; one that misses the
+        allowance is held and admitted at the channel's next turn that can take
+        it, and wakes nothing. Return a ``corvidae.held.Contribution`` (an
+        empty one is allowed and closes the source's records), or None for
+        nothing. Any other value is logged at WARNING and dropped. A plugin
+        that implements this hook lists ``held`` in ``optional_depends_on``.
+
+        Args:
+            channel: The Channel whose turn is being composed.
+            trace_id: The current turn's trace id, or None.
+            annotations: The turn's annotations dict.
+        """
+
+    @hookspec(firstresult=True)
+    async def transform_held_admission(
+        self,
+        channel: Channel,
+        conversation: ContextWindow,
+        batches: list[HeldBatch],
+    ) -> list[BatchPlan] | None:
+        """Decide what of the held batches this turn admits (#1176).
+
+        Grammar class: transform (firstresult=True chain with ``held``'s
+        trylast seed). The seed admits every entry of every batch in the order
+        offered. A plain implementation dedupes, budgets and reorders by
+        returning a different plan list: the list's order is the order rows
+        are appended. A malformed plan (an index out of range, a duplicated
+        entry or batch) is logged at WARNING and every batch is admitted as
+        offered. ``held`` frames what is admitted whatever this hook returns.
+
+        Args:
+            channel: The Channel being admitted to.
+            conversation: Its ContextWindow, for dedupe against what the
+                window already holds.
+            batches: Every batch due this turn, in the order offered.
+
+        Returns:
+            One ``BatchPlan`` per batch it decides on.
+        """
+
+    @hookspec
+    async def on_held_admitted(
+        self,
+        channel: Channel,
+        source: str,
+        trace_id: str | None,
+        admitted_keys: list[str],
+        duplicate_keys: list[str],
+    ) -> None:
+        """A held batch was offered to a turn and its outcome is known (#1176).
+
+        Grammar class: observe (broadcast; return value ignored).
+
+        Fires once per offered batch, one with nothing admitted included, so a
+        source can close its records. A key is the entry's key, or its text
+        when the batch has no keys. ``trace_id`` is the trace that produced
+        the batch, not the admitting turn's. It fires before the admitted row
+        is logged. What a ``before_agent_turn`` implementation does before its
+        first suspension has happened by the time any implementation of this
+        hook runs.
+
+        Args:
+            channel: The Channel admitted to.
+            source: The batch's source label.
+            trace_id: The producing trace id, or None.
+            admitted_keys: Keys of the entries appended to the window.
+            duplicate_keys: Keys of the entries policy marked duplicates.
+        """
+
+
 class HeldContext(CorvidaePlugin):
-    """Kernel plugin ``held``: the store described in the module docstring."""
+    """Plugin ``held``: the store described in the module docstring."""
 
     # Resolved when first needed, by type (#1178), never cached at on_init.
     depends_on = frozenset({"registry", "spill", "clock"})
     # Implements the agent plugin's on_agent_check_refused_late.
     optional_depends_on = frozenset({"agent"})
+    hookspecs = HeldSpec
     # The stub's origin is short plugin-chosen text, safe in a notification header.
     model_visible_annotations = frozenset({"origin"})
 
@@ -154,9 +249,9 @@ class HeldContext(CorvidaePlugin):
         # Pair -> (channel, source, text) of its last stub, for a re-fire.
         self._stub_info: dict[tuple[str, str], tuple[Channel, str, str | None]] = {}
         # Pairs whose stub turn could not append, or whose stub failed to fire:
-        # turn_ended re-fires them.
+        # on_agent_response re-fires them.
         self._rearm: set[tuple[str, str]] = set()
-        # Channel id -> stragglers of before-compose gathers, for ponder.
+        # Channel id -> stragglers of ``before_held_compose`` gathers, for ponder.
         self._in_flight: dict[str, list[asyncio.Future[bool]]] = {}
 
     # -- producer API -------------------------------------------------------
@@ -179,18 +274,13 @@ class HeldContext(CorvidaePlugin):
         source: str,
         entries: list[str],
         stub_text: str | None = None,
-        *,
-        stub_text_wins: bool = False,
     ) -> None:
         """Hold ``entries`` for the channel's turn of ``origin``, and wake it.
 
         One ``on_notify`` stub fires per ``(channel, origin)`` while one is
         pending; later batches just queue behind it. ``stub_text`` is the
-        stub's text, or None for a count of what is held. By default the
-        first pending stub's text stands; with ``stub_text_wins`` a batch that
-        queues behind a pending (or re-fire-marked) stub replaces the pair's
-        stub text (and source) with its own, so the caller, not the store,
-        declares which text outranks (#1222).
+        stub's text, or None for a count of what is held. The first pending
+        stub's text stands.
         """
         # Nothing to hold, nothing to wake.
         if not entries:
@@ -205,29 +295,19 @@ class HeldContext(CorvidaePlugin):
         # A stub is pending, or the pair waits for a re-fire that will carry
         # this batch: queue only.
         if pair in self._stub_pending or pair in self._rearm:
-            # The caller says its text outranks the pending one: the stub
-            # (and any re-fire) carries this batch's text; the channel stays.
-            if stub_text_wins:
-                self._stub_info[pair] = (self._stub_info[pair][0], source, stub_text)
             return
         await self._fire_stub(channel, origin, source, stub_text)
 
-    def stub_text(self, channel_id: str, origin: str) -> str | None:
-        """The stub text held for the pair, or None (no stub, or a count stub)."""
-        # No pending condition: a stub item is always the pair's latest fire.
-        info = self._stub_info.get((channel_id, origin))
-        return info[2] if info is not None else None
-
     def in_flight(self, channel_id: str) -> list[asyncio.Future[bool]]:
-        """The channel's before-compose stragglers (finished ones kept until its next admit)."""
+        """The channel's ``before_held_compose`` stragglers (finished ones kept until its next admit)."""
         return list(self._in_flight.get(channel_id, []))
 
-    # -- kernel-internal API, called by Agent --------------------------------
+    # -- the turn's work ------------------------------------------------------
 
-    async def hold_contribution(
+    async def _hold_contribution(
         self, channel: Channel, contribution: Contribution, *, trace_id: str | None
     ) -> None:
-        """Hold a before-compose answer that cannot be admitted this turn.
+        """Hold a ``before_held_compose`` answer that cannot be admitted this turn.
 
         A ``once`` batch (empty ones included, so the source can close its
         records). A held ``once`` batch from the same source is stale and is
@@ -256,51 +336,6 @@ class HeldContext(CorvidaePlugin):
             )
         held.append(batch)
 
-    def hold_stragglers(self, channel_id: str, futures: list[asyncio.Future[bool]]) -> None:
-        """Remember a gather's stragglers so ``ponder`` can wait on them."""
-        self._in_flight.setdefault(channel_id, []).extend(futures)
-
-    def stub_deferred(self, channel: Channel, origin: str) -> None:
-        """A stub's turn could not append: spend its flag and mark the pair for a re-fire."""
-        pair = (channel.id, origin)
-        self._stub_pending.discard(pair)
-        self._rearm.add(pair)
-
-    def stub_dropped(self, channel: Channel, origin: str) -> None:
-        """A stub's turn ended before admission (it raised): mark the pair for a re-fire.
-
-        Without this the pair stays pending with no item left to spend it, and
-        every later ``hold_and_wake`` for it only queues (#1237). Nothing
-        happens when the pair is no longer pending.
-        """
-        pair = (channel.id, origin)
-        # Already spent, deferred or failed: those paths cleared the flag.
-        if pair not in self._stub_pending:
-            return
-        self._stub_pending.discard(pair)
-        self._rearm.add(pair)
-        logger.warning(
-            "held: the %s stub on channel %s ended before its batches were admitted; "
-            "it is re-fired when the channel's next turn ends",
-            origin, channel.id, extra={"channel": channel.id},
-        )
-
-    async def turn_ended(self, channel: Channel) -> None:
-        """Re-fire the stub of each marked pair, at the end of a tool cycle.
-
-        Called when a turn ends with no dispatched call on the channel, so the
-        re-fired stub's turn can append. A pair whose flag is set already has a
-        stub in flight, which will carry the batches, so only its mark clears.
-        """
-        # Re-fire one stub per pair this channel marked for re-arm, skipping a
-        # pair whose stub is still in flight (that stub carries the batches).
-        for pair in [p for p in self._rearm if p[0] == channel.id]:
-            self._rearm.discard(pair)
-            if pair in self._stub_pending:
-                continue
-            ch, source, text = self._stub_info[pair]
-            await self._fire_stub(ch, pair[1], source, text)
-
     async def admit_for_turn(
         self,
         channel: Channel,
@@ -312,11 +347,12 @@ class HeldContext(CorvidaePlugin):
     ) -> None:
         """Offer the channel's turn to the held text and append what policy admits.
 
-        Called only on a turn that can append (no dispatched call outstanding).
-        Collects the next-turn batches, the batches of this turn's origin and
-        this turn's in-time ``contributions`` (as ``once`` batches), asks
-        ``transform_held_admission`` once, then frames, appends and persists
-        one CONTEXT row per admitted batch and announces each offered batch.
+        Called by ``before_agent_turn`` only on a turn whose channel has no
+        outstanding call. Collects the next-turn batches, the batches of this
+        turn's origin and this turn's in-time ``contributions`` (as ``once``
+        batches), asks ``transform_held_admission`` once, then frames and
+        appends one CONTEXT row per admitted batch and announces each offered
+        batch. The loop logs the rows.
         """
         cid = channel.id
         # Stragglers that settled before this turn are no longer news for ponder.
@@ -355,6 +391,76 @@ class HeldContext(CorvidaePlugin):
                 await self._apply(channel, conv, batch, BatchPlan(index, [], [], []))
 
     # -- hooks ---------------------------------------------------------------
+
+    @hookimpl
+    async def before_agent_turn(
+        self, channel: Channel, trace_id: str | None, annotations: dict
+    ) -> None:
+        """Gather ``before_held_compose``, then admit what is due or hold it.
+
+        With no call outstanding the turn admits the due held text and the
+        in-time answers. Otherwise the answers are held for the next turn that
+        can take them, and a wake that arrived is marked for a re-fire.
+        """
+
+        async def on_late(plugin_name: str, answer: object) -> bool:
+            # A late contribution is held for the next turn; it wakes nothing.
+            if isinstance(answer, Contribution):
+                await self._hold_contribution(channel, answer, trace_id=trace_id)
+                return bool(answer.entries)
+            if answer is not None:
+                who = f"before_held_compose implementation {plugin_name}"
+                self._warn_stray(who, answer, channel)
+            return False
+
+        gathered = await gather(
+            self.pm, "before_held_compose",
+            channel=channel,
+            kwargs={"channel": channel, "trace_id": trace_id, "annotations": annotations},
+            allowance=resolve_check_allowance(
+                self.pm, get_dependency(self.pm, "registry", ChannelRegistry), channel
+            ),
+            clock=get_dependency(self.pm, "clock", Clock),
+            on_late=on_late,
+            phase="before_compose",
+        )
+        self._in_flight.setdefault(channel.id, []).extend(gathered.stragglers)
+        contributions = []
+        for answer in gathered.results:
+            if isinstance(answer, Contribution):
+                contributions.append(answer)
+            elif answer is not None:
+                self._warn_stray("a before_held_compose implementation", answer, channel)
+        origin = annotations.get("origin")
+        if not channel.pending_tool_call_ids:
+            await self.admit_for_turn(
+                channel, channel.conversation, trace_id=trace_id, origin=origin,
+                contributions=contributions,
+            )
+            return
+        for contribution in contributions:
+            await self._hold_contribution(channel, contribution, trace_id=trace_id)
+        # A wake, recognised by the stub key and never by its origin, has
+        # spent its turn without being admitted: re-fire it when the cycle ends.
+        if STUB_ANNOTATION in annotations and origin is not None:
+            pair = (channel.id, origin)
+            self._stub_pending.discard(pair)
+            self._rearm.add(pair)
+
+    @hookimpl
+    async def on_agent_response(self, channel: Channel) -> None:
+        """Re-fire the wake of each marked pair, at the end of a tool cycle."""
+        if channel.pending_tool_call_ids:
+            return
+        for pair in [p for p in self._rearm if p[0] == channel.id]:
+            self._rearm.discard(pair)
+            ch, source, text = self._stub_info[pair]
+            await self._fire_stub(ch, pair[1], source, text)
+
+    @hookimpl(trylast=True)
+    async def transform_held_admission(self, batches: list[HeldBatch]) -> list[BatchPlan]:
+        """The seed: every entry of every batch, in the order offered (#1176)."""
+        return admit_all_plans(batches)
 
     @hookimpl
     async def on_agent_check_refused_late(
@@ -433,16 +539,25 @@ class HeldContext(CorvidaePlugin):
             )
         except Exception:
             # The stub did not enqueue: clear the flag and mark the pair so
-            # turn_ended retries instead of wedging the pair.
+            # on_agent_response retries instead of wedging the pair.
             self._stub_pending.discard(pair)
             self._rearm.add(pair)
             logger.warning(
                 "held: the %s stub for origin %s on channel %s failed to fire; "
-                "it is retried when the channel's next turn ends",
+                "it is retried at the channel's next final reply with no tool call "
+                "outstanding",
                 source, origin, channel.id,
                 exc_info=True,
                 extra={"channel": channel.id, "origin": origin, "source": source},
             )
+
+    @staticmethod
+    def _warn_stray(who: str, answer: object, channel: Channel) -> None:
+        """Log an answer that is neither a ``Contribution`` nor None, and drop it."""
+        logger.warning(
+            "%s returned %s on channel %s; dropped. Return a corvidae.held.Contribution or None",
+            who, type(answer).__name__, channel.id, extra={"channel": channel.id},
+        )
 
     def _checked_keys(self, channel: Channel, contribution: Contribution) -> list[str] | None:
         """The contribution's keys, or None (with a WARNING) when they do not pair with its entries."""
@@ -458,7 +573,7 @@ class HeldContext(CorvidaePlugin):
         return keys
 
     async def _cut(self, channel: Channel, source: str, entries: list[str]) -> list[str]:
-        """``entries`` with each one over the ceiling cut and spilled (R3.4).
+        """``entries`` with each one over the ceiling cut and spilled.
 
         The ceiling is read each time, so a config reload applies. An entry
         keeps its first N characters and a line saying where the rest is; it is
@@ -530,11 +645,10 @@ class HeldContext(CorvidaePlugin):
         self, channel: Channel, conv: ContextWindow, batch: HeldBatch, plan: BatchPlan
     ) -> None:
         """Append one plan's admitted entries, settle the rest, announce the batch."""
-        # Frame, append and persist the admitted entries as one CONTEXT row.
+        # Frame and append the admitted entries as one CONTEXT row.
         if plan.admit:
-            await self._append_row(
-                channel, conv, frame(batch.source, [batch.entries[i] for i in plan.admit])
-            )
+            content = frame(batch.source, [batch.entries[i] for i in plan.admit])
+            conv.append({"role": "system", "content": content}, MessageType.CONTEXT)
         # What policy did not list stays held (pushed) or is dropped loudly (once).
         listed = {*plan.admit, *plan.duplicate, *plan.drop}
         unlisted = [i for i in range(len(batch.entries)) if i not in listed]
@@ -564,24 +678,3 @@ class HeldContext(CorvidaePlugin):
             admitted_keys=[_key_of(batch, i) for i in plan.admit],
             duplicate_keys=[_key_of(batch, i) for i in plan.duplicate],
         )
-
-    async def _append_row(self, channel: Channel, conv: ContextWindow, content: str) -> None:
-        """Append ``content`` as a CONTEXT row and persist it with its row id on the window row."""
-        message = {"role": "system", "content": content}
-        conv.append(message, MessageType.CONTEXT)
-        # Hold the window row itself before the await: anything appended while
-        # the row persists would otherwise be what messages[-1] names (#517).
-        window_row = conv.messages[-1]
-        try:
-            results = await self.pm.ahook.persist_message(
-                channel=channel, message=message, message_type=MessageType.CONTEXT,
-            )
-            rowid = resolve_single_result(results, "persist_message")
-            if rowid is not None:
-                window_row["_db_id"] = rowid
-        except Exception:
-            logger.warning(
-                "held: persisting a CONTEXT row failed on channel %s; the row is in the "
-                "window only and is lost on reload",
-                channel.id, exc_info=True, extra={"channel": channel.id},
-            )

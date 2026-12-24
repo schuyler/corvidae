@@ -288,8 +288,8 @@ Six places:
 
 - Held-text CONTEXT (memories distilled from channel participants, recall
   hits, critique objections, late-check refusals) is appended as
-  `role: system` by the kernel's held-text store (`corvidae/held.py`), always
-  inside the kernel's data-not-instructions frame.
+  `role: system` by the held-text store (`corvidae/held.py`), always
+  inside its data-not-instructions frame.
 - Notifications without a `tool_call_id` are wrapped as `role: system` in
   `Agent._build_conversation_message`. Scheduler firings are among them:
   a reminder's or agent-set job's text is whatever the model wrote into
@@ -318,7 +318,8 @@ Six places:
   Every implementer of `on_agent_check_refused_late` receives the reply's
   text or the call's arguments, both model-written, and the reason,
   plugin-written. That is no new reach: an implementer of either check is
-  already handed the text or the arguments.
+  already handed the text or the arguments. With `held` disabled a late
+  refusal reaches no row at all.
 - A tool result whose call compaction dropped (#79) is rendered by
   `ContextWindow.build_prompt` as a framed `role: system` message, since a
   `tool` message with no call breaks strict chat templates. The result can
@@ -334,10 +335,10 @@ Six places:
   orphan path it is render-only: the stored row stays `role: tool`.
   `mid_conversation_system_role: user` covers it like the others.
 
-What the kernel guarantees about held text (#1176), and what it leaves to a
+What the `held` plugin guarantees about held text (#1176), and what it leaves to a
 policy:
 
-- **The frame is the kernel's.** `HeldContext` wraps every batch it admits in
+- **The frame is `held`'s.** `HeldContext` wraps every batch it admits in
   the wrapper, whatever `transform_held_admission` returns. A policy plugin
   receives the batches and returns indexes into them (admit, duplicate, drop,
   in an order); it cannot add text or remove the frame. A policy is trusted
@@ -353,7 +354,7 @@ policy:
   does not apply them, nothing bounds how many entries or tokens a source adds
   between compactions, and `funnel.window_budgets.<source>` below no longer
   bounds the laundered text one source can put in a window.
-- **A second route into the prompt.** `before_compose` lets a plugin contribute
+- **A second route into the prompt.** `before_held_compose` lets a plugin contribute
   text for the turn being composed. It is framed, where a row a plugin appends
   in `before_agent_turn` is not, and it reaches the window no more directly
   than `before_agent_turn` already allowed.
@@ -1575,7 +1576,7 @@ line is plain text in the result, with no kernel header at all.
   busy so idle work (heartbeat, retention, consolidation) stays off; and the
   turn it holds costs an LLM call. It returns at once when no recall is in flight, so
   the hold needs a pending recall to exist. Since #1176 one can: memory's
-  retrieval and the recall sources run in `before_compose`, and one that has
+  retrieval and the recall sources run in `before_held_compose`, and one that has
   not answered within the channel's check allowance (a slow embedding
   endpoint, say) is still in flight when the model calls a tool. The edge:
   nothing caps how many `ponder` calls one assistant
@@ -2243,7 +2244,8 @@ lets a plugin narrow what a call can do, never widen it.
   arguments as JSON, which are model-written, so an injection in the
   arguments can reach the system role 40 characters at a time.
   `mid_conversation_system_role: user` covers it like the others. The row is
-  held in memory, and a restart before the next turn loses it.
+  held in memory, and a restart before the next turn loses it. With `held`
+  disabled a late refusal of a tool call reaches nobody.
 - **It fails open, and the allowance bounds it.** A raising implementation is
   logged at WARNING and the call runs. A check that is still running when
   the channel's check allowance runs out lets the call run unchecked, and
@@ -2293,7 +2295,7 @@ checked.
 - **The stub notification carries origin `user`.** A held draft answering a
   person's message wakes its revising turn with a stub whose origin is
   `user`, which no kernel notification carried before. It is code-built
-  (kernel `held` store, stub text from `presend.py`), contains no sender
+  (`held` store, stub text from `presend.py`), contains no sender
   text, and reaches only the channel that held the draft. A user message has
   no `origin` annotation, so it never takes the batch.
 - **Not durable.** The held objections and the stub are in memory; a restart

@@ -20,7 +20,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fake_clock import install_kernel_clock
-from helpers import build_plugin_and_channel, drain, drain_task_queue
+from helpers import add_kernel_held, build_plugin_and_channel, drain, drain_task_queue
 from llm_response_fixtures import (
     _make_text_response,
     _make_tool_call,
@@ -394,6 +394,7 @@ class TestAllowance:
 
     async def test_late_refusal_reaches_the_next_turn_and_wakes_none(self, env):
         plugin, channel, clock, metrics, calls = env
+        await add_kernel_held(plugin.pm)
         veto = Veto(Refusal("that command touched the prod host"), clock=clock, delay=60)
         plugin.pm.register(veto, name="slow_veto")
         _script(
@@ -460,6 +461,7 @@ class TestAllowance:
         """A bare False refuses (it is a refusal with no reason), so a late one
         reaches the next turn too, saying no reason was given."""
         plugin, channel, clock, metrics, calls = env
+        await add_kernel_held(plugin.pm)
         veto = Veto(False, clock=clock, delay=60)
         plugin.pm.register(veto, name="slow_veto")
         _script(

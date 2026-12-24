@@ -33,12 +33,8 @@ from corvidae.hooks import Refusal, TransportPlugin, create_plugin_manager, hook
 from corvidae.outbound import OutboundMessage
 from corvidae.trace import mint_trace_id
 from fake_clock import install_kernel_clock
-from helpers import build_plugin_and_channel, drain, drain_task_queue, sent_texts
-from llm_response_fixtures import (
-    _make_text_response,
-    _make_tool_call,
-    _make_tool_call_response,
-)
+from helpers import add_kernel_held, build_plugin_and_channel, drain, sent_texts
+from llm_response_fixtures import _make_text_response
 
 #: The minimum allowance a channel gets when nothing else sets one (seconds).
 DEFAULT_MINIMUM = 5.0
@@ -343,6 +339,7 @@ class TestDeadlineInstant:
 class TestLateRefusal:
     async def test_late_refusal_lands_as_context_and_wakes_no_turn(self, env):
         plugin, channel, db, clock, metrics = env
+        await add_kernel_held(plugin.pm)
         gate = ClockGate(clock, [(60, Refusal("the date in that reply is wrong"))])
         plugin.pm.register(gate, name="clock_gate")
         _script(plugin, _make_text_response("the reply"), _make_text_response("second reply"))
@@ -423,6 +420,7 @@ class TestLateRefusal:
         late row naming the plugin and saying no reason was given, as a late
         tool veto's does (PRD §3.1.21)."""
         plugin, channel, db, clock, metrics = env
+        await add_kernel_held(plugin.pm)
         gate = ClockGate(clock, [(60, False)])
         plugin.pm.register(gate, name="clock_gate")
         _script(plugin, _make_text_response("the reply"), _make_text_response("second reply"))
@@ -441,61 +439,40 @@ class TestLateRefusal:
         assert NO_REASON_GIVEN in late[0]["content"]
         assert len(metrics.named(CHECK_MISSED_METRIC)) == 1
 
-    @pytest.mark.parametrize("cancelled", [False, True], ids=["pending", "pending-cleared"])
-    async def test_late_row_never_lands_between_a_call_and_its_result(self, env, cancelled):
-        """A late refusal that returns while a tool runs waits out the tool:
-        an interleaved user turn does not deliver it, whether the call is
-        still pending or the pending set was cleared (ACP's cancel_prompt);
-        the turn after the result does."""
+    async def test_without_held_a_late_refusal_is_dropped_and_counted(self, env, caplog):
+        """With no ``held`` plugin loaded, a refusal that arrives after the
+        allowance is announced to nobody: the reply went out, the miss is
+        counted once, the late return is logged at DEBUG, nothing warns, and
+        the channel's next turn carries no late-check row."""
         plugin, channel, db, clock, metrics = env
-        gate = ClockGate(clock, [(60, Refusal("late finding"))])
+        gate = ClockGate(clock, [(60, Refusal("the date in that reply is wrong"))])
         plugin.pm.register(gate, name="clock_gate")
-        release = asyncio.Event()
+        _script(plugin, _make_text_response("the reply"), _make_text_response("second reply"))
 
-        async def slow_tool(x: str) -> str:
-            """A tool that runs until the test releases it."""
-            await release.wait()
-            return f"result:{x}"
+        with caplog.at_level(logging.DEBUG):
+            drained = await _start_turn(plugin, channel)
+            await asyncio.wait_for(gate.started.wait(), 1)
+            await clock.advance(DEFAULT_MINIMUM)
+            await asyncio.wait_for(drained, 1)
+            assert sent_texts(plugin.pm, OutboundMessage) == ["the reply"]
 
-        plugin._tools = {"slow_tool": slow_tool}
-        _script(
-            plugin,
-            _make_text_response("the reply"),
-            _make_tool_call_response([_make_tool_call("call-1", "slow_tool", {"x": "a"})]),
-            _make_text_response("answer while the tool runs"),
-            _make_text_response("after the tool"),
-        )
+            await clock.advance(60)
+            assert gate.finished == 1
+            drained = await _start_turn(plugin, channel, text="next message")
+            await asyncio.wait_for(drained, 1)
 
-        # Turn 1: the reply goes out; the check misses.
-        drained = await _start_turn(plugin, channel)
-        await asyncio.wait_for(gate.started.wait(), 1)
-        await clock.advance(DEFAULT_MINIMUM)
-        await asyncio.wait_for(drained, 1)
-
-        # Turn 2 dispatches the slow tool; the check returns late meanwhile.
-        drained = await _start_turn(plugin, channel, text="use the tool")
-        await asyncio.wait_for(drained, 1)
-        await clock.advance(60)
-        assert gate.finished == 1
-
-        # Turn 3 interleaves while the call is outstanding.
-        if cancelled:
-            channel.pending_tool_call_ids.clear()
-        drained = await _start_turn(plugin, channel, text="are you there")
-        await asyncio.wait_for(drained, 1)
         assert _late_rows(channel.conversation.messages) == []
-
-        # The result arrives; its turn delivers the late row after it.
-        release.set()
-        await drain_task_queue(plugin)
-        await drain(plugin, channel)
-        messages = channel.conversation.messages
-        late = _late_rows(messages)
-        assert len(late) == 1
-        result_idx = next(i for i, m in enumerate(messages) if m.get("tool_call_id") == "call-1")
-        call_idx = next(i for i, m in enumerate(messages) if m.get("tool_calls"))
-        late_idx = messages.index(late[0])
-        assert call_idx < result_idx < late_idx
+        assert len(metrics.named(CHECK_MISSED_METRIC)) == 1
+        assert any(
+            r.name == "corvidae.checks" and r.levelno == logging.DEBUG
+            and f"returned on {channel.id} after its allowance ran out" in r.getMessage()
+            for r in caplog.records
+        )
+        assert [
+            r.getMessage() for r in caplog.records
+            if r.levelno >= logging.WARNING
+            and r.name in ("corvidae.checks", "corvidae.plugin_manager")
+        ] == []
 
 
 # ---------------------------------------------------------------------------

@@ -4,7 +4,7 @@ These tests go through the real plugin manager: a folder of markdown files and
 a plain user message. The integration is exercised FTS5-only (no embedding
 profile configured) — the vector path is covered at the index level; here the
 point is the wiring (config, on_init, the startup reconcile, search/render, and
-the ``before_compose`` contribution, which ``test_recall_contribution.py`` pins
+the ``before_held_compose`` contribution, which ``test_recall_contribution.py`` pins
 for a folder with hits).
 """
 
@@ -85,8 +85,8 @@ async def build(tmp_path):
 
 
 async def turn(env: SimpleNamespace) -> object:
-    """The turn's before_compose answer from the source."""
-    return await env.source.before_compose(
+    """The turn's before_held_compose answer from the source."""
+    return await env.source.before_held_compose(
         channel=env.channel, trace_id="t", annotations={"origin": "user"}
     )
 
@@ -96,7 +96,7 @@ def user(env: SimpleNamespace, text: str) -> None:
 
 
 async def test_search_returns_ranked_hits_and_render_is_stable(build, tmp_path):
-    # The before_compose hand-off is the mixin's behavior, covered by
+    # The before_held_compose hand-off is the mixin's behavior, covered by
     # test_recall_mixin.py. Here: the
     # wiring — the plugin's search against the index, and render's stable line.
     root = tmp_path / "notes"
@@ -190,7 +190,7 @@ async def test_on_stop_closes_the_index(build, tmp_path):
 
 async def test_unconfigured_source_is_inert_in_before_compose(tmp_path):
     """#739: an unconfigured plugin (no markdown_recall block) must not raise
-    in before_compose. The gate is initialized, search returns None, and
+    in before_held_compose. The gate is initialized, search returns None, and
     nothing is contributed.
 
     Bypasses the make() helper, which always injects a markdown_recall block
@@ -211,13 +211,13 @@ async def test_unconfigured_source_is_inert_in_before_compose(tmp_path):
     channel = Channel(transport="test", scope="recall")
     channel.conversation = ContextWindow(channel.id)
 
-    # The gate must be initialized (not None), or before_compose raises.
+    # The gate must be initialized (not None), or before_held_compose raises.
     assert source._recall_gate is not None, "gate must be initialized"
     # The index must be None (inert).
     assert source._index is None, "index must be None when unconfigured"
-    # before_compose must not raise, and contributes nothing.
+    # before_held_compose must not raise, and contributes nothing.
     channel.conversation.append({"role": "user", "content": "hello"})
-    assert await source.before_compose(
+    assert await source.before_held_compose(
         channel=channel, trace_id="t", annotations={"origin": "user"}
     ) is None
     # on_stop on an inert plugin must not raise.

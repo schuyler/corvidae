@@ -1,26 +1,18 @@
-"""RED tests for #1176: memory's retrieval as a before-compose contribution.
+"""Memory's retrieval as a before-compose contribution (#1176).
 
-Spec: the #1176 design doc in PR #1212's history, section 6 (callers, memory)
-and requirements R2.2, R3.9, R5.4. Memory's retrieval moves out of
-``before_agent_turn`` into ``before_compose``, which returns a
+Memory retrieves in ``before_held_compose``, which returns a
 ``Contribution("memory", lines, keys)``. What the store then admitted is
 announced on ``on_held_admitted``; memory writes access stats, ``retrieval_log``,
 ``retrieval_candidate`` and the ``on_trace_record`` profile from that event.
 Raw-transcript pieces are sized to ``memory.entry_target_tokens``.
 
-Criteria covered: M1 contribution, M2 gate past trailing CONTEXT, M3 the
-admitted event writes the records, M4 an empty contribution still logs, M5
-piece size.
-
-Equivalence note: the kernel gathers ``before_compose`` by calling each
+Equivalence note: ``held`` gathers ``before_held_compose`` by calling each
 implementation with ``channel``, ``trace_id`` and ``annotations`` keywords,
 and fires ``on_held_admitted`` with ``channel``, ``source``, ``trace_id``,
 ``admitted_keys`` and ``duplicate_keys`` after appending. These tests make
 those same calls on the real plugin, on a real database, with keys shaped as
 memory produced them in the gather (``memory <id>)``), so memory cannot tell
-them from the kernel's.
-
-``corvidae.held`` does not exist yet, so it is imported on use.
+them from ``held``'s.
 """
 
 import copy
@@ -65,7 +57,6 @@ from .vec_seed import load_vec_for_seed
 
 
 def held_mod() -> Any:
-    # Imported on use: corvidae.held is written in Green.
     import corvidae.held as held
 
     return held
@@ -121,10 +112,10 @@ async def maybe_await(value: Any) -> Any:
 
 
 async def compose(env: SimpleNamespace, text: str, trace_id: str = "trace-1") -> Any:
-    # One turn's before_compose for a new user message.
+    # One turn's before_held_compose for a new user message.
     env.conv.append({"role": "user", "content": text})
     return await maybe_await(
-        env.memory.before_compose(
+        env.memory.before_held_compose(
             channel=env.channel, trace_id=trace_id, annotations={}
         )
     )
@@ -187,7 +178,7 @@ class TestContribution:
             channel=env.channel, trace_id="trace-1", annotations={}
         )
         # Nothing in the window, nothing offered to a funnel, nothing logged:
-        # the whole retrieval now runs in before_compose.
+        # the whole retrieval now runs in before_held_compose.
         context = [m for m in env.conv.messages if m.get("_message_type") == MessageType.CONTEXT]
         assert context == []
         env.spy.admit_detailed.assert_not_awaited()
@@ -209,7 +200,7 @@ class TestGate:
             {"role": "system", "content": "[time] 2026-11-23 09:00"}, MessageType.CONTEXT
         )
         contribution = await maybe_await(
-            env.memory.before_compose(channel=env.channel, trace_id="trace-1", annotations={})
+            env.memory.before_held_compose(channel=env.channel, trace_id="trace-1", annotations={})
         )
         assert contribution is not None
         assert contribution.keys == [f"memory {rowid})"]
