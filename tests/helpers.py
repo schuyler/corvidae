@@ -108,6 +108,7 @@ async def build_plugin_and_channel(
     mock_send: bool = True,
     mock_on_agent_response: bool = True,
     db_path: str = ":memory:",
+    hookspecs: bool = True,
 ):
     """Assemble plugin graph with an in-memory (or ``db_path`` file) DB.
 
@@ -122,6 +123,10 @@ async def build_plugin_and_channel(
         mock_on_agent_response: If True, replace on_agent_response hook with AsyncMock.
         db_path: The session DB; a file path lets a second connection (e.g.
             a read-only probe) see what the turn persisted.
+        hookspecs: If True, install the Agent's own hookspecs, as startup's
+            install_plugin_hookspecs does, so the loop can fire its hooks with
+            no implementer registered. Pass False when the test runs
+            install_plugin_hookspecs itself, which refuses a second spec.
     """
     from unittest.mock import AsyncMock
 
@@ -173,6 +178,8 @@ async def build_plugin_and_channel(
 
     plugin = Agent()
     pm.register(plugin, name="agent")
+    if hookspecs:
+        pm.add_hookspecs(Agent.hookspecs)
     plugin.pm = pm
     plugin._registry = registry
     plugin._fence_key = b"k" * 32

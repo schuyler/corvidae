@@ -1450,8 +1450,9 @@ async def _real_path_env(tmp_path, replies, past_claims):
     from corvidae.llm_plugin import LLMPlugin
 
     db_path = str(tmp_path / "sessions.db")
+    # install_plugin_hookspecs below installs the Agent's own hookspecs.
     agent, channel, db = await build_plugin_and_channel(
-        mock_on_agent_response=False, db_path=db_path,
+        mock_on_agent_response=False, db_path=db_path, hookspecs=False,
     )
     await db.execute(MESSAGE_FTS_DDL)
     await db.execute(MESSAGE_FTS_INSERT_TRIGGER)

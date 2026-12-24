@@ -287,7 +287,10 @@ async def make_env(P, tmp_path):
 
     async def make(objectionable: dict[str, list[str]], delay: float = 0.0, mode: str = "all"):
         # mock_on_agent_response=False: the real hook must fire, or no plugin hears a final.
-        plugin, channel, db = await build_plugin_and_channel(mock_on_agent_response=False)
+        # hookspecs=False: install_plugin_hookspecs below installs the Agent's.
+        plugin, channel, db = await build_plugin_and_channel(
+            mock_on_agent_response=False, hookspecs=False,
+        )
         clock = install_kernel_clock(plugin.pm)
 
         # The trace protocol plugin owns on_trace_record, which the hold fires.

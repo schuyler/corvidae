@@ -77,6 +77,20 @@ class RaisingVeto:
         raise RuntimeError("veto exploded")
 
 
+class RefusedLateListener:
+    """Records every on_agent_check_refused_late call."""
+
+    def __init__(self):
+        self.calls: list[dict] = []
+
+    @hookimpl
+    async def on_agent_check_refused_late(self, channel, check, subject, plugin, refusal):
+        self.calls.append({
+            "channel": channel, "check": check, "subject": subject,
+            "plugin": plugin, "refusal": refusal,
+        })
+
+
 class MetricsSpy:
     """Records every on_metrics event as (name, value, tags)."""
 
@@ -411,6 +425,36 @@ class TestAllowance:
         assert "that command touched the prod host" in content
         prompt = plugin._client.chat.await_args_list[2].args[0]
         assert any("that command touched the prod host" in str(m.get("content")) for m in prompt)
+
+    async def test_late_refusal_is_announced_with_the_call(self, env):
+        """The loop announces a late refusal of a tool call through
+        on_agent_check_refused_late, once: the check, the tool and the
+        arguments it was offered, the plugin and the refusal."""
+        plugin, channel, clock, metrics, calls = env
+        listener = RefusedLateListener()
+        plugin.pm.register(listener, name="late_listener")
+        refusal = Refusal("that command touched the prod host")
+        veto = Veto(refusal, clock=clock, delay=60)
+        plugin.pm.register(veto, name="slow_veto")
+        _script(plugin, _shell_call(), _make_text_response("done"))
+
+        turn = await _start_turn(plugin, channel)
+        await asyncio.wait_for(veto.started.wait(), 1)
+        await clock.advance(DEFAULT_MINIMUM)
+        await asyncio.wait_for(turn, 2)
+        assert calls == ["id"]
+        assert listener.calls == []
+
+        await clock.advance(60)
+        await drain(plugin, channel)
+        assert veto.finished == 1
+        (call,) = listener.calls
+        assert call["channel"] is channel
+        assert call["check"] == "should_execute_tool"
+        assert call["subject"]["tool_name"] == "shell"
+        assert call["subject"]["arguments"] == {"command": "id"}
+        assert call["plugin"] == "slow_veto"
+        assert call["refusal"] == refusal
 
     async def test_late_bare_false_reaches_the_next_turn_with_no_reason(self, env):
         """A bare False refuses (it is a refusal with no reason), so a late one

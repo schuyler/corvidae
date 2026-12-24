@@ -30,7 +30,7 @@ import math
 import os
 import logging
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import aiohttp
 from collections.abc import Callable
@@ -63,8 +63,6 @@ from corvidae.context import (
     UNSENT_MARKER_LABEL,  # noqa: F401 (re-exported for tests and plugins)
     ContextWindow,
     count_tokens,
-    late_check_text,
-    late_tool_check_text,
     message_tokens,
     MessageType,
     NO_REASON_GIVEN,
@@ -77,12 +75,13 @@ from corvidae.provenance import PROVENANCE_KEY, ItemMetadata, encode, load_fence
 # import it without this module; existing imports from here keep working.
 from corvidae.trace import mint_trace_id  # noqa: F401
 from corvidae.checks import gather, resolve_check_allowance
-from corvidae.held import LATE_CHECK_SOURCE, STUB_ANNOTATION, Contribution, HeldContext
+from corvidae.held import STUB_ANNOTATION, Contribution, HeldContext
 from corvidae.hooks import (
     CorvidaePlugin,
     Refusal,
     get_dependency,
     hookimpl,
+    hookspec,
     resolve_reject_wins,
     resolve_single_result,
 )
@@ -316,7 +315,39 @@ def parse_idle_interval(daemon: dict | None) -> float:
 AGENT_TURN_FAILED_METRIC = "agent.turn.failed"
 
 
+class AgentPluginSpec:
+    """Hooks the ``agent`` plugin declares itself."""
+
+    @hookspec
+    async def on_agent_check_refused_late(
+        self,
+        channel: Channel,
+        check: Literal["should_send_response", "should_execute_tool"],
+        subject: dict,
+        plugin: str,
+        refusal: Refusal | Literal[False],
+    ) -> None:
+        """A check refused after the loop stopped waiting for it.
+
+        Fires once for each implementation whose ``Refusal`` or bare
+        ``False`` arrives after the channel's check allowance ran out; the
+        reply was sent, or the call ran, without it. Not fired for a late
+        answer that refuses nothing, for one that raises, or once another
+        check's in-time refusal has ended the wait.
+
+        ``channel`` is the channel the check ran for (a subagent's or
+        ``fork_self``'s call: the calling channel). ``check`` names the hook
+        that refused. ``subject`` is the keyword arguments that hook was
+        called with: ``text`` for ``should_send_response``, ``tool_name`` and
+        ``arguments`` for ``should_execute_tool``. ``plugin`` is the
+        registered name of the refusing plugin, and ``refusal`` what it
+        returned.
+        """
+
+
 class Agent(CorvidaePlugin):
+    hookspecs = AgentPluginSpec
+
     reloadable_keys = (
         "agent.chars_per_token",
         "agent.request_logprobs",
@@ -1194,28 +1225,27 @@ class Agent(CorvidaePlugin):
 
         Returns True when ``text`` may be sent. Verdicts that arrive in time
         resolve reject-wins, and an in-time refusal ends the wait at once; a
-        refusal (``Refusal`` or bare ``False``) that
-        arrives later is held for the channel's next turn (the held store).
+        refusal (``Refusal`` or bare ``False``) that arrives later is
+        announced with ``on_agent_check_refused_late``.
         """
         assert self._registry is not None
-        held = get_dependency(self.pm, "held", HeldContext)
+        subject = {
+            "channel": channel, "text": text, "emission": "final",
+            "trace_id": trace_id, "annotations": annotations,
+        }
 
         async def on_late(plugin_name: str, verdict: object) -> None:
-            # A late refusal still reaches the channel, a bare False included
-            # (it refuses with no reason, #1201); the miss is already counted.
-            if verdict is False or isinstance(verdict, Refusal):
-                reason = verdict.reason if isinstance(verdict, Refusal) else NO_REASON_GIVEN
-                await held.hold_late(
-                    channel, LATE_CHECK_SOURCE, late_check_text(text, plugin_name, reason)
+            # The miss is already counted.
+            if _is_refusal(verdict):
+                await self.pm.ahook.on_agent_check_refused_late(
+                    channel=channel, check="should_send_response", subject=subject,
+                    plugin=plugin_name, refusal=verdict,
                 )
 
         gathered = await gather(
             self.pm, "should_send_response",
             channel=channel,
-            kwargs={
-                "channel": channel, "text": text, "emission": "final",
-                "trace_id": trace_id, "annotations": annotations,
-            },
+            kwargs=subject,
             allowance=resolve_check_allowance(self.pm, self._registry, channel),
             clock=self._check_clock(),
             on_late=on_late,
@@ -1233,30 +1263,28 @@ class Agent(CorvidaePlugin):
         allowance (``gather``). Returns the refusal text the call's result
         carries when any in-time verdict refuses, else None and the call
         runs. A refusal (``Refusal`` or bare ``False``) that arrives after the
-        allowance refuses nothing;
-        it is held for the channel's next turn (the held store). Every
-        dispatch path passes this as dispatch_tool_call's ``check``.
+        allowance refuses nothing; it is announced with
+        ``on_agent_check_refused_late``. Every dispatch path passes this as
+        dispatch_tool_call's ``check``.
         """
         assert self._registry is not None
-        held = get_dependency(self.pm, "held", HeldContext)
+        subject = {
+            "channel": channel, "tool_name": tool_name,
+            "arguments": arguments, "trace_id": trace_id,
+        }
 
         async def on_late(plugin_name: str, verdict: object) -> None:
-            # A late refusal still reaches the channel, a bare False included
-            # (it refuses with no reason); the miss is already counted.
-            if verdict is False or isinstance(verdict, Refusal):
-                reason = verdict.reason if isinstance(verdict, Refusal) else NO_REASON_GIVEN
-                await held.hold_late(
-                    channel, LATE_CHECK_SOURCE,
-                    late_tool_check_text(tool_name, arguments, plugin_name, reason),
+            # The miss is already counted.
+            if _is_refusal(verdict):
+                await self.pm.ahook.on_agent_check_refused_late(
+                    channel=channel, check="should_execute_tool", subject=subject,
+                    plugin=plugin_name, refusal=verdict,
                 )
 
         gathered = await gather(
             self.pm, "should_execute_tool",
             channel=channel,
-            kwargs={
-                "channel": channel, "tool_name": tool_name,
-                "arguments": arguments, "trace_id": trace_id,
-            },
+            kwargs=subject,
             allowance=resolve_check_allowance(self.pm, self._registry, channel),
             clock=self._check_clock(),
             on_late=on_late,

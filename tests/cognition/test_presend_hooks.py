@@ -236,8 +236,8 @@ async def test_r7_in_time_refusal_is_reported_as_a_held_record(tmp_path):
 
 async def test_r5_a_late_refusal_holds_nothing_and_reports_no_held_record(tmp_path):
     """R5: the same flow with the final SENT (the refusal came late) calls no
-    hold_and_wake and fires no held record; the kernel's late path carries the
-    objections."""
+    hold_and_wake and fires no held record; the loop's late announcement
+    carries the objections."""
     env, held = await _presend_env(tmp_path, ObjectingPeer([OBJECTION]))
     try:
         await _refuse_then_final(env, "a real draft", unsent=False)

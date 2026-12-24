@@ -84,6 +84,20 @@ class RaisingGate:
         return None
 
 
+class RefusedLateListener:
+    """Records every on_agent_check_refused_late call."""
+
+    def __init__(self):
+        self.calls: list[dict] = []
+
+    @hookimpl
+    async def on_agent_check_refused_late(self, channel, check, subject, plugin, refusal):
+        self.calls.append({
+            "channel": channel, "check": check, "subject": subject,
+            "plugin": plugin, "refusal": refusal,
+        })
+
+
 class MetricsSpy:
     """Records every on_metrics event as (name, value, tags)."""
 
@@ -368,6 +382,41 @@ class TestLateRefusal:
             t == "context" and "the date in that reply is wrong" in m["content"]
             for m, t in rows
         )
+
+    @pytest.mark.parametrize(
+        "answer", [Refusal("x"), False, None], ids=["refusal", "bare-false", "no-opinion"]
+    )
+    async def test_late_answer_is_announced_only_when_it_refuses(self, env, answer):
+        """The loop announces a late refusal through on_agent_check_refused_late,
+        once, after the reply went out: which check, what it was called with,
+        the plugin and what it returned. A late answer that refuses nothing is
+        not announced."""
+        plugin, channel, db, clock, metrics = env
+        listener = RefusedLateListener()
+        plugin.pm.register(listener, name="late_listener")
+        gate = ClockGate(clock, [(60, answer)])
+        plugin.pm.register(gate, name="clock_gate")
+        _script(plugin, _make_text_response("the reply"))
+
+        drained = await _start_turn(plugin, channel)
+        await asyncio.wait_for(gate.started.wait(), 1)
+        await clock.advance(DEFAULT_MINIMUM)
+        await asyncio.wait_for(drained, 1)
+        assert sent_texts(plugin.pm, OutboundMessage) == ["the reply"]
+        assert listener.calls == []
+
+        await clock.advance(60)
+        await drain(plugin, channel)
+        assert gate.finished == 1
+        if answer is None:
+            assert listener.calls == []
+            return
+        (call,) = listener.calls
+        assert call["channel"] is channel
+        assert call["check"] == "should_send_response"
+        assert call["subject"]["text"] == "the reply"
+        assert call["plugin"] == "clock_gate"
+        assert call["refusal"] == answer
 
     async def test_late_bare_false_reaches_the_next_turn(self, env):
         """A late veto with no text still reaches the channel (#1201): one

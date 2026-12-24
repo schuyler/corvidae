@@ -39,7 +39,9 @@ Features `agent.py` imports and calls on the dispatch path:
 - `held`: keeps text for a channel until a turn can take it, then appends it as
   a framed context row. The loop calls it before each model call except a
   retried turn's and an in-turn re-run's, at the end of each item, and for a
-  held notification's text.
+  held notification's text. A check's late refusal does not go through those
+  calls: the loop announces it with its own hook,
+  `on_agent_check_refused_late`, which `held` implements.
 - `spill`: cuts an over-long tool result or notification and writes the full
   text to a file. The loop calls it for every tool result over the cap.
 - `provenance`: what the loop observed about an item, stored with its row and
@@ -49,7 +51,9 @@ Features `agent.py` imports and calls on the dispatch path:
   calls carry the trace id.
 - `checks`: calls a hook's implementations concurrently and waits no longer
   than a channel's allowance. The loop uses it for `should_execute_tool`, the
-  final `should_send_response` and `before_compose`.
+  final `should_send_response` and `before_compose`, and waits for each. A
+  check's refusal that arrives after the wait reaches the loop's `on_late`,
+  which announces it and does nothing else with it.
 
 Every other module under `corvidae/`, none of which the contract names: `llm`,
 `llm_plugin`, `fork` (the pure helpers the window's budget cut, `channel`, `compaction`,

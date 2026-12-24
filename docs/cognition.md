@@ -2141,8 +2141,8 @@ held back for one revision. Nothing is withheld on a lens's say-so.
   go out unchecked.
 - **A late refusal holds nothing.** When the check misses the channel's
   allowance, the reply has already gone: nothing is held and no turn is
-  woken, and the objections reach the channel's next turn through the
-  kernel's late path (`late check` CONTEXT).
+  woken. The loop announces the late refusal and `held` keeps it, so the
+  objections reach the channel's next turn as a `late check` CONTEXT row.
 - **Objections not admitted.** If the revising turn's admission took none of
   the held objections (duplicates, or no room under the funnel's budget),
   one warning names the channel and says the revision may have gone out

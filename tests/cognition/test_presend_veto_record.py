@@ -79,7 +79,7 @@ async def test_a_held_veto_records_its_lenses_and_count(monkeypatch):
 
 
 async def test_a_refusal_that_arrived_late_records_nothing(monkeypatch):
-    """The kernel's late path delivers a refusal that arrived after the send;
+    """The loop announces a refusal that arrived after the send;
     nothing was held, so no record is written."""
     hold, ahook, held, channel = build(monkeypatch)
     monkeypatch.setattr(presend, "final_was_unsent", lambda channel: False)

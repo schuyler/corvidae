@@ -27,11 +27,25 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
+from typing import Literal
 
 from corvidae.channel import Channel, ChannelRegistry
 from corvidae.clock import Clock
-from corvidae.context import LATE_CHECK_LABEL, ContextWindow, MessageType
-from corvidae.hooks import CorvidaePlugin, get_dependency, hookimpl, resolve_single_result
+from corvidae.context import (
+    LATE_CHECK_LABEL,
+    NO_REASON_GIVEN,
+    ContextWindow,
+    MessageType,
+    late_check_text,
+    late_tool_check_text,
+)
+from corvidae.hooks import (
+    CorvidaePlugin,
+    Refusal,
+    get_dependency,
+    hookimpl,
+    resolve_single_result,
+)
 from corvidae.provenance import cut_text
 from corvidae.spill import NotificationSpill
 
@@ -125,6 +139,8 @@ class HeldContext(CorvidaePlugin):
 
     # Resolved when first needed, by type (#1178), never cached at on_init.
     depends_on = frozenset({"registry", "spill", "clock"})
+    # Implements the agent plugin's on_agent_check_refused_late.
+    optional_depends_on = frozenset({"agent"})
     # The stub's origin is short plugin-chosen text, safe in a notification header.
     model_visible_annotations = frozenset({"origin"})
 
@@ -240,10 +256,6 @@ class HeldContext(CorvidaePlugin):
             )
         held.append(batch)
 
-    async def hold_late(self, channel: Channel, source: str, text: str) -> None:
-        """Hold a late before-effect refusal; a push batch, so policy may keep it."""
-        await self.hold(channel, source, [text])
-
     def hold_stragglers(self, channel_id: str, futures: list[asyncio.Future[bool]]) -> None:
         """Remember a gather's stragglers so ``ponder`` can wait on them."""
         self._in_flight.setdefault(channel_id, []).extend(futures)
@@ -341,6 +353,32 @@ class HeldContext(CorvidaePlugin):
         for index, batch in enumerate(batches):
             if index not in named:
                 await self._apply(channel, conv, batch, BatchPlan(index, [], [], []))
+
+    # -- hooks ---------------------------------------------------------------
+
+    @hookimpl
+    async def on_agent_check_refused_late(
+        self,
+        channel: Channel,
+        check: str,
+        subject: dict,
+        plugin: str,
+        refusal: Refusal | Literal[False],
+    ) -> None:
+        """Hold a check's late refusal for the channel's next turn; wakes nothing.
+
+        A push batch, so policy may keep it. The text names the plugin and
+        its reason (a bare ``False`` has none) and quotes the reply, or names
+        the tool call, that went ahead without it.
+        """
+        reason = refusal.reason if isinstance(refusal, Refusal) else NO_REASON_GIVEN
+        if check == "should_execute_tool":
+            text = late_tool_check_text(
+                subject["tool_name"], subject["arguments"], plugin, reason
+            )
+        else:
+            text = late_check_text(subject["text"], plugin, reason)
+        await self.hold(channel, LATE_CHECK_SOURCE, [text])
 
     # -- shutdown ----------------------------------------------------------
 

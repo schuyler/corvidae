@@ -3,7 +3,7 @@
 ``PreSendHold`` is a helper class, not a plugin: it has no entry point and
 fires no hooks of its own. Its owner (appraisal, or critique's fallback when
 appraisal is absent) passes it ``pm`` and calls it from its own hookimpls.
-The owner's check returns ``await hold.refuse(...)``; the kernel decides
+The owner's check returns ``await hold.refuse(...)``; the agent loop decides
 whether that refusal was in time. ``on_final`` then learns the outcome: an
 in-time refusal is held, the objections go to the ``held`` store with a
 wake-up, and exactly one revising turn follows, unchecked.
@@ -104,10 +104,10 @@ class PreSendHold:
         self, channel, trace_id: str, text: str, annotations: dict, objections: list[str],
         lenses: tuple[str, ...] = (),
     ) -> Refusal:
-        """Remember the refused draft and answer the refusal for the kernel.
+        """Remember the refused draft and answer the refusal for the loop.
 
-        The reason is what the kernel's late path prints when the refusal
-        arrives after the send (R5).
+        The reason is what ``held`` prints when the refusal arrives after
+        the send and the loop announces it.
         """
         # The hold's origin: the annotation, else the trace's recorded one, else "user".
         origin = (annotations or {}).get("origin")
@@ -200,7 +200,7 @@ class PreSendHold:
         if pending is None or pending.draft != response_text:
             return False
         del self._pending[trace_id]
-        # A sent final means the refusal was late: the kernel's late path delivers it.
+        # A sent final means the refusal was late: the loop announces it and held keeps it.
         if not final_was_unsent(channel):
             return False
         # Held in time: store the objections, wake the revising turn, record it.
