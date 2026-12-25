@@ -1155,8 +1155,16 @@ CREATE INDEX idx_log_channel ON message_log(channel_id, timestamp);
 Plugins keep their own tables in the same file, created lazily on first use
 because the `on_start` broadcast is concurrent: `memory` and friends
 ([MemoryPlugin](cognition.md#memoryplugin)), `usage_log` (UsageLogPlugin), and
-`schedule` ([SchedulerPlugin](#schedulerplugin)). They create and write them
-through the write route below.
+`schedule` ([SchedulerPlugin](#schedulerplugin)), and `spill_source`
+([Notification spill](#notification-spill-spillpy)). They create and write
+them through the write route below.
+
+```sql
+CREATE TABLE IF NOT EXISTS spill_source (
+    name TEXT PRIMARY KEY,   -- the spill file's name, <32 hex digits>.txt
+    source TEXT NOT NULL     -- the source the cutting caller passed, as given
+);
+```
 
 ### The session write route
 
@@ -1172,7 +1180,7 @@ overran.
 
 | Connection | Opened by | Used for |
 |---|---|---|
-| writer (`PersistencePlugin.writer`) | `open_session_store`, plain `sqlite3`, `isolation_level=None`, `check_same_thread=False`, `busy_timeout` from `daemon.sqlite_busy_timeout_ms` (default 30000 ms, `DEFAULT_BUSY_TIMEOUT_MS`), set before the journal mode and schema | every write: persistence, scheduler, metrics, acp, memory, retention, goals, fork_log |
+| writer (`PersistencePlugin.writer`) | `open_session_store`, plain `sqlite3`, `isolation_level=None`, `check_same_thread=False`, `busy_timeout` from `daemon.sqlite_busy_timeout_ms` (default 30000 ms, `DEFAULT_BUSY_TIMEOUT_MS`), set before the journal mode and schema | every write: persistence, scheduler, metrics, acp, memory, retention, goals, fork_log, spill |
 | reader (`PersistencePlugin.db`) | `open_session_store`, aiosqlite, `file:...?mode=ro` URI, `isolation_level=None` | every read; a write attempted on it fails with `attempt to write a readonly database` |
 | critique probe | `ReadOnlyProbe`, aiosqlite, `file:...?mode=ro` URI | read only |
 
@@ -1883,7 +1891,7 @@ read back came from.
 - An implementation answers `None`, or a `NotifyAnswer` (declared in
   `corvidae/agent.py`) holding the text to store and, optionally, the record
   of a cut (characters shown and in full, the spill file's path and its
-  length, whether the write failed, who produced the text, the page size to
+  length, whether the write failed, the page size to
   suggest for reading it back) or the source of a spill file the result read
   back. The loop copies those values into the item's provenance record
   and derives none of them. The header's wording and the fence are not part of
@@ -1947,8 +1955,10 @@ retry skips the `turn_counter` reset, the append/persist,
 item, plus the values a plugin's answer to the
 [offer](#the-offer-on_agent_notify_received) supplied: every field of
 `NotifyAnswer` other than `text` (`cut_shown`, `cut_total`, `spill_path`,
-`spill_chars`, `spill_failed`, `cut_source`, `page_chars`, `spill_source`). An
-answer can set no other field of `ItemMetadata`. Which fields apply follows the
+`spill_chars`, `spill_failed`, `page_chars`, `spill_source`). An
+answer can set no other field of `ItemMetadata`. The dataclass also declares
+`cut_source`, which nothing sets or reads: rows on disk can carry it, and
+`decode` rejects a record naming a field the dataclass does not declare. Which fields apply follows the
 row's role:
 
 - user: `sender`, `sender_name` (from `channel.sender_names` at admission)
@@ -1957,7 +1967,7 @@ row's role:
 - notification: `origin_channel` and `origin_trace`, read from the
   attribution of the code that called `on_notify`; and, for a notification
   the spill service cut, `cut_shown`, `cut_total`, `spill_path`,
-  `spill_chars`, `spill_failed`, `cut_source` (who sent it) and `page_chars`
+  `spill_chars`, `spill_failed` and `page_chars`
   (see [Notification spill](#notification-spill-spillpy)); these are the
   answer to the offer, not something the loop observed;
 - tool result: the cut fields above when `spill` cut it (see [Tool
@@ -2100,18 +2110,15 @@ came from (#576). For a tool that declares it reads spill files,
 call's tool name and arguments, takes the one argument that is, as a whole, a path directly
 inside the spill directory with a service-written name (text that merely
 contains such a path, such as a URL, does not count, because the path is shown
-to the model and outside text can carry it) and asks `PersistencePlugin.find_spill_source` for the
-`cut_source` on the log row that cut it (matched by file name, decoding each
-candidate row; a scan, since message_log has no index on the path). The answer
-carries it as `spill_source`, and the loop stamps it into the result's provenance, so a reload renders
-`[metadata: content spilled from <source>]` from the stored row alone, after
-the file and the row are swept. The source is cleaned like any header value:
-a webhook origin is sender-chosen. A call naming no spill file, or two, is
-stamped with nothing; a file with no row (pruned, from before sources were
-recorded, or no persistence service) is still fenced, with no source line and
-a WARNING naming the file. The lookup is advisory: if the log cannot be read,
-the result is delivered fenced without a source line and a WARNING names the
-file. The lookup runs for any tool that declares it reads spill files and
+to the model and outside text can carry it) and looks that file's name up in
+its `spill_source` table ([Notification spill](#notification-spill-spillpy)).
+The answer carries the source it finds as `spill_source`, and the loop stamps it into the result's provenance, so a reload renders
+`[metadata: content spilled from <source>]` from the stored row alone.
+The source is cleaned like any header value: a webhook origin is
+sender-chosen. A call naming no spill file, or two, is stamped with nothing; a
+file with no row in the table is still fenced, with no source line. The lookup
+is advisory: if it fails, the result is delivered fenced without a source line
+and a WARNING names the file. The lookup runs for any tool that declares it reads spill files and
 whose one argument names a spill file, but the source line renders only on a
 result stamped untrusted. The estimator counts the stored
 row, not the added framing, so a fenced row costs more tokens than it is
@@ -2131,7 +2138,7 @@ service, not an entry-point plugin: `Runtime.start()` registers it as
 `"spill"` beside `"registry"` and `"clock"`, and listing it in
 `plugins.disabled` fails dependency validation. It depends on `"clock"` and
 `"tools"`, and optionally on `"agent"` (whose hook it implements) and
-`"persistence"` (the read-back source lookup).
+`"persistence"` (the table of sources).
 
 The plugin that produces the text chooses the limit; the service applies it.
 A plugin that cuts calls `spill.notify(channels, source=..., text=...,
@@ -2227,9 +2234,33 @@ before it sweeps, so a failed sweep never stops it. The sweep deletes only
 regular files named `<32 hex>.txt` whose mtime is older than
 `notification_spill_max_age_days`; a missing directory is not an error, and an
 undeletable file logs a WARNING and the sweep goes on; an unlistable directory
-logs a WARNING and that sweep stops, but the timer goes on.
+logs a WARNING and that sweep stops, but the timer goes on. After the files,
+each hourly pass removes the sources of files that are gone (below).
 The age is the only policy: nothing bounds the directory's total size, so its
 worst case is the cap times the notification rate times the age.
+
+**Sources.** `spill` records a file's source in `spill_source` (schema
+under [Database schema](#database-schema)): a row keyed by the file's name,
+holding the source string the cutting caller passed (`webhook:<endpoint>`,
+`task`, `tool result (<tool>)`, a held contribution's source, `subagent tool
+result`). The row is written through the session write route after the file
+is, and before the cut is returned. The service waits for it at most
+`SOURCE_WAIT_SECONDS` (5 s, a constant, not a config key); a write that fails
+or runs out of time logs a WARNING naming the file, and the cut is delivered
+with its pointer all the same. A read-back looks the file's name up in the
+table, under the same wait. A name with no row gives no source line and logs
+nothing; a lookup that fails logs a WARNING and gives none.
+
+A row goes when a listing of the spill directory, taken after the row was
+read, does not name its file. The pass that does this runs the first time a
+process uses the table and after each hourly sweep; a failed hourly pass logs a
+WARNING naming the table and the directory, and the next one tries again. So
+a file can be on disk without a row (written by a daemon that kept no table,
+its row write failed or has not landed, restored from a backup), and a row
+can outlive its file until a later pass.
+
+With no `"persistence"` plugin the service keeps no table and no row, a
+read-back has no source line, and nothing is logged.
 
 **Reading it back.** `read_file` takes any path, so the agent pages through a
 spill file with `offset` and `length` (or `start_line` and `end_line`). `read_file` asks the service first: a
@@ -2288,7 +2319,8 @@ accepted. See [configuration.md](configuration.md#daemon--daemon-level-settings)
 
 Logging: INFO when a cut notification is spilled (characters, path, channel
 counts) and when a sweep deletes files; WARNING for a failed write, listing or
-delete.
+delete, a source that could not be recorded or looked up, and a failed removal
+of sources.
 
 ## PersistencePlugin
 
@@ -2435,7 +2467,7 @@ running callbacks that way.
 The Agent uses the clock for turn retries: it schedules a
 `turn-retry:<channel id>` timer after a backend-unreachable failure (see
 Message processing). It also runs its idle tick on it (below). The notification spill service uses it for its hourly
-cleanup of aged spill files, and for the wall time those files age against
+cleanup of aged spill files and the sources of files that are gone, and for the wall time those files age against
 ([Notification spill](#notification-spill-spillpy)).
 
 **Lifecycle.** Shutdown runs `agent.on_stop`, the `on_stop` broadcast and

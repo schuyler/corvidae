@@ -64,11 +64,11 @@ class ItemMetadata:
     spill_path: str | None = None
     spill_chars: int | None = None
     spill_failed: bool | None = None
-    # Where spilled content came from (#576). ``cut_source`` is on the row of
-    # the item that was cut: who produced it. ``spill_source`` is on a result
-    # that read a spill file back: the cut row's ``cut_source``, stamped when
-    # the result was stored so a reload renders the same bytes after the file
-    # and the row are swept. Only ``spill_source`` is rendered.
+    # Where spilled content came from (#576). ``spill_source`` is on a result
+    # that read a spill file back, stored with it so a reload renders the same
+    # bytes. Rows on disk carry ``cut_source``, and ``decode`` rejects a record
+    # with a name that is not a field, so the field stays; nothing sets or
+    # reads it.
     cut_source: str | None = None
     spill_source: str | None = None
     # The cut row or result too: the read_file page size that fits the channel's

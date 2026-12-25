@@ -324,7 +324,6 @@ class NotifyAnswer:
     spill_path: str | None = None  # file holding the full text
     spill_chars: int | None = None  # characters in that file
     spill_failed: bool | None = None  # True when the file could not be written; never False
-    cut_source: str | None = None  # who produced the full text
     page_chars: int | None = None  # page size to suggest for reading it back
     spill_source: str | None = None  # where a spill file this result read back came from
 

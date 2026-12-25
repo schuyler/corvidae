@@ -9,8 +9,10 @@ cut is answered with the cut it made; the loop stores the answer with the
 row, and the header is rendered from it. A subagent loop, which stores no
 rows, renders the same words as plain text. The service decides, per channel,
 whether the channel's tools can read a spill file, and writes one file for the
-whole delivery. A result that read a spill file back is answered with the
-source of that file (#576).
+whole delivery. It keeps the source of each file in its own table of the
+session database, and a result that read a spill file back is answered with
+that source (#576). A file's row is removed once a pass finds the file gone
+from the directory.
 
 Configuration (``daemon`` section, applied at restart):
     notification_spill_dir: directory for spill files (default
@@ -22,7 +24,9 @@ Logging:
     - INFO: a cut notification or tool result was spilled (characters, path)
     - INFO: the age sweep deleted files
     - WARNING: the spill write failed; the item is delivered cut
-    - WARNING: the source of a spill file a tool call read back could not be found
+    - WARNING: the source of a spill file could not be recorded; the cut is delivered
+    - WARNING: the source of a spill file a tool call read back could not be looked up
+    - WARNING: the hourly removal of the sources of deleted files did not complete
     - WARNING: the age sweep could not list the directory or delete a file
 """
 
@@ -42,7 +46,9 @@ from corvidae.agent import NotifyAnswer
 from corvidae.channel import Channel
 from corvidae.clock import Clock
 from corvidae.hooks import CorvidaePlugin, get_dependency, hookimpl
+from corvidae.persistence import PersistencePlugin
 from corvidae.provenance import clean_value
+from corvidae.session_writer import WriteCursor
 from corvidae.tool import declares_spill_reader
 from corvidae.tool_collection import ToolCollectionPlugin
 from corvidae.tool_policy import disabled_on
@@ -53,6 +59,9 @@ DEFAULT_DIR = "state/notification-spill"
 DEFAULT_MAX_CHARS = 1_000_000
 DEFAULT_MAX_AGE_DAYS: float = 7
 CLEANUP_INTERVAL_SECONDS = 3600.0
+# How long a cut or a read-back waits on the session database before it goes on
+# without it; the loop abandons an offer's answers after 30 s.
+SOURCE_WAIT_SECONDS: float = 5.0
 #: The only names the service writes or deletes.
 SPILL_NAME = re.compile(r"[0-9a-f]{32}\.txt")
 
@@ -66,7 +75,6 @@ class Cut:
     path: str | None = None  # spill file path; set only when this channel gets a pointer
     spilled: int | None = None  # characters in the file; set with path
     failed: bool = False  # this channel can read spills, but the write failed
-    source: str | None = None  # who the item came from, kept on the row (#576)
     page_chars: int | None = None  # read_file page size this channel's budget fits (#579)
 
 
@@ -79,7 +87,6 @@ def _cut_fields(cut: Cut) -> dict:
         "spill_chars": cut.spilled,
         # True or absent: provenance.encode drops only None.
         "spill_failed": True if cut.failed else None,
-        "cut_source": cut.source,
         "page_chars": cut.page_chars,
     }
 
@@ -97,6 +104,9 @@ class NotificationSpill(CorvidaePlugin):
     optional_depends_on = frozenset({"agent", "persistence"})
 
     def __init__(self) -> None:
+        self._persistence: PersistencePlugin | None = None
+        # A pass over the table has completed in this process.
+        self._table_open = False
         self.dir = Path(DEFAULT_DIR)
         self.max_chars = DEFAULT_MAX_CHARS
         self.max_age_days: float = DEFAULT_MAX_AGE_DAYS
@@ -104,6 +114,8 @@ class NotificationSpill(CorvidaePlugin):
     @hookimpl
     async def on_init(self, pm, config: dict) -> None:
         await super().on_init(pm, config)
+        if pm.has_plugin("persistence"):
+            self._persistence = get_dependency(pm, "persistence", PersistencePlugin)
         daemon = config.get("daemon") or {}
 
         directory = daemon.get("notification_spill_dir", DEFAULT_DIR)
@@ -215,7 +227,6 @@ class NotificationSpill(CorvidaePlugin):
                 path=str(path) if reads and path else None,
                 spilled=spilled if reads and path else None,
                 failed=reads and failed,
-                source=source,
                 page_chars=self.page_chars_for(channel) if reads and path else None,
             )
             token = _current_cut.set(cut)
@@ -242,7 +253,6 @@ class NotificationSpill(CorvidaePlugin):
         return Cut(
             shown=limit, total=len(text),
             path=str(path) if path else None, spilled=spilled, failed=failed,
-            source=source,
             page_chars=self.page_chars_for(channel) if path else None,
         )
 
@@ -318,7 +328,73 @@ class NotificationSpill(CorvidaePlugin):
             "item from %s cut from %d to %d characters; %d characters written to %s %s",
             source, len(text), limit, len(content), path, what,
         )
+        await self._record_source(path, source)
         return path, len(content), False
+
+    async def _record_source(self, path: Path, source: str) -> None:
+        """Keep ``source`` as the source of the spill file at ``path``.
+
+        Waits ``SOURCE_WAIT_SECONDS`` for the session database. A failure is
+        logged and the cut goes on without a row.
+        """
+        if self._persistence is None:
+            return
+        persistence = self._persistence
+
+        def insert(cur: WriteCursor) -> None:
+            cur.execute(
+                "INSERT INTO spill_source (name, source) VALUES (?, ?)", (path.name, source)
+            )
+
+        try:
+            async with asyncio.timeout(SOURCE_WAIT_SECONDS):
+                await self._open_table()
+                await persistence.write(insert, owner="spill")
+        except Exception as exc:
+            logger.warning(
+                "spill: could not record the source %r of spill file %s (%s); the cut is "
+                "delivered, a result reading the file back has a source line only if the "
+                "write completed, and nothing retries it — check the session database "
+                "and the spill directory",
+                source, path, type(exc).__name__, exc_info=True,
+            )
+
+    async def _open_table(self) -> None:
+        """Run a pass over the table unless one has completed in this process."""
+        if not self._table_open:
+            await self._prune_sources()
+
+    async def _prune_sources(self) -> None:
+        """Create the table if needed and remove the rows of files no longer listed.
+
+        The names are read before the directory is listed: a row is read only
+        after its file was created, so a file that is missing from the later
+        listing has left the directory.
+        """
+        persistence = self._persistence
+        if persistence is None:
+            return
+
+        def read_names(cur: WriteCursor) -> list[str]:
+            cur.execute(
+                "CREATE TABLE IF NOT EXISTS spill_source ("
+                "name TEXT PRIMARY KEY, source TEXT NOT NULL)"
+            )
+            return [row[0] for row in cur.execute("SELECT name FROM spill_source").rows]
+
+        names = await persistence.write(read_names, owner="spill")
+        try:
+            listed = set(await asyncio.to_thread(os.listdir, self.dir))
+        except FileNotFoundError:
+            listed = set()
+        gone = [(name,) for name in names if name not in listed]
+        if gone:
+
+            def delete(cur: WriteCursor) -> None:
+                cur.executemany("DELETE FROM spill_source WHERE name = ?", gone)
+
+            await persistence.write(delete, owner="spill")
+        self._table_open = True
 
     async def _read_back_source(
         self, channel: Channel, tool_call_id: str, tool_name: str | None,
@@ -331,12 +407,12 @@ class NotificationSpill(CorvidaePlugin):
         service-written name. Text that merely contains such a path (a URL, a
         longer string, a path with a prefix or suffix) does not: the path is
         shown to the model in the cut header, so outside text can carry it.
-        The source is the one recorded on the log row that cut it (#576).
+        The source is the one recorded when the file was written (#576).
         Anything less certain gives None, because a wrong source is worse than
-        none: no spill file in the call, two of them, no row, or a log that
-        cannot be read. Those last cases are logged, since the result is then
-        fenced without a source line; the lookup is advisory, so it never
-        fails the result.
+        none: no spill file in the call, two of them, no recorded source, or a
+        lookup that failed. A failed lookup is logged, since the result is then
+        fenced without a source line; the lookup is advisory, so it never fails
+        the result.
         """
         registry = get_dependency(self.pm, "tools", ToolCollectionPlugin).get_registry()
         if registry is None or not declares_spill_reader(registry.as_dict().get(tool_name or "")):
@@ -353,27 +429,26 @@ class NotificationSpill(CorvidaePlugin):
         if len(names) != 1:
             return None
         [name] = names
-        finder = getattr(self.pm.get_plugin("persistence"), "find_spill_source", None)
+        if self._persistence is None:
+            return None
+        persistence = self._persistence
         try:
-            source = await finder(name) if callable(finder) else None
+            async with asyncio.timeout(SOURCE_WAIT_SECONDS):
+                await self._open_table()
+                async with persistence.db.execute(
+                    "SELECT source FROM spill_source WHERE name = ?", (name,)
+                ) as cursor:
+                    row = await cursor.fetchone()
         except Exception as exc:
             logger.warning(
                 "channel %s: looking up the source of spill file %s for tool call %s "
-                "failed (%s), so the result is fenced without a source line; check "
-                "that the session database is readable",
+                "did not complete (%s), so the result is fenced without a source line; "
+                "check the session database and the spill directory",
                 channel.id, name, tool_call_id, type(exc).__name__,
                 exc_info=True, extra={"channel": channel.id},
             )
             return None
-        if source is None:
-            logger.warning(
-                "channel %s: no source is recorded for spill file %s, so the result "
-                "of tool call %s is fenced without a source line; the log row that "
-                "cut it was pruned, predates source recording, or there is no "
-                "persistence service",
-                channel.id, name, tool_call_id, extra={"channel": channel.id},
-            )
-        return source
+        return row[0] if row else None
 
     async def _on_notify(
         self, channel: Channel, source: str, text: str, annotations: dict | None
@@ -424,6 +499,14 @@ class NotificationSpill(CorvidaePlugin):
         """Timer callback: re-arm first so a failed sweep never stops the timer."""
         self._arm_timer()
         await self._sweep_now()
+        try:
+            await self._prune_sources()
+        except Exception as exc:
+            logger.warning(
+                "spill: could not remove the sources of deleted files from the "
+                "spill_source table for %s (%s); the next hourly pass tries again",
+                self.dir, type(exc).__name__, exc_info=True,
+            )
 
     async def _sweep_now(self) -> None:
         """Delete spill files older than the age policy."""

@@ -493,6 +493,42 @@ async def test_a_cut_result_renders_the_same_after_a_reload_without_its_file(tmp
         await teardown(plugin, db)
 
 
+# A cut notification's row as rows already on disk hold it, with the source
+# inside its provenance record, and the content it reaches the model as.
+STORED_CUT_ROW = (
+    '{"role": "system", "content": "abcdefghijklmnopqrstuvwxyzabcdefghijklmn", '
+    '"corvidae_provenance": {"cut_shown": 40, "cut_total": 200, "cut_source": "webhook:alpha"}}'
+)
+STORED_CUT_ROW_RENDERED = (
+    "[metadata: notification; not from this channel's human]\n"
+    "[metadata: cut to the first 40 of 200 characters]\n"
+    "[payload 3a088e51a6be0120 begins]\n"
+    "abcdefghijklmnopqrstuvwxyzabcdefghijklmn\n"
+    "[payload 3a088e51a6be0120 ends]"
+)
+
+
+async def test_a_stored_cut_row_that_names_its_source_renders_with_header_cut_line_and_fence(
+        tmp_path):
+    plugin, channel, db = await build_plugin_and_channel(db_path=str(tmp_path / "sessions.db"))
+    try:
+        # The payload fence's nonce is derived from the row id, so the id is
+        # the one the row was written with.
+        await db.execute(
+            "INSERT INTO message_log (id, channel_id, message, timestamp, message_type) "
+            "VALUES (1, ?, ?, ?, 'message')",
+            (channel.id, STORED_CUT_ROW, 1.0),
+        )
+        client = answering_client(plugin)
+        await plugin.on_message(channel=channel, sender="user", text="go", trace_id=mint_trace_id())
+        await until_calls(plugin, channel, client, 1)
+
+        prompt = client.chat.await_args_list[0].args[0]
+        assert STORED_CUT_ROW_RENDERED in [msg.get("content") for msg in prompt]
+    finally:
+        await teardown(plugin, db)
+
+
 # ---------------------------------------------------------------------------
 # Values an answer supplies are cleaned at render, stored as answered
 # ---------------------------------------------------------------------------

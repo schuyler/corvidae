@@ -424,7 +424,7 @@ header's wording or the fence. A plugin that answers the loop's offer of a
 result (finding 35) supplies the fields of `NotifyAnswer` other than its text.
 The kernel checks each one's type before it stores it, cleans `spill_path` and
 `spill_source` at render and puts them into its own wording, and renders the
-numbers as integers; `cut_source` is not rendered on its own row. It can reach the model, cleaned, as the `spill_source` of a later result that reads the spill file back; [design.md](design.md#untrusted-tool-results) says when. The nonce differs per stored row and is not
+numbers as integers; the source of a cut is not rendered on its own row. It can reach the model, cleaned, as the `spill_source` of a later result that reads the spill file back; [design.md](design.md#untrusted-tool-results) says when. The nonce differs per stored row and is not
 derivable from the text.
 
 What it does not guarantee:
@@ -643,8 +643,8 @@ paraphrase text that was untrusted when it first arrived; and the results
 inside a subagent's own loop, which reach the subagent's model with no frame.
 The final report of a `subagent` or `fork_self` reaches the main model as a
 notification, under the notification header and inside the payload fence. The
-header names the spill source for a read-back when the log
-still holds the row that cut it (#576), cleaned like any header value, and
+header names the spill source for a read-back when the spill service
+holds one for the file (#576), cleaned like any header value, and
 fenced rows are costed by the estimator at their rendered size — header and
 fence included — so a long run of them cannot undercount the window against
 the hard ceiling the way counting the provenance record did (#577).
@@ -1549,13 +1549,21 @@ back is fenced: the header's wording is kernel text (the path in it is the
 cut's, cleaned at render), and the file's contents
 arrive as a `read_file` result under the untrusted-output header and nonce
 fence (#571), though not the notification's own fence, and the header names
-the source recorded when the content was spilled, if the log row survives
+the source the spill service recorded for the file
 (#576), and a `cat` of the file through `shell` arrives fenced, though
 without the source line, because the stamp needs a whole spill path as its
 argument (#580). The spill directory is not inside any tool root
 (`read_file` has none until #444), so the file is reachable the same way any
 other path is, and the agent can read it whether or not a header pointed at
 it.
+
+The session database also holds, for the files the service recorded, a source
+string the cutting caller supplied: a webhook endpoint, a feed URL, a tool
+name. It is stored as given and kept until a pass finds the file gone
+([design.md](design.md#notification-spill-spillpy)). It reaches the model
+through `clean_value`, as the source line of a read-back's header, and a row in
+that table decides what that line names. A sender who influences the string
+influences the line's words, not the header's wording or the fence.
 
 Tool results over `tools.max_result_chars` are spilled by the same service
 (#575), and so are background task results that answer no tool call (#744), so the directory also holds tool output: command output, file
@@ -2493,7 +2501,7 @@ notifications and the call's arguments and that can rewrite what is stored.
   is handed exports it.
 - **What it can change.** The stored text of any result or notification, and
   the cut's record and the read-back source: the numbers, the spill file's
-  path, the page size, `cut_source` and `spill_source`. A replaced text is what the model sees and what a reload shows. An
+  path, the page size and `spill_source`. A replaced text is what the model sees and what a reload shows. An
   implementer that answers with a path chooses the file the header tells the
   model to read; the model reads it with `read_file` or `shell`, whose
   contents arrive fenced as untrusted output, so a path an implementer sets can

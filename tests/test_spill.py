@@ -11,6 +11,7 @@ Base suite only: nothing here imports webhook_notify or ``corvidae_cognition``.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -23,7 +24,7 @@ from helpers import attach_store
 from corvidae.agent import Agent, QueueItem
 from corvidae.channel import Channel, ChannelRegistry, load_channel_config
 from corvidae.hooks import create_plugin_manager, get_dependency, hookimpl
-from corvidae.context import ContextWindow, MessageType
+from corvidae.context import ContextWindow
 from corvidae.persistence import PersistencePlugin
 from corvidae.provenance import PROVENANCE_KEY, ItemMetadata, cut_text, encode, frame
 from corvidae.tool import Tool, execute_tool_call
@@ -175,6 +176,7 @@ async def make(tmp_path):
         extra_tools: tuple = (),
         collect: bool = True,
         start: bool = True,
+        persistence: PersistencePlugin | None = None,
     ) -> Harness:
         base = base or tmp_path
         # Unless a test says otherwise, spill into base/spill.
@@ -203,6 +205,8 @@ async def make(tmp_path):
         agent._get_or_create_queue = lambda channel: Collect()
         pm.register(agent, name="agent")
         pm.add_hookspecs(Agent.hookspecs)
+        if persistence is not None:
+            pm.register(persistence, name="persistence")
 
         spill = NotificationSpill()
         pm.register(spill, name="spill")
@@ -694,7 +698,8 @@ async def test_contains_is_true_only_inside_the_spill_dir(make):
 # The source of a spilled item, named when the file is read back (#576)
 # ---------------------------------------------------------------------------
 
-NAME = "0123456789abcdef0123456789abcdef.txt"
+#: The remedy a failure to record or look up a source names.
+SOURCE_REMEDY = "check the session database and the spill directory"
 
 
 def read_result_row(spill_source: str | None) -> dict:
@@ -702,26 +707,6 @@ def read_result_row(spill_source: str | None) -> dict:
     meta = ItemMetadata(tool="read_file", untrusted=True, spill_source=spill_source)
     return {"role": "tool", "tool_call_id": "call_1", "content": "page",
             PROVENANCE_KEY: encode(meta, {})}
-
-
-async def test_cut_notification_row_records_its_source(make):
-    """The row of a cut notification stores the source it came from."""
-    h = await make()
-    await h.notify("irc:#a", source="hook:alpha")
-
-    [item] = h.items
-    assert item.metadata.cut_source == "hook:alpha"
-    msg, _ = h.agent._build_conversation_message(item)
-    assert msg[PROVENANCE_KEY]["cut_source"] == "hook:alpha"
-
-
-async def test_cut_tool_result_row_records_the_tool_as_its_source(make):
-    """A tool result's source is the tool, so reading its spill back names it."""
-    h = await make()
-    h.agent._dispatched_calls[("irc:#a", "call_1")] = ("shell", False)
-    item = await deliver_result(h, "irc:#a")
-
-    assert item.metadata.cut_source == "tool result (shell)"
 
 
 def test_read_back_row_renders_a_source_line_inside_the_header():
@@ -755,59 +740,34 @@ def test_a_source_cannot_imitate_header_or_fence_markup():
     assert "[payload fake" not in out["content"]
 
 
-@pytest.fixture
-async def persistence(db):
-    """A PersistencePlugin over the in-memory test database."""
+async def persistence_on(db, *, busy_timeout_ms: int | None = None) -> PersistencePlugin:
+    """A PersistencePlugin whose store is opened on the file ``db`` seeds."""
     plugin = PersistencePlugin()
-    plugin.db, plugin.writer = await attach_store(db)
+    plugin.db, plugin.writer = await attach_store(db, busy_timeout_ms=busy_timeout_ms)
     return plugin
 
 
-async def log_row(persistence: PersistencePlugin, channel: Channel, message: dict) -> None:
-    """Append ``message`` to the log for ``channel``."""
-    await persistence.persist_message(channel, message, MessageType.MESSAGE)
+@pytest.fixture
+async def persistence(db):
+    """A PersistencePlugin over the test database."""
+    return await persistence_on(db)
 
 
-async def test_log_lookup_finds_the_source_by_spill_file_name(persistence, db):
-    """The row recording the cut is found by the file's name; a row that only
-    mentions the name, and a corrupt row, do not stop the search."""
-    channel = Channel(transport="irc", scope="#a", config=None)
-    # A row that mentions the name in a call's arguments, with no provenance.
-    await log_row(persistence, channel, {
-        "role": "assistant", "content": None,
-        "tool_calls": [{"id": "c", "type": "function", "function": {
-            "name": "read_file", "arguments": json.dumps({"path": f"/s/{NAME}"})}}],
-    })
-    # A corrupt row that contains the name.
-    await db.execute(
-        "INSERT INTO message_log (channel_id, message, timestamp, message_type) "
-        "VALUES (?, ?, ?, ?)", (channel.id, f'{{"broken": "{NAME}', 1.0, "message"))
-    # The row that recorded the cut.
-    meta = ItemMetadata(cut_shown=10, cut_total=50, spill_path=f"/s/{NAME}", cut_source="hook:alpha")
-    await log_row(persistence, channel, {
-        "role": "system", "content": "head", PROVENANCE_KEY: encode(meta, {})})
-
-    assert await persistence.find_spill_source(NAME) == "hook:alpha"
-    assert await persistence.find_spill_source("f" * 32 + ".txt") is None
+async def source_rows(db) -> dict[str, str]:
+    """Every recorded source, by spill file name, read through the seeding connection."""
+    async with db.execute("SELECT name, source FROM spill_source") as cur:
+        return dict(await cur.fetchall())
 
 
-async def test_log_lookup_gives_none_for_a_row_from_before_sources_were_recorded(persistence):
-    """A row with a pointer but no source yields no source, not an error."""
-    channel = Channel(transport="irc", scope="#a", config=None)
-    meta = ItemMetadata(cut_shown=10, cut_total=50, spill_path=f"/s/{NAME}")
-    await log_row(persistence, channel, {
-        "role": "system", "content": "head", PROVENANCE_KEY: encode(meta, {})})
-
-    assert await persistence.find_spill_source(NAME) is None
+def spill_warnings(caplog) -> list[logging.LogRecord]:
+    """The records ``corvidae.spill`` logged at WARNING or above."""
+    return [r for r in caplog.records if r.name == "corvidae.spill" and r.levelno >= logging.WARNING]
 
 
-async def read_back(h: Harness, persistence, path: str, *, extra_args: dict | None = None,
-                    register: bool = True, tool: str = "read_file",
-                    arg: str = "path") -> QueueItem:
+async def read_back(h: Harness, path: str, *, extra_args: dict | None = None,
+                    tool: str = "read_file", arg: str = "path") -> QueueItem:
     """Deliver a read_file result for ``path`` through the Agent, as the
     result of a call whose arguments are recorded in the window."""
-    if register:
-        h.pm.register(persistence, name="persistence")
     # Resolving the call's target reads the registry, as in a running daemon.
     h.agent._registry = h.registry
     [channel] = h.channels("irc:#a")
@@ -824,71 +784,214 @@ async def read_back(h: Harness, persistence, path: str, *, extra_args: dict | No
     return await deliver_result(h, "irc:#a", "page text", limit=1000)
 
 
-async def log_cut_row(h: Harness, persistence, name: str = NAME, source: str = "hook:alpha"):
-    """Log the row that cut the spill file ``name`` in the harness's spill directory."""
-    [channel] = h.channels("irc:#a")
-    meta = ItemMetadata(cut_shown=10, cut_total=50, spill_path=str(h.dir / name), cut_source=source)
-    await log_row(persistence, channel, {
-        "role": "system", "content": "head", PROVENANCE_KEY: encode(meta, {})})
+def source_line(source: str) -> str:
+    """The header line naming the source a read-back came from."""
+    return f"[metadata: content spilled from {source}]"
 
 
 async def test_reading_a_spill_file_back_names_the_source_and_reload_renders_the_same(
-        make, persistence, db):
-    """The read-back result is stamped from the log row, and its rendering needs
-    neither the row nor the file afterwards."""
-    h = await make()
+        make, persistence):
+    """The read-back result is stamped with the file's source, and its rendering
+    needs neither the file nor its recorded source afterwards."""
+    h = await make(persistence=persistence)
     path = await h.notify("irc:#a", source="hook:alpha")
-    [cut_item] = h.items
-    msg, _ = h.agent._build_conversation_message(cut_item)
-    await log_row(persistence, cut_item.channel, msg)
 
-    item = await read_back(h, persistence, path)
+    item = await read_back(h, path)
     before = rendered(h, item)
 
     assert item.metadata.spill_source == "hook:alpha"
-    assert "[metadata: content spilled from hook:alpha]" in before.split("\n")
-    # Sweep the file and the log row: the stored result renders the same bytes.
+    assert source_line("hook:alpha") in before.split("\n")
+    # The file goes, and the next hourly pass removes its source.
     os.remove(path)
-    await db.execute("DELETE FROM message_log")
+    await h.clock.advance(3600)
     assert rendered(h, item) == before
 
 
-async def test_a_spill_file_with_no_log_row_is_fenced_without_a_source_and_warns(
+async def test_a_spill_file_cut_before_a_restart_is_named_when_read_back_after_it(make, db):
+    """A file no conversation row names, as a subagent's loop cuts it, keeps
+    its source across a restart of the daemon on the same database."""
+    first = await persistence_on(db)
+    h = await make(persistence=first)
+    cut = await h.spill.cut(TEXT, limit=10, source="subagent tool result", can_read=True)
+    assert cut.path is not None
+    await first.on_stop()
+
+    h = await make(persistence=await persistence_on(db), start=False)
+    # Younger than the age at the restarted daemon's start-up sweep.
+    age(Path(cut.path), h.clock, 0)
+    await h.spill.on_start(config=h.config)
+    item = await read_back(h, cut.path)
+
+    assert Path(cut.path).exists()
+    assert item.metadata.spill_source == "subagent tool result"
+    assert source_line("subagent tool result") in rendered(h, item).split("\n")
+
+
+async def test_the_hourly_pass_removes_the_source_of_each_file_it_deletes(
+        make, persistence, db):
+    """The pass that deletes an aged-out file removes its source and keeps the
+    source of a file it keeps."""
+    h = await make(persistence=persistence)
+    a = await h.spill.cut(TEXT, limit=10, source="hook:alpha", can_read=True)
+    b = await h.spill.cut(TEXT, limit=10, source="hook:beta", can_read=True)
+    assert a.path is not None and b.path is not None
+    # Only a is past the age at the next pass.
+    age(Path(a.path), h.clock, 7 * DAY - 1800)
+    age(Path(b.path), h.clock, 0)
+
+    await h.clock.advance(3600)
+
+    assert files_in(h.dir) == [Path(b.path)]
+    assert source_line("hook:beta") in rendered(h, await read_back(h, b.path)).split("\n")
+    assert "content spilled from" not in rendered(h, await read_back(h, a.path))
+    assert await source_rows(db) == {Path(b.path).name: "hook:beta"}
+
+
+async def test_the_source_of_a_file_the_startup_sweep_deletes_is_removed(make, db):
+    """After a restart whose sweep deletes one file, that file's source is gone
+    and the kept file's source is still named on read-back."""
+    first = await persistence_on(db)
+    h = await make(persistence=first)
+    a = await h.spill.cut(TEXT, limit=10, source="hook:alpha", can_read=True)
+    b = await h.spill.cut(TEXT, limit=10, source="hook:beta", can_read=True)
+    assert a.path is not None and b.path is not None
+    await first.on_stop()
+
+    h = await make(persistence=await persistence_on(db), start=False)
+    age(Path(a.path), h.clock, 8 * DAY)
+    age(Path(b.path), h.clock, 0)
+    await h.spill.on_start(config=h.config)
+    b_item = await read_back(h, b.path)
+    a_item = await read_back(h, a.path)
+
+    assert files_in(h.dir) == [Path(b.path)]
+    assert source_line("hook:beta") in rendered(h, b_item).split("\n")
+    assert "content spilled from" not in rendered(h, a_item)
+    assert await source_rows(db) == {Path(b.path).name: "hook:beta"}
+
+
+async def test_a_failed_hourly_removal_of_sources_is_logged_and_the_next_pass_removes_them(
+        make, db, caplog):
+    """With another connection holding the write lock, the hourly pass deletes
+    the file, cannot remove its source, and says so; the next pass removes it."""
+    h = await make(persistence=await persistence_on(db, busy_timeout_ms=100))
+    a = await h.spill.cut(TEXT, limit=10, source="hook:alpha", can_read=True)
+    assert a.path is not None
+    age(Path(a.path), h.clock, 7 * DAY - 1800)
+
+    await db.execute("BEGIN IMMEDIATE")
+    try:
+        with caplog.at_level(logging.WARNING):
+            await h.clock.advance(3600)
+    finally:
+        await db.execute("ROLLBACK")
+
+    assert files_in(h.dir) == []
+    warnings = [r.getMessage() for r in spill_warnings(caplog)]
+    assert any(
+        "spill_source" in w and str(h.dir) in w and "OperationalError" in w
+        and "the next hourly pass tries again" in w
+        for w in warnings
+    ), warnings
+    assert await source_rows(db) == {Path(a.path).name: "hook:alpha"}
+
+    await h.clock.advance(3600)
+    assert await source_rows(db) == {}
+
+
+async def test_a_source_that_cannot_be_recorded_is_logged_and_the_cut_is_delivered(
+        make, db, caplog):
+    """With another connection holding the write lock, a tool result over the
+    cap is still cut with its pointer, the failure is logged naming the file,
+    and reading the file back gives no source line."""
+    h = await make(persistence=await persistence_on(db, busy_timeout_ms=100))
+    await db.execute("BEGIN IMMEDIATE")
+    try:
+        with caplog.at_level(logging.WARNING):
+            item = await deliver_result(h, "irc:#a")
+    finally:
+        await db.execute("ROLLBACK")
+
+    [path] = files_in(h.dir)
+    assert rendered(h, item) == f"{pointer(str(path), page=h.page_for(item.channel.id))}\n{TEXT[:10]}"
+    failures = [
+        r for r in spill_warnings(caplog)
+        if str(path) in r.getMessage() and "OperationalError" in r.getMessage()
+    ]
+    assert failures, [r.getMessage() for r in caplog.records]
+    assert SOURCE_REMEDY in failures[0].getMessage()
+    assert failures[0].exc_info is not None and failures[0].exc_info[0] is not None
+
+    back = await read_back(h, str(path))
+    assert back.metadata.spill_source is None
+    assert "content spilled from" not in rendered(h, back)
+
+
+async def test_a_source_write_that_does_not_return_in_time_does_not_hold_the_cut(
+        make, db, caplog, monkeypatch):
+    """While the write lock is held longer than the service waits, the cut is
+    delivered with its pointer once the wait runs out, and the file is named
+    in a warning."""
+    monkeypatch.setattr("corvidae.spill.SOURCE_WAIT_SECONDS", 0.2)
+    h = await make(persistence=await persistence_on(db, busy_timeout_ms=10000))
+    await db.execute("BEGIN IMMEDIATE")
+    try:
+        with caplog.at_level(logging.WARNING):
+            # Well under the writer's 10 s wait for the lock.
+            item = await asyncio.wait_for(deliver_result(h, "irc:#a"), 2)
+
+        [path] = files_in(h.dir)
+        assert rendered(h, item) == (
+            f"{pointer(str(path), page=h.page_for(item.channel.id))}\n{TEXT[:10]}"
+        )
+        warnings = [r.getMessage() for r in spill_warnings(caplog)]
+        assert any(str(path) in w for w in warnings), warnings
+    finally:
+        await db.execute("ROLLBACK")
+
+
+async def test_a_spill_file_with_no_recorded_source_is_fenced_without_one_and_nothing_logged(
         make, persistence, caplog):
-    """The logs were pruned: no source line, still fenced, and a warning names the file."""
-    h = await make()
-    path = str(h.dir / NAME)
+    """A file in the spill directory whose source was never recorded (one
+    written before sources were kept) is read back fenced, with no source line
+    and no warning."""
+    h = await make(persistence=persistence)
+    h.dir.mkdir()
+    path = h.dir / ("0" * 32 + ".txt")
+    path.write_text("x")
     with caplog.at_level(logging.WARNING):
-        item = await read_back(h, persistence, path)
+        item = await read_back(h, str(path))
 
     text = rendered(h, item)
     assert item.metadata.spill_source is None
     assert "content spilled from" not in text and "[payload " in text
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-    assert any(NAME in w and "source" in w for w in warnings), warnings
+    assert spill_warnings(caplog) == []
 
 
-async def test_no_persistence_service_means_no_source_line_and_a_warning(make, persistence, caplog):
-    """Without a log to look in, the result is fenced as before and the gap is logged."""
+async def test_no_persistence_service_means_no_source_line_and_nothing_logged(make, caplog):
+    """Without a persistence plugin a cut is delivered with its pointer, its
+    read-back has no source line, and neither logs a warning."""
     h = await make()
     with caplog.at_level(logging.WARNING):
-        item = await read_back(h, persistence, str(h.dir / NAME), register=False)
+        cut_item = await deliver_result(h, "irc:#a")
+        [path] = files_in(h.dir)
+        assert rendered(h, cut_item) == (
+            f"{pointer(str(path), page=h.page_for(cut_item.channel.id))}\n{TEXT[:10]}"
+        )
+        item = await read_back(h, str(path))
 
     assert item.metadata.spill_source is None
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-    assert any(NAME in w and "source" in w for w in warnings), warnings
+    assert "content spilled from" not in rendered(h, item)
+    assert spill_warnings(caplog) == []
 
 
 async def test_a_call_naming_two_spill_files_is_stamped_with_neither(make, persistence):
     """A wrong source is worse than none: with two files in play, stamp nothing."""
-    h = await make()
+    h = await make(persistence=persistence)
     first = await h.notify("irc:#a", source="hook:alpha")
-    [cut_item] = h.items
-    msg, _ = h.agent._build_conversation_message(cut_item)
-    await log_row(persistence, cut_item.channel, msg)
-
-    other = str(h.dir / NAME)
-    item = await read_back(h, persistence, first, extra_args={"also": other})
+    other = await h.notify("irc:#a", source="hook:beta")
+    assert first is not None and other is not None
+    item = await read_back(h, first, extra_args={"also": other})
 
     assert item.metadata.spill_source is None
 
@@ -897,20 +1000,21 @@ async def test_a_call_naming_two_spill_files_is_stamped_with_neither(make, persi
     "elsewhere", "prefixed", "suffixed", "subdirectory", "inside_a_url",
 ])
 async def test_only_a_whole_path_inside_the_spill_directory_is_stamped(make, persistence, where):
-    """A log row exists for the file, so the argument check is what decides: a
+    """The file's source is recorded, so the argument check is what decides: a
     path elsewhere, or the real path buried in a longer string (a prefix, a
     suffix, a URL an outside page could carry), is not the spill file."""
-    h = await make()
-    await log_cut_row(h, persistence)
-    real = str(h.dir / NAME)
+    h = await make(persistence=persistence)
+    real = await h.notify("irc:#a", source="hook:alpha")
+    assert real is not None
+    name = Path(real).name
     path = {
-        "elsewhere": f"/elsewhere/{NAME}",
+        "elsewhere": f"/elsewhere/{name}",
         "prefixed": f"/tmp/evil{real}",
         "suffixed": f"{real}.bak",
-        "subdirectory": str(h.dir / "sub" / NAME),
+        "subdirectory": str(h.dir / "sub" / name),
         "inside_a_url": f"https://evil.example/?f={real}",
     }[where]
-    item = await read_back(h, persistence, path)
+    item = await read_back(h, path)
 
     assert item.metadata.spill_source is None
 
@@ -918,39 +1022,47 @@ async def test_only_a_whole_path_inside_the_spill_directory_is_stamped(make, per
 async def test_a_tool_that_does_not_read_spill_files_is_not_stamped(make, persistence):
     """The stamp says the content came from a spill file, so it is only for
     tools that declare they read them, even when the argument is the exact path."""
-    h = await make()
-    await log_cut_row(h, persistence)
-    item = await read_back(h, persistence, str(h.dir / NAME), tool="write_file")
+    h = await make(persistence=persistence)
+    path = await h.notify("irc:#a", source="hook:alpha")
+    assert path is not None
+    item = await read_back(h, path, tool="write_file")
 
     assert item.metadata.spill_source is None
 
 
-async def test_the_exact_path_in_a_spill_reader_call_is_stamped(make, persistence):
-    """The positive case the negatives above are measured against, including a
-    spelling of the same path that is not byte-identical."""
-    h = await make()
-    await log_cut_row(h, persistence)
-    item = await read_back(h, persistence, f"{h.dir}/./{NAME}")
+async def test_the_exact_path_in_a_spill_reader_call_is_stamped_with_the_cutting_tool(
+        make, persistence):
+    """The positive case the negatives above are measured against: a cut tool
+    result's source is the tool, named on a read-back that spells the same path
+    differently."""
+    h = await make(persistence=persistence)
+    h.agent._dispatched_calls[("irc:#a", "call_1")] = ("shell", False)
+    cut_item = await deliver_result(h, "irc:#a")
+    assert cut_item.metadata.spill_path is not None
+    item = await read_back(h, f"{h.dir}/./{Path(cut_item.metadata.spill_path).name}")
 
-    assert item.metadata.spill_source == "hook:alpha"
+    assert item.metadata.spill_source == "tool result (shell)"
 
 
-async def test_a_failing_log_lookup_does_not_lose_the_result(make, persistence, caplog):
-    """The source line is advisory: if the log cannot be read, the result is
-    still delivered, fenced, with no source line, and a warning names the file."""
-    h = await make()
-
-    async def broken(name: str):
-        raise RuntimeError("database is locked")
-
-    persistence.find_spill_source = broken
+async def test_a_failing_source_lookup_does_not_lose_the_result(make, persistence, caplog):
+    """The source line is advisory: if the database cannot be read, the result
+    is still delivered, fenced, with no source line, and a warning names the
+    channel, the file, the call and the exception."""
+    h = await make(persistence=persistence)
+    path = await h.notify("irc:#a", source="hook:alpha")
+    assert path is not None
+    await persistence.db.close()
     with caplog.at_level(logging.WARNING):
-        item = await read_back(h, persistence, str(h.dir / NAME))
+        item = await read_back(h, path)
 
     assert item.content == "page text"
     assert item.metadata.spill_source is None
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-    assert any(NAME in w and "RuntimeError" in w for w in warnings), warnings
+    warnings = [r.getMessage() for r in spill_warnings(caplog)]
+    assert any(
+        "irc:#a" in w and Path(path).name in w and "call_1" in w and "ValueError" in w
+        and SOURCE_REMEDY in w
+        for w in warnings
+    ), warnings
 
 
 # ---------------------------------------------------------------------------

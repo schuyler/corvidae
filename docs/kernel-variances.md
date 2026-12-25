@@ -60,7 +60,8 @@ the `fork` plugin and the cognition plugins import; `fork.py` is not a plugin), 
 `tools/` (shell, files, web, subagent, `task_pipeline`, backends), `context`,
 `channel`, `clock`, `spill` (cuts an over-long tool result in its implementation of
 `on_agent_notify_received`, and cuts a notification a plugin sends through
-`spill.notify` before `on_notify` fires, the hook carrying that cut's record;
+`spill.notify` before `on_notify` fires, the hook carrying that cut's record, and
+keeps the source of each file it writes in a table of its own;
 the loop imports nothing from it),
 `outbound`, `trace`, `admission`, `prompts`, `thinking`,
 `shutdown`, `runtime`, `plugin_loader`, `main`, `commands/serve`, `logging`,
