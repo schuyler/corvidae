@@ -703,6 +703,7 @@ class TestChannelProfileOverride:
             parse_channel_config(config)
         msg = str(excinfo.value)
         assert "turbo" in msg
+        assert "123" in msg  # the int key str-rendered into the accepted list
         assert "snap" in msg
 
     @pytest.mark.parametrize("bad", [5, True, "", " snap "])

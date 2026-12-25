@@ -1006,7 +1006,7 @@ class Agent(CorvidaePlugin):
         try:
             result = await run_agent_turn(turn_client, messages, tool_schemas, extra_body=llm_overrides)
             # A final reply that reopened reasoning after its answer is
-            # discarded and re-run once when the main profile's reasoning_reopened is
+            # discarded and re-run once when the turn client's reasoning_reopened is
             # "rerun"; the client already cut and logged it, and a second
             # reopen is simply the cut text (#348).
             if (
