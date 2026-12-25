@@ -991,16 +991,20 @@ class Agent(CorvidaePlugin):
         tool_schemas: list[dict],
         llm_overrides: dict | None,
         item: QueueItem | None = None,
+        client: "LLMClient | None" = None,
     ) -> AgentTurnResult | None:
         """Call run_agent_turn and handle LLM errors.
 
         Returns the AgentTurnResult on success, or None on error (error message
         already sent to the channel via the send hook, unless a
         should_send_response gate vetoed the "error" emission). ``item``
-        supplies the trace id and annotations for that gate.
+        supplies the trace id and annotations for that gate. ``client``
+        overrides the agent-wide client for this turn (a channel-scoped
+        profile); None keeps the main client.
         """
+        turn_client = client if client is not None else self._client
         try:
-            result = await run_agent_turn(self._client, messages, tool_schemas, extra_body=llm_overrides)
+            result = await run_agent_turn(turn_client, messages, tool_schemas, extra_body=llm_overrides)
             # A final reply that reopened reasoning after its answer is
             # discarded and re-run once when the main profile's reasoning_reopened is
             # "rerun"; the client already cut and logged it, and a second
@@ -1008,7 +1012,7 @@ class Agent(CorvidaePlugin):
             if (
                 result.reasoning_reopened
                 and not result.tool_calls
-                and getattr(self._client, "reasoning_reopened", "truncate") == "rerun"
+                and getattr(turn_client, "reasoning_reopened", "truncate") == "rerun"
             ):
                 logger.warning(
                     "reply on channel %s reopened reasoning after its answer; "
@@ -1017,7 +1021,7 @@ class Agent(CorvidaePlugin):
                     extra={"channel": channel.id},
                 )
                 messages.pop()
-                result = await run_agent_turn(self._client, messages, tool_schemas, extra_body=llm_overrides)
+                result = await run_agent_turn(turn_client, messages, tool_schemas, extra_body=llm_overrides)
             # A reply cut off mid-reasoning (no tool calls) is re-run once with
             # the same messages; run_agent_turn appended the failed message, so
             # drop it first. A second cut-off raises into the LLM-error path.
@@ -1031,7 +1035,7 @@ class Agent(CorvidaePlugin):
                     extra={"channel": channel.id},
                 )
                 messages.pop()
-                result = await run_agent_turn(self._client, messages, tool_schemas, extra_body=llm_overrides)
+                result = await run_agent_turn(turn_client, messages, tool_schemas, extra_body=llm_overrides)
                 if result.reasoning_unfinished and not result.tool_calls:
                     raise GenerationCutOff(channel.id)
         except Exception as exc:
@@ -1817,6 +1821,27 @@ class Agent(CorvidaePlugin):
             max_turns_limit = resolved["max_turns"]
             max_tool_calls_per_turn = resolved.get("max_tool_calls_per_turn")
 
+            # Channel-scoped profile override: a channel config can name an
+            # llm.profiles entry; that profile's client runs this channel's
+            # turns instead of the agent-wide main one (phone-line latency).
+            turn_client = self._client
+            profile = resolved.get("profile")
+            if profile:
+                llm = self.pm.get_plugin("llm")
+                profiled = (
+                    llm.client_for_profile(profile)
+                    if llm is not None and hasattr(llm, "client_for_profile")
+                    else None
+                )
+                if profiled is None:
+                    logger.warning(
+                        "channel %s: profile %r has no client; using main",
+                        channel.id, profile,
+                        extra={"channel": channel.id},
+                    )
+                else:
+                    turn_client = profiled
+
             # Steps 4-6 already ran on the first attempt of a retried turn (its
             # output is in the window), so a retry goes straight to the LLM call.
             if not item.retry:
@@ -1931,7 +1956,7 @@ class Agent(CorvidaePlugin):
 
             result = await self._run_turn(
                 channel, messages, self._tool_view(channel).schemas, llm_overrides or None,
-                item,
+                item, client=turn_client,
             )
             if result is None:
                 _outcome = "no_result"

@@ -106,6 +106,7 @@ def validate_agent_config(agent: dict) -> None:
 CHANNEL_ENTRY_KEYS: tuple[str, ...] = (
     "register_prompt", "max_context_tokens", "max_turns",
     "max_tool_calls_per_turn", "tool_turn_text", "tools", "check_allowance",
+    "profile",
 )
 
 #: Channel key replaced by ``register_prompt`` (#316): the identity is
@@ -181,6 +182,10 @@ class ChannelConfig:
     check_allowance: float | None = None
     # Parallel tool calls allowed per turn; None = no limit (#285).
     max_tool_calls_per_turn: int | None = None
+    # An llm.profiles entry whose client runs this channel's turns instead
+    # of the agent-wide main profile; None = main. Channel-scoped so a
+    # latency-sensitive line (phone) can run a fast profile alone.
+    profile: str | None = None
     # channels.<id>.tools.disabled, layered on the global tools.disabled
     # (issue #149). Unlike the fields above it is not merged by resolve():
     # the Agent snapshots it per conversation (corvidae/tool_policy.py),
@@ -234,6 +239,10 @@ class ChannelConfig:
                 if self.max_tool_calls_per_turn is not None
                 else agent_defaults.get("max_tool_calls_per_turn")
             ),
+            "profile": (
+                self.profile if self.profile is not None
+                else agent_defaults.get("profile")
+            ),
         }
 
         if runtime_overrides:
@@ -260,7 +269,7 @@ class ChannelConfig:
 #: is unioned by Channel.disabled_tools instead).
 _SCALAR_FIELDS = (
     "register_prompt", "max_context_tokens", "tool_turn_text", "max_turns",
-    "max_tool_calls_per_turn",
+    "max_tool_calls_per_turn", "profile",
 )
 
 #: The suffix that turns a ``channels:`` key into a transport-wide entry.
@@ -595,6 +604,15 @@ def parse_channel_config(config: dict) -> ParsedChannels:
             f"{_short_repr(channels_config)} ({type(channels_config).__name__})"
         )
     parsed: list[tuple[str, str, str, ChannelConfig]] = []
+    # Known llm.profiles names for entry validation; empty when the config
+    # carries no llm.profiles block (minimal configs accept any string —
+    # the turn path warns and falls back when the name has no client).
+    _llm = config.get("llm") if isinstance(config, dict) else None
+    _profiles = _llm.get("profiles") if isinstance(_llm, dict) else None
+    known_profiles = (
+        frozenset(_profiles) if isinstance(_profiles, dict) else frozenset()
+    )
+
     wide: list[WideEntry] = []
     for channel_id, overrides in channels_config.items():
         # YAML permits non-string keys (123:, true:); reject them by name.
@@ -660,6 +678,21 @@ def parse_channel_config(config: dict) -> ParsedChannels:
             f"channels.{channel_id}.max_tool_calls_per_turn",
             minimum=1,
         )
+        raw_profile = overrides.get("profile")
+        if raw_profile is not None:
+            if (not isinstance(raw_profile, str) or not raw_profile
+                    or raw_profile != raw_profile.strip()):
+                raise ValueError(
+                    f"channels.{channel_id}.profile must be a non-empty "
+                    f"unadorned string naming an llm.profiles entry; got "
+                    f"{_short_repr(raw_profile)}"
+                )
+            if known_profiles and raw_profile not in known_profiles:
+                raise ValueError(
+                    f"channels.{channel_id}.profile={raw_profile!r} is not "
+                    f"an llm.profiles entry; accepted: "
+                    f"{', '.join(sorted(known_profiles))}"
+                )
         channel_config = ChannelConfig(
             register_prompt=overrides.get("register_prompt"),
             max_context_tokens=overrides.get("max_context_tokens"),
@@ -667,6 +700,7 @@ def parse_channel_config(config: dict) -> ParsedChannels:
             max_turns=overrides.get("max_turns"),
             check_allowance=overrides.get("check_allowance"),
             max_tool_calls_per_turn=overrides.get("max_tool_calls_per_turn"),
+            profile=overrides.get("profile"),
             disabled_tools=parse_channel_tools(
                 overrides.get("tools"), f"channels.{channel_id}"
             ),

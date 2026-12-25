@@ -604,3 +604,82 @@ class TestChannelsShapeAndScalarTypes:
             {"channels": {"irc:#x": {"max_turns": 5, "max_context_tokens": None}}}
         )
         assert parsed.exact[0][3].max_turns == 5
+
+
+# ---------------------------------------------------------------------------
+# Section 6.x — Channel-scoped profile override (channels.<id>.profile)
+# ---------------------------------------------------------------------------
+
+class TestChannelProfileOverride:
+    """A channel can name an llm.profiles entry; that channel's turns run the
+    profile's client instead of the agent-wide main one (phone-line latency)."""
+
+    def test_profile_accepted_in_exact_and_wide_entries(self):
+        config = {
+            "llm": {"profiles": {"main": {}, "snap": {}, "quick": {}}},
+            "channels": {
+                "signal:1234": {"profile": "snap"},
+                "phone:*": {"profile": "quick"},
+            },
+        }
+        parsed = parse_channel_config(config)
+        exact = [e for e in parsed.exact if e[0] == "signal:1234"]
+        assert len(exact) == 1
+        assert exact[0][3].profile == "snap"
+        wide = [e for e in parsed.wide if e.key == "phone:*"]
+        assert len(wide) == 1
+        assert wide[0].config.profile == "quick"
+
+    def test_profile_resolves_none_by_default(self):
+        parsed = parse_channel_config({"channels": {"irc:#a": {"max_turns": 3}}})
+        assert parsed.exact[0][3].profile is None
+        assert ChannelConfig().resolve({})["profile"] is None
+
+    def test_wide_entry_overlays_dynamic_channel(self):
+        config = {
+            "llm": {"profiles": {"main": {}, "snap": {}}},
+            "channels": {"phone:*": {"profile": "snap"}},
+        }
+        registry = ChannelRegistry({})
+        load_channel_config(config, registry)
+        channel = registry.get_or_create("phone", "call-1")
+        assert registry.resolve_config(channel)["profile"] == "snap"
+
+    def test_exact_entry_wins_over_wide(self):
+        config = {
+            "llm": {"profiles": {"main": {}, "snap": {}, "quick": {}}},
+            "channels": {
+                "phone:*": {"profile": "snap"},
+                "phone:call-9": {"profile": "quick"},
+            },
+        }
+        registry = ChannelRegistry({})
+        load_channel_config(config, registry)
+        assert registry.resolve_config(
+            registry.get_or_create("phone", "call-9"))["profile"] == "quick"
+        assert registry.resolve_config(
+            registry.get_or_create("phone", "call-8"))["profile"] == "snap"
+
+    def test_unknown_profile_name_rejected_with_accepted_list(self):
+        config = {
+            "llm": {"profiles": {"main": {}, "snap": {}}},
+            "channels": {"phone:call-1": {"profile": "turbo"}},
+        }
+        with pytest.raises(ValueError) as excinfo:
+            parse_channel_config(config)
+        msg = str(excinfo.value)
+        assert "turbo" in msg
+        assert "snap" in msg
+
+    @pytest.mark.parametrize("bad", [5, True, "", " snap "])
+    def test_bad_profile_value_rejected(self, bad):
+        config = {"channels": {"phone:call-1": {"profile": bad}}}
+        with pytest.raises(ValueError):
+            parse_channel_config(config)
+
+    def test_profile_string_accepted_without_llm_section(self):
+        # Minimal config: no llm.profiles to check against; the turn path
+        # warns and falls back when the name has no client.
+        config = {"channels": {"phone:call-1": {"profile": "anything"}}}
+        parsed = parse_channel_config(config)
+        assert parsed.exact[0][3].profile == "anything"

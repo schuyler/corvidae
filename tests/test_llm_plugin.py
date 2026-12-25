@@ -758,3 +758,19 @@ def test_entry_point_no_duplicates_passes(monkeypatch):
         ]
     )
     runtime.check_entry_point_duplicates("corvidae")  # no raise
+
+
+def test_client_for_profile_returns_named_client_or_none():
+    """client_for_profile: the profile-keyed surface a channel config names
+    directly — known name returns its client, unknown returns None (the turn
+    path then warns and falls back to the main client)."""
+    from corvidae.llm_plugin import LLMPlugin
+
+    plugin = LLMPlugin(pm=MagicMock())
+    main = object()
+    snap = object()
+    plugin._clients = {"main": main, "snap": snap}
+
+    assert plugin.client_for_profile("main") is main
+    assert plugin.client_for_profile("snap") is snap
+    assert plugin.client_for_profile("turbo") is None
