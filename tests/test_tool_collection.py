@@ -327,6 +327,7 @@ async def test_agent_start_copies_call_timeouts():
 
     install_kernel_clock(agent.pm)
     agent.pm.register(llm, name="llm")
+    agent.pm.unregister(name="tools")
     agent.pm.register(tools, name="tools")
     try:
         await agent._start_plugin({})

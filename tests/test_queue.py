@@ -318,6 +318,7 @@ class TestQueueItemRole:
         pm = create_plugin_manager()
         registry = ChannelRegistry({"system_prompt": "", "max_context_tokens": 8000})
         pm.register(registry, name="registry")
+        pm.add_hookspecs(Agent.hookspecs)
         plugin = Agent.__new__(Agent)
         plugin.pm = pm
         plugin._client = object()

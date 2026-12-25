@@ -62,6 +62,7 @@ async def _build_harness(
 
     plugin = Agent()
     pm.register(plugin, name="agent")
+    pm.add_hookspecs(Agent.hookspecs)
     plugin.pm = pm
     plugin._registry = registry
 
@@ -712,6 +713,7 @@ class TestIntegration:
 
         agent = Agent()
         pm.register(agent, name="agent")
+        pm.add_hookspecs(Agent.hookspecs)
         agent.pm = pm
         agent._registry = registry
         agent._fence_key = b"k" * 32
@@ -798,6 +800,7 @@ class TestIntegration:
 
         agent = Agent()
         pm.register(agent, name="agent")
+        pm.add_hookspecs(Agent.hookspecs)
         agent.pm = pm
         agent._registry = registry
 
@@ -882,6 +885,7 @@ class TestIntegration:
 
         agent = Agent()
         pm.register(agent, name="agent")
+        pm.add_hookspecs(Agent.hookspecs)
         agent.pm = pm
         agent._registry = registry
 
@@ -1110,6 +1114,7 @@ class TestHopPropagation:
 
         agent = Agent()
         pm.register(agent, name="agent")
+        pm.add_hookspecs(Agent.hookspecs)
         agent.pm = pm
         agent._registry = registry
         agent._fence_key = b"k" * 32
@@ -1189,6 +1194,7 @@ class TestHopPropagation:
 
         agent = Agent()
         pm.register(agent, name="agent")
+        pm.add_hookspecs(Agent.hookspecs)
         agent.pm = pm
         agent._registry = registry
 

@@ -2,14 +2,15 @@
 is cut, and its full text is written once to a file the agent reads on demand.
 
 A plugin that cuts notification text calls ``NotificationSpill.notify``
-instead of firing ``on_notify`` itself. The Agent cuts a tool result over
-``tools.max_result_chars`` through ``NotificationSpill.cut`` and records the
-returned ``Cut`` in the result row's provenance (#575); a subagent loop,
-which stores no rows, renders the same words as plain text. The service decides, per channel,
-whether the channel's tools can read a spill file, writes one file for the
-whole delivery, and tells ``Agent.on_notify`` what it did through a context
-variable (``current_cut``), so the kernel renders the cut marker from the
-stored row and no plugin can forge it.
+instead of firing ``on_notify`` itself. The service answers the loop's
+``on_agent_notify_received`` offer: a tool result over ``tools.max_result_chars``
+is cut through ``NotificationSpill.cut`` (#575), and a notification ``notify``
+cut is answered with the cut it made; the loop stores the answer with the
+row, and the header is rendered from it. A subagent loop, which stores no
+rows, renders the same words as plain text. The service decides, per channel,
+whether the channel's tools can read a spill file, and writes one file for the
+whole delivery. A result that read a spill file back is answered with the
+source of that file (#576).
 
 Configuration (``daemon`` section, applied at restart):
     notification_spill_dir: directory for spill files (default
@@ -21,6 +22,7 @@ Logging:
     - INFO: a cut notification or tool result was spilled (characters, path)
     - INFO: the age sweep deleted files
     - WARNING: the spill write failed; the item is delivered cut
+    - WARNING: the source of a spill file a tool call read back could not be found
     - WARNING: the age sweep could not list the directory or delete a file
 """
 
@@ -36,6 +38,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from corvidae.agent import NotifyAnswer
 from corvidae.channel import Channel
 from corvidae.clock import Clock
 from corvidae.hooks import CorvidaePlugin, get_dependency, hookimpl
@@ -56,7 +59,7 @@ SPILL_NAME = re.compile(r"[0-9a-f]{32}\.txt")
 
 @dataclass(frozen=True)
 class Cut:
-    """What the kernel did with one channel's copy of a cut notification or tool result."""
+    """What the service did with one channel's copy of a cut notification or tool result."""
 
     shown: int  # characters passed inline
     total: int  # characters in the full text
@@ -67,20 +70,31 @@ class Cut:
     page_chars: int | None = None  # read_file page size this channel's budget fits (#579)
 
 
+def _cut_fields(cut: Cut) -> dict:
+    """``cut`` as the record fields of a ``NotifyAnswer``."""
+    return {
+        "cut_shown": cut.shown,
+        "cut_total": cut.total,
+        "spill_path": cut.path,
+        "spill_chars": cut.spilled,
+        # True or absent: provenance.encode drops only None.
+        "spill_failed": True if cut.failed else None,
+        "cut_source": cut.source,
+        "page_chars": cut.page_chars,
+    }
+
+
 _current_cut: contextvars.ContextVar[Cut | None] = contextvars.ContextVar(
     "corvidae_notification_cut", default=None
 )
-
-
-def current_cut() -> Cut | None:
-    """The cut of the notification being delivered, or None; read by Agent.on_notify."""
-    return _current_cut.get()
 
 
 class NotificationSpill(CorvidaePlugin):
     """Kernel service that spills the full text of cut notifications to files."""
 
     depends_on = frozenset({"clock", "tools"})
+    # A daemon can run without either, and this service cannot be disabled.
+    optional_depends_on = frozenset({"agent", "persistence"})
 
     def __init__(self) -> None:
         self.dir = Path(DEFAULT_DIR)
@@ -136,6 +150,35 @@ class NotificationSpill(CorvidaePlugin):
         # Clear what aged out while the daemon was down, then keep clearing hourly.
         await self._sweep_now()
         self._arm_timer()
+
+    @hookimpl
+    async def on_agent_notify_received(
+        self,
+        channel: Channel,
+        text: str,
+        tool_call_id: str | None,
+        tool_name: str | None,
+        arguments: dict | None,
+    ) -> NotifyAnswer | None:
+        """Answer the loop's offer: cut a tool result over the cap, name the
+        source of a spill file it read back, and give a notification ``notify``
+        cut the cut it made."""
+        if tool_call_id is None:
+            cut = _current_cut.get()
+            return NotifyAnswer(text=text, **_cut_fields(cut)) if cut else None
+        limit = get_dependency(self.pm, "tools", ToolCollectionPlugin).max_result_chars
+        fields: dict = {}
+        if len(text) > limit:
+            cut = await self.cut(
+                text, limit=limit, source=f"tool result ({tool_name})" if tool_name else "tool result",
+                can_read=self._can_read(channel), channel=channel,
+            )
+            text = text[:limit]
+            fields = _cut_fields(cut)
+        source = await self._read_back_source(channel, tool_call_id, tool_name, arguments)
+        if source is not None:
+            fields["spill_source"] = source
+        return NotifyAnswer(text=text, **fields) if fields else None
 
     async def notify(
         self,
@@ -276,6 +319,61 @@ class NotificationSpill(CorvidaePlugin):
             source, len(text), limit, len(content), path, what,
         )
         return path, len(content), False
+
+    async def _read_back_source(
+        self, channel: Channel, tool_call_id: str, tool_name: str | None,
+        arguments: dict | None,
+    ) -> str | None:
+        """The source of the spill file a tool call read, or None.
+
+        Only a tool that declares it reads spill files counts, and the file is
+        the one argument that is, whole, a spill-directory path with a
+        service-written name. Text that merely contains such a path (a URL, a
+        longer string, a path with a prefix or suffix) does not: the path is
+        shown to the model in the cut header, so outside text can carry it.
+        The source is the one recorded on the log row that cut it (#576).
+        Anything less certain gives None, because a wrong source is worse than
+        none: no spill file in the call, two of them, no row, or a log that
+        cannot be read. Those last cases are logged, since the result is then
+        fenced without a source line; the lookup is advisory, so it never
+        fails the result.
+        """
+        registry = get_dependency(self.pm, "tools", ToolCollectionPlugin).get_registry()
+        if registry is None or not declares_spill_reader(registry.as_dict().get(tool_name or "")):
+            return None
+        # abspath is lexical, so it normalises ./ and relative spellings without
+        # touching the filesystem.
+        paths = [
+            Path(os.path.abspath(v))
+            for v in (arguments or {}).values() if isinstance(v, str) and v
+        ]
+        names = {
+            p.name for p in paths if p.parent == self.dir and SPILL_NAME.fullmatch(p.name)
+        }
+        if len(names) != 1:
+            return None
+        [name] = names
+        finder = getattr(self.pm.get_plugin("persistence"), "find_spill_source", None)
+        try:
+            source = await finder(name) if callable(finder) else None
+        except Exception as exc:
+            logger.warning(
+                "channel %s: looking up the source of spill file %s for tool call %s "
+                "failed (%s), so the result is fenced without a source line; check "
+                "that the session database is readable",
+                channel.id, name, tool_call_id, type(exc).__name__,
+                exc_info=True, extra={"channel": channel.id},
+            )
+            return None
+        if source is None:
+            logger.warning(
+                "channel %s: no source is recorded for spill file %s, so the result "
+                "of tool call %s is fenced without a source line; the log row that "
+                "cut it was pruned, predates source recording, or there is no "
+                "persistence service",
+                channel.id, name, tool_call_id, extra={"channel": channel.id},
+            )
+        return source
 
     async def _on_notify(
         self, channel: Channel, source: str, text: str, annotations: dict | None

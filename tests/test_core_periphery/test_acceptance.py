@@ -74,6 +74,7 @@ async def test_task_start_refused_but_tool_result_accepted_at_max_waiting(
     pm.register(llm, name="llm")
     tools = ToolCollectionPlugin(pm)
     tools.registry = ToolRegistry()
+    pm.unregister(name="tools")
     pm.register(tools, name="tools")
     subagent = SubagentPlugin(pm)
     pm.register(subagent, name="subagent")

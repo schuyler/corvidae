@@ -62,6 +62,7 @@ async def _start_agent_on_fake_clock(config: dict | None = None, chat=None):
     tools.call_timeouts = DEFAULT_TOOL_TIMEOUTS
     tools.generation = 0
     plugin.pm.register(llm, name="llm")
+    plugin.pm.unregister(name="tools")
     plugin.pm.register(tools, name="tools")
     recorder = _IdleRecorder()
     plugin.pm.register(recorder, name="idle_recorder")

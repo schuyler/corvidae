@@ -40,9 +40,9 @@ Features `agent.py` imports and calls on the dispatch path:
 
 - `task`: runs each tool call on a worker queue and returns its result with
   `on_notify`. The loop needs it for every tool dispatch.
-- `spill`: cuts an over-long tool result or notification and writes the full
-  text to a file. The loop calls it for every tool result over the cap.
-- `provenance`: what the loop observed about an item, stored with its row and
+- `provenance`: what the loop observed about an item, and the values a
+  plugin's answer to `on_agent_notify_received` supplies (the cut's record and a
+  read-back's source), stored with its row and
   rendered as a header in the prompt. The loop sets it on every item it builds.
 - `attribution`: a context variable naming the stage, channel and trace of the
   running call. The loop sets it around every item so that tool tasks and model
@@ -58,7 +58,11 @@ Every other module under `corvidae/`, none of which the contract names: `llm`,
 `llm_plugin`, `fork` (the pure helpers the window's budget cut, `channel`, `compaction`,
 the `fork` plugin and the cognition plugins import; `fork.py` is not a plugin), `lease`, `tool`, `tool_collection`, `tool_policy`,
 `tools/` (shell, files, web, subagent, `task_pipeline`, backends), `context`,
-`channel`, `clock`, `outbound`, `trace`, `admission`, `prompts`, `thinking`,
+`channel`, `clock`, `spill` (cuts an over-long tool result in its implementation of
+`on_agent_notify_received`, and cuts a notification a plugin sends through
+`spill.notify` before `on_notify` fires, the hook carrying that cut's record;
+the loop imports nothing from it),
+`outbound`, `trace`, `admission`, `prompts`, `thinking`,
 `shutdown`, `runtime`, `plugin_loader`, `main`, `commands/serve`, `logging`,
 `envref`, `system_locale`, `tuning`, and the package `__init__` files.
 
@@ -151,8 +155,7 @@ meet. The list is not complete, and nothing depends on it being so.
 - The kernel and the loop: intake lives in a loop file (`Agent.on_message`
   runs admission and enqueues; `Agent.on_notify` enqueues). `hooks.py`, a
   kernel file, declares the loop's hooks. The loop reaches kernel objects
-  beyond what "The kernel" states, for example `find_spill_source` on the
-  persistence plugin and `pending_items` on a queue.
+  beyond what "The kernel" states, for example `pending_items` on a queue.
 - The loop, its hooks: `tool_collection` fires `register_tools` and `tool`
   fires `transform_tool_result`. Neither is a loop file.
 - Persistence 5: a write whose statement cannot be interrupted is abandoned

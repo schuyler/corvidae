@@ -143,11 +143,14 @@ relative to a stage, as `before_agent_turn` and `before_compaction` do. All
 three mean the same thing to pluggy.
 
 An observe hook may mutate an object it was handed (`before_agent_turn`
-appends to `channel.conversation`), but its return value is never read. A transform
-returns the replacement and the core uses it. `before_held_compose` is the one
-observe hook whose return value is read: `held` never broadcasts it
-through `pm.ahook`, and instead gathers each implementation's `Contribution`
-itself ([Contributing text for the next turn](#contributing-text-for-the-next-turn)).
+appends to `channel.conversation`). Whether anything reads what it returns is
+the caller's choice, and the hook's docstring says which. The loop reads the
+answers to `on_agent_notify_received` from the fail-soft `pm.ahook` broadcast
+and uses one ([Answering the loop's offer of a result](#answering-the-loops-offer-of-a-result)).
+`held` never broadcasts `before_held_compose` through `pm.ahook`, and instead
+gathers each implementation's `Contribution` itself
+([Contributing text for the next turn](#contributing-text-for-the-next-turn)).
+A transform returns the replacement and the core uses it.
 
 `resolve_channel` shows the other safe shape for `resolve_`: each
 implementer answers only for ids under its own `transport:` prefix and
@@ -2215,9 +2218,21 @@ class NoShellForGuestsPlugin(CorvidaePlugin):
 
 ## Hearing a late refusal
 
-The loop plugin (`agent`) declares one hook of its own, `on_agent_check_refused_late(channel, check, subject, plugin, refusal)`, an observe hook it fires when a `should_send_response` `final` check or a `should_execute_tool` check refuses after the channel's allowance ran out. By then the reply has gone out, or the call has run. `check` is the refusing hook's name; `subject` is the keyword arguments the loop called it with (`text`, `emission`, `trace_id` and `annotations` for a reply; `tool_name`, `arguments` and `trace_id` for a call; `channel` in both); `plugin` is the refusing plugin's registered name; `refusal` is what it returned, a `Refusal` or a bare `False`. `channel` is the channel the check ran for, the calling channel for a subagent's or `fork_self`'s call. It fires once per late refusal. It does not fire for a late answer that refuses nothing, for an implementation that raises late, or for a refusal that arrives after another check's in-time refusal ended the wait.
+The loop plugin (`agent`) declares two hooks of its own. The first, `on_agent_check_refused_late(channel, check, subject, plugin, refusal)`, is an observe hook it fires when a `should_send_response` `final` check or a `should_execute_tool` check refuses after the channel's allowance ran out. By then the reply has gone out, or the call has run. `check` is the refusing hook's name; `subject` is the keyword arguments the loop called it with (`text`, `emission`, `trace_id` and `annotations` for a reply; `tool_name`, `arguments` and `trace_id` for a call; `channel` in both); `plugin` is the refusing plugin's registered name; `refusal` is what it returned, a `Refusal` or a bare `False`. `channel` is the channel the check ran for, the calling channel for a subagent's or `fork_self`'s call. It fires once per late refusal. It does not fire for a late answer that refuses nothing, for an implementation that raises late, or for a refusal that arrives after another check's in-time refusal ended the wait.
 
 `held` implements it, which is how a late refusal reaches the agent's window; with `held` disabled the refusal is announced to nobody. To hear one yourself, write an `on_agent_check_refused_late` hookimpl and list `agent` in `optional_depends_on` ([Declaring hooks in a plugin](#declaring-hooks-in-a-plugin)). `subject` carries the reply's text or the call's arguments, which are model-written, and the reason, which is plugin-written; treat them as an implementer of either check does.
+
+## Answering the loop's offer of a result
+
+The loop plugin's second hook, `on_agent_notify_received(channel, text, tool_call_id, tool_name, arguments)`, is an observe hook the loop fires for every tool result and every notification before it queues the item, so that a plugin can shorten the text and say that it did, and name where a spill file the result read back came from. `spill` implements it: a tool result over `tools.max_result_chars` is cut there, and a notification a plugin cut through `spill.notify` carries its cut through it. The loop holds no cap and does not call `spill`.
+
+`tool_call_id` is the call a tool result answers and `None` for a notification. `tool_name` and `arguments` describe that call and are `None` for a notification. For a result, `tool_name` is the name recorded when the call was dispatched, else the name on the call's row in the window, and `None` when the loop finds neither; `arguments` comes from that row, so it is `None` when the row is gone (compacted away) and when the call's arguments are not a JSON object. Answer `None` to leave the item alone, or return a `corvidae.agent.NotifyAnswer`: the `text` to store, and when it is shortened, the numbers of the cut (`cut_shown`, `cut_total`), the file holding the full text (`spill_path`, `spill_chars`, or `spill_failed=True` when the write failed), who produced the text (`cut_source`), the page size to suggest for reading it back (`page_chars`) and, for a result that read a spill file back, where that file came from (`spill_source`). The loop copies these onto the row and derives none of them. The header's wording and the fence are the kernel's: they are built from the stored values at render time, and no answer can change them.
+
+Treat `text` and `arguments` as outside text: a result can carry whatever a web page, a file or a sender wrote, and `arguments` are model-written. Every implementation is handed the text of every result and notification, and what it answers replaces what the model sees. The `spill_path` and `spill_source` you return are cleaned at render, not trusted.
+
+Do not rely on your answer reaching the row: an implementation that raises gives none, no answer counts when the firing runs past 30 seconds, another implementation's answer can be the one used, and an answer the row cannot store is ignored. [design.md](design.md#the-offer-on_agent_notify_received) states each case. Being handed an item is no promise that it gets a row: the loop offers an item before it checks whether the item is still wanted, so one it then drops was still offered, and a result that reaches the loop by two routes is offered by each. An implementation with a side effect, such as writing a file or counting, can run more than once for one call.
+
+To implement it, list `agent` in `optional_depends_on` ([Declaring hooks in a plugin](#declaring-hooks-in-a-plugin)). For the mechanism see [design.md](design.md#the-offer-on_agent_notify_received).
 
 ## Async considerations
 
@@ -2259,7 +2274,7 @@ The async-only rule extends to **tool functions** as well as hooks: `Tool.from_f
 
 These tools are registered by built-in plugins. They are available to the LLM in every standard Corvidae deployment.
 
-A tool returns its whole result: `execute_tool_call` does not cut it. A result longer than `tools.max_result_chars` (default 100,000 characters) is cut when the Agent receives it, and its full text is spilled to a file through the kernel spill service. The model sees the head behind a kernel-built cut line naming the file, where the channel has a tool that declares `reads_spill_files`. A tool that can read spill files sets `reads_spill_files = True` on its function. Override the cap via config:
+A tool returns its whole result: `execute_tool_call` does not cut it. A result longer than `tools.max_result_chars` (default 100,000 characters) is cut when the loop offers it to `on_agent_notify_received` (`spill` answers with the cut), and its full text is spilled to a file through the kernel spill service. The model sees the head behind a kernel-built cut line naming the file, where the channel has a tool that declares `reads_spill_files`. A tool that can read spill files sets `reads_spill_files = True` on its function. Override the cap via config:
 
 ```yaml
 tools:

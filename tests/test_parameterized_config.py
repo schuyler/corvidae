@@ -13,7 +13,6 @@ import inspect
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from helpers import stub_llm_config
 
 pytestmark = pytest.mark.timeout(30)
 
@@ -446,63 +445,6 @@ class TestIRCMessageChunkSizeFromConfig:
         )
         assert plugin._message_chunk_size == 200, (
             f"Expected _message_chunk_size=200 from config, got {plugin._message_chunk_size!r}"
-        )
-
-
-class TestAgentMaxToolResultChars:
-    async def test_agent_plugin_reads_max_tool_result_chars(self):
-        """Agent._start_plugin reads max_result_chars from ToolCollectionPlugin.
-
-        After Part 4, Agent borrows _max_tool_result_chars from
-        ToolCollectionPlugin rather than reading agent.max_tool_result_chars directly.
-        """
-        from corvidae.agent import Agent
-        from corvidae.channel import ChannelRegistry
-        from corvidae.hooks import create_plugin_manager
-        from corvidae.tool_collection import ToolCollectionPlugin
-        from corvidae.tool import ToolRegistry
-
-        pm = create_plugin_manager()
-        registry = ChannelRegistry({
-            "system_prompt": "test",
-            "max_context_tokens": 8000,
-        })
-        pm.register(registry, name="registry")
-
-        from corvidae.llm_plugin import LLMPlugin
-        mock_llm = LLMPlugin(pm)
-        mock_llm._clients["main"] = MagicMock()
-        stub_llm_config(mock_llm)
-        pm.register(mock_llm, name="llm")
-
-        # Configure ToolCollectionPlugin with the custom max_result_chars value
-        tools_plugin = ToolCollectionPlugin(pm)
-        tools_plugin.registry = ToolRegistry()
-        tools_plugin.max_result_chars = 9999
-        pm.register(tools_plugin, name="tools")
-
-        from fake_clock import install_kernel_clock
-
-
-        install_kernel_clock(pm)
-
-        plugin = Agent(pm)
-        pm.register(plugin, name="agent")
-
-        config = {
-            "llm": {
-                "providers": {"main": {"base_url": "http://fake"}},
-                "profiles": {"main": {"model": "test"}},
-            },
-        }
-
-        await plugin._start_plugin(config)
-
-        assert hasattr(plugin, "_max_tool_result_chars"), (
-            "Agent must store _max_tool_result_chars after _start_plugin"
-        )
-        assert plugin._max_tool_result_chars == 9999, (
-            f"Expected _max_tool_result_chars=9999 from ToolCollectionPlugin, got {plugin._max_tool_result_chars!r}"
         )
 
 

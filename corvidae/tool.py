@@ -428,9 +428,9 @@ async def execute_tool_call(
         task_queue: TaskQueue for ToolContext injection. None when unavailable.
 
     Returns:
-        str(result) of the tool function's return value, whole: the Agent
-        cuts a result over tools.max_result_chars when it is delivered, and
-        spills the rest (#575).
+        str(result) of the tool function's return value, whole: a result
+        over tools.max_result_chars is cut when the loop offers it for storage,
+        and the rest spilled (#575).
     """
     sig = inspect.signature(tool_fn)
     call_kwargs = dict(args)

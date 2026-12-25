@@ -129,6 +129,32 @@ class TestTaskQueue:
 
         assert work_called == [True]
 
+    async def test_join_returns_after_on_complete_finished(self):
+        """join() waits for delivery: on_complete has finished when it returns."""
+        queue = TaskQueue()
+        release = asyncio.Event()
+        delivered = []
+
+        async def work():
+            return "result"
+
+        async def on_complete(t, result):
+            await release.wait()
+            delivered.append(result)
+
+        worker = asyncio.create_task(queue.run_worker(on_complete))
+        await queue.enqueue(Task(work=work, channel=_make_channel(), description="t1"))
+        asyncio.get_running_loop().call_later(0.05, release.set)
+        try:
+            await asyncio.wait_for(queue.queue.join(), timeout=2.0)
+            assert delivered == ["result"]
+        finally:
+            worker.cancel()
+            try:
+                await worker
+            except asyncio.CancelledError:
+                pass
+
     async def test_fifo_ordering(self):
         """Tasks are processed in the order they were enqueued."""
         queue = TaskQueue()

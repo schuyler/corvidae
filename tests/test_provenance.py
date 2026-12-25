@@ -320,6 +320,7 @@ async def started(tmp_path):
         tools = NonCallableMagicMock(spec=ToolCollectionPlugin, max_result_chars=100_000,
                                      call_timeouts=DEFAULT_TOOL_TIMEOUTS, generation=0)
         tools.get_tools.return_value = ({}, [])
+        plugin.pm.unregister(name="tools")
         for name, extra in [("llm", llm), ("tools", tools), ("recorder", Recorder()),
                             *((f"extra{i}", p) for i, p in enumerate(plugins))]:
             plugin.pm.register(extra, name=name)

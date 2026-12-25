@@ -120,7 +120,6 @@ class TestSendThinkingHook:
         plugin._mark_started()
         plugin._tools = {}
         plugin._tool_schemas = []
-        plugin._max_tool_result_chars = 10000
 
         await plugin.pm.ahook.on_message(channel=channel, sender="user", text="hello", trace_id=mint_trace_id())
         await drain(plugin, channel)
@@ -142,7 +141,6 @@ class TestSendThinkingHook:
         plugin._mark_started()
         plugin._tools = {}
         plugin._tool_schemas = []
-        plugin._max_tool_result_chars = 10000
 
         await plugin.pm.ahook.on_message(channel=channel, sender="user", text="hello", trace_id=mint_trace_id())
         await drain(plugin, channel)
@@ -165,7 +163,6 @@ class TestSendThinkingHook:
         plugin._mark_started()
         plugin._tools = {}
         plugin._tool_schemas = []
-        plugin._max_tool_result_chars = 10000
 
         await plugin.pm.ahook.on_message(channel=channel, sender="user", text="hello", trace_id=mint_trace_id())
         await drain(plugin, channel)
@@ -213,7 +210,6 @@ class TestSendToolStatusHook:
                 },
             }
         ]
-        plugin._max_tool_result_chars = 10000
 
         await plugin.pm.ahook.on_message(channel=channel, sender="user", text="run echo", trace_id=mint_trace_id())
         await drain(plugin, channel)
@@ -262,7 +258,6 @@ class TestSendToolStatusHook:
                 },
             }
         ]
-        plugin._max_tool_result_chars = 10000
 
         await plugin.pm.ahook.on_message(channel=channel, sender="user", text="run echo", trace_id=mint_trace_id())
         await drain(plugin, channel)
@@ -305,7 +300,6 @@ class TestSendToolStatusHook:
                 },
             }
         ]
-        plugin._max_tool_result_chars = 10000
 
         await plugin.pm.ahook.on_message(channel=channel, sender="user", text="run echo", trace_id=mint_trace_id())
         await drain(plugin, channel)

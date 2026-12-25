@@ -12,7 +12,6 @@ per-test would mean re-running the same boot+turns repeatedly for no
 independent value.
 """
 
-import asyncio
 import json
 from pathlib import Path
 
@@ -113,29 +112,20 @@ async def _drain_once(agent):
     task_plugin = agent.pm.get_plugin("task")
     if task_plugin and task_plugin.task_queue:
         await task_plugin.task_queue.queue.join()
-        for _ in range(3):
-            await asyncio.sleep(0)
     for queue in agent.queues.values():
         await queue.drain()
 
 
 async def _drain_all(agent, max_iterations: int = 20):
-    """Drain repeatedly until the task queue is idle and no channel queue
-    produces further work.
-
-    One _drain_once() pass is not always enough: task_done() (which
-    queue.join() waits on) is called before on_complete() -> on_notify() ->
-    re-enqueue, so a single pass can observe an idle task queue before the
-    resulting notification has landed on the channel's SerialQueue. Loop
-    until stable (mirrors IntegrationHarness.drain_until_stable in
-    test_integration.py).
+    """Call ``_drain_once()`` until three consecutive passes each end with
+    every channel queue empty and the task queue idle; fail after
+    ``max_iterations`` passes (mirrors IntegrationHarness.drain_until_stable
+    in test_integration.py).
     """
     prev_counts = None
     stable = 0
     for _ in range(max_iterations):
         await _drain_once(agent)
-        for _ in range(3):
-            await asyncio.sleep(0)
         task_plugin = agent.pm.get_plugin("task")
         tq = task_plugin.task_queue if task_plugin else None
         task_idle = tq is None or tq.is_idle

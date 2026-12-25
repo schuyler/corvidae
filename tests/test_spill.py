@@ -202,6 +202,7 @@ async def make(tmp_path):
         agent = Agent(pm)
         agent._get_or_create_queue = lambda channel: Collect()
         pm.register(agent, name="agent")
+        pm.add_hookspecs(Agent.hookspecs)
 
         spill = NotificationSpill()
         pm.register(spill, name="spill")
@@ -546,16 +547,16 @@ async def test_stale_pointer_error_inside_dir_only(make):
 
 
 # ---------------------------------------------------------------------------
-# Tool results (#575): a result over tools.max_result_chars is cut by the
-# Agent and spilled through the same service, with the same header
+# Tool results (#575): a result over tools.max_result_chars is cut when the
+# Agent offers it, and spilled through the same service, with the same header
 # ---------------------------------------------------------------------------
 
 
 async def deliver_result(h: Harness, cid: str, text: str = TEXT, *, limit: int = 10,
                          call_id: str = "call_1") -> QueueItem:
     """Deliver ``text`` as the result of tool call ``call_id`` on ``cid``,
-    with the Agent's result cap at ``limit``; return the enqueued item."""
-    h.agent._max_tool_result_chars = limit
+    with ``tools.max_result_chars`` at ``limit``; return the enqueued item."""
+    h.pm.get_plugin("tools").max_result_chars = limit
     [channel] = h.channels(cid)
     await h.agent.on_notify(
         channel=channel, source="task", text=text, tool_call_id=call_id, annotations={},
@@ -576,9 +577,12 @@ async def test_tool_result_over_the_cap_is_cut_spilled_and_headed(make):
     h = await make()
     item = await deliver_result(h, "irc:#a")
 
-    [path] = files_in(h.dir)
+    files = files_in(h.dir)
+    assert len(files) == 1, files
+    [path] = files
     assert path.read_text(encoding="utf-8") == TEXT
-    assert item.content == TEXT[:10]
+    msg, _ = h.agent._build_conversation_message(item)
+    assert msg["content"] == TEXT[:10]
     assert rendered(h, item) == f"{pointer(str(path), page=h.page_for(item.channel.id))}\n{TEXT[:10]}"
 
 
@@ -608,7 +612,11 @@ async def test_untrusted_tool_result_keeps_its_fence_and_gains_the_cut_line(make
     h.agent._dispatched_calls[("irc:#a", "call_1")] = ("web_fetch", True)
     item = await deliver_result(h, "irc:#a")
 
-    [path] = files_in(h.dir)
+    files = files_in(h.dir)
+    assert len(files) == 1, files
+    [path] = files
+    msg, _ = h.agent._build_conversation_message(item)
+    assert msg["content"] == TEXT[:10]
     lines = rendered(h, item).split("\n")
     assert lines[0].startswith("[metadata: result of your own web_fetch call call_1;")
     assert lines[1] == pointer(str(path), page=h.page_for(item.channel.id))
@@ -623,7 +631,9 @@ async def test_tool_result_over_the_spill_cap_says_how_much_was_saved(make, tmp_
                            "notification_spill_max_chars": 20})
     item = await deliver_result(h, "irc:#a")
 
-    [path] = files_in(h.dir)
+    files = files_in(h.dir)
+    assert len(files) == 1, files
+    [path] = files
     assert path.read_text(encoding="utf-8") == TEXT[:20]
     assert rendered(h, item).split("\n")[0] == (
         f"[metadata: cut to the first 10 of 50 characters; "
@@ -649,11 +659,11 @@ async def test_tool_result_with_an_unwritable_dir_says_not_saved_and_warns(
     assert any(str(h.dir) in w and "writable" in w for w in warnings), warnings
 
 
-async def test_notification_without_a_call_id_is_not_cut_by_the_agent(make):
-    """Only tool results are cut by the Agent; other notifications are
-    their sender's to cut (#744)."""
+async def test_notification_without_a_call_id_is_not_cut_at_the_tool_result_cap(make):
+    """Only tool results are cut at tools.max_result_chars; other
+    notifications are their sender's to cut (#744)."""
     h = await make()
-    h.agent._max_tool_result_chars = 10
+    h.pm.get_plugin("tools").max_result_chars = 10
     [channel] = h.channels("irc:#a")
     await h.agent.on_notify(
         channel=channel, source="task", text=TEXT, tool_call_id=None, annotations={},
@@ -808,8 +818,8 @@ async def read_back(h: Harness, persistence, path: str, *, extra_args: dict | No
         "tool_calls": [{"id": "call_1", "type": "function", "function": {
             "name": tool, "arguments": json.dumps(args)}}],
     })
-    # read_file declares it reads spill files; web_fetch declares nothing.
-    h.agent._tools = {"read_file": declaring("read_file"), "web_fetch": plain("web_fetch")}
+    # In the harness's tool registry read_file declares it reads spill files;
+    # write_file declares nothing.
     h.agent._dispatched_calls[("irc:#a", "call_1")] = (tool, True)
     return await deliver_result(h, "irc:#a", "page text", limit=1000)
 
@@ -910,7 +920,7 @@ async def test_a_tool_that_does_not_read_spill_files_is_not_stamped(make, persis
     tools that declare they read them, even when the argument is the exact path."""
     h = await make()
     await log_cut_row(h, persistence)
-    item = await read_back(h, persistence, str(h.dir / NAME), tool="web_fetch", arg="url")
+    item = await read_back(h, persistence, str(h.dir / NAME), tool="write_file")
 
     assert item.metadata.spill_source is None
 

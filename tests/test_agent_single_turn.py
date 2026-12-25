@@ -657,6 +657,7 @@ class TestNoTaskQueueLogsError:
 
         plugin = Agent(pm)
         pm.register(plugin, name="agent")
+        pm.add_hookspecs(Agent.hookspecs)
         plugin._registry = registry
 
         async def my_tool(x: str) -> str:
@@ -717,6 +718,7 @@ class TestNoTaskQueueEmitsToolResult:
 
         plugin = Agent(pm)
         pm.register(plugin, name="agent")
+        pm.add_hookspecs(Agent.hookspecs)
         plugin._registry = registry
 
         async def my_tool(x: str) -> str:
@@ -788,6 +790,7 @@ async def _no_queue_setup(
         pm.register(_RaisingNotifier(), name="raiser")
     plugin = Agent(pm)
     pm.register(plugin, name="agent")
+    pm.add_hookspecs(Agent.hookspecs)
     plugin._registry = registry
     if raiser and not peer_first and not wholesale:
         pm.register(_RaisingNotifier(), name="raiser")

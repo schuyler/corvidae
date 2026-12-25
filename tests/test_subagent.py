@@ -675,9 +675,9 @@ class TestMaxToolResultCharsConsolidation:
         exist on the instance or retains only the __init__ default (100_000)
         without any config-sourced update.
 
-        The definitive check: if Agent._max_tool_result_chars differs
-        from what config would produce, and _launch passes the Agent
-        value, then SubagentPlugin is not doing an independent read. This
+        The definitive check: if ToolCollectionPlugin.max_result_chars differs
+        from what config would produce, and _launch passes that value, then
+        SubagentPlugin is not doing an independent read. This
         structural test verifies the attribute is not set by on_start by
         checking the attribute was not updated from config.
         """

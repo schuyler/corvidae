@@ -145,11 +145,6 @@ class IntegrationHarness:
             await queue.drain()
         if self.task_plugin.task_queue:
             await self.task_plugin.task_queue.queue.join()
-            # Worker needs several loop cycles: resume → await on_complete →
-            # send(OutboundToolStatus) through the transport → on_notify →
-            # enqueue. Yield generously rather than counting exact awaits.
-            for _ in range(10):
-                await asyncio.sleep(0)
         # Second drain for notification re-entry
         for queue in self.agent.queues.values():
             await queue.drain()
@@ -1400,6 +1395,7 @@ class TestGroupEErrorHandling:
 
         agent_loop = Agent(pm)
         pm.register(agent_loop, name="agent")
+        pm.add_hookspecs(Agent.hookspecs)
 
         async def tool_raiser(x: str) -> str:
             """Raises."""

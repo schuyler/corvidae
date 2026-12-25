@@ -1,10 +1,10 @@
 """A background task's notification is cut at tools.max_result_chars and spilled (#744).
 
 ``TaskPlugin._on_task_complete`` sends ``source="task"`` notifications with no
-``tool_call_id`` for a task that answers no tool call. The Agent's cut covers
-only results that answer a call (#575), so the task plugin cuts its own
-notification through the spill service, as PRD §3.3.11 says a sending plugin
-does.
+``tool_call_id`` for a task that answers no tool call. The cut a result gets
+when the Agent offers it covers only results that answer a call (#575), so the
+task plugin cuts its own notification through the spill service, as PRD
+§3.3.11 says a sending plugin does.
 """
 
 from __future__ import annotations
@@ -14,9 +14,11 @@ from pathlib import Path
 
 import pytest
 
+from corvidae.agent import Agent, QueueItem
 from corvidae.channel import Channel, ChannelConfig
-from corvidae.hooks import create_plugin_manager, hookimpl
-from corvidae.spill import NotificationSpill, current_cut
+from corvidae.hooks import create_plugin_manager, hookimpl, resolve_single_result
+from corvidae.provenance import frame
+from corvidae.spill import NotificationSpill
 from corvidae.task import Task, TaskPlugin
 from corvidae.tool import Tool
 from corvidae.tool_collection import ToolCollectionPlugin
@@ -28,16 +30,23 @@ BIG = "x" * 200
 
 
 class Recorder:
-    """Collects what on_notify delivers, with the cut the spill service set."""
+    """Collects what on_notify delivers, with the answer to offering it, as the
+    Agent offers each item it builds."""
 
-    def __init__(self) -> None:
+    def __init__(self, pm) -> None:
+        self.pm = pm
         self.calls: list[dict] = []
 
     @hookimpl
     async def on_notify(self, channel, source, text, tool_call_id, annotations):
+        answers = await self.pm.ahook.on_agent_notify_received(
+            channel=channel, text=text, tool_call_id=tool_call_id or None,
+            tool_name=None, arguments=None,
+        )
         self.calls.append(
             {"text": text, "source": source, "tool_call_id": tool_call_id,
-             "annotations": annotations, "cut": current_cut()}
+             "annotations": annotations,
+             "cut": resolve_single_result(answers, "on_agent_notify_received")}
         )
 
 
@@ -59,8 +68,10 @@ async def rig(tmp_path):
     """A plugin manager with the task plugin, spill service and a recorder."""
     clocks = []
 
-    async def build(*, spill: bool = True, limit: int = LIMIT, spill_dir: Path | None = None):
+    async def build(*, spill: bool = True, limit: int = LIMIT, spill_dir: Path | None = None,
+                    recorder: bool = True):
         pm = create_plugin_manager()
+        pm.add_hookspecs(Agent.hookspecs)
         clock = install_kernel_clock(pm)
         clocks.append(clock)
         directory = spill_dir or tmp_path / "spill"
@@ -69,8 +80,9 @@ async def rig(tmp_path):
         collection = ToolCollectionPlugin(pm)
         pm.register(collection, name="tools")
         pm.register(Readers(), name="readers")
-        recorder = Recorder()
-        pm.register(recorder, name="recorder")
+        if recorder:
+            recorder = Recorder(pm)
+            pm.register(recorder, name="recorder")
         if spill:
             service = NotificationSpill()
             pm.register(service, name="spill")
@@ -109,9 +121,9 @@ async def test_long_background_result_is_cut_and_spilled(rig):
     assert call["tool_call_id"] is None
     assert call["annotations"]["task_id"] == task.task_id
     cut = call["cut"]
-    assert (cut.shown, cut.total) == (LIMIT, len(full))
-    assert Path(cut.path).parent == directory.resolve()
-    assert Path(cut.path).read_text(encoding="utf-8") == full
+    assert (cut.cut_shown, cut.cut_total) == (LIMIT, len(full))
+    assert Path(cut.spill_path).parent == directory.resolve()
+    assert Path(cut.spill_path).read_text(encoding="utf-8") == full
     await plugin.on_stop()
 
 
@@ -128,16 +140,18 @@ async def test_result_within_the_cap_is_unchanged(rig):
     await plugin.on_stop()
 
 
-async def test_a_result_that_answers_a_tool_call_is_left_to_the_agent(rig):
-    """With a tool_call_id the Agent cuts it (#575); the plugin must not cut twice."""
+async def test_a_result_that_answers_a_tool_call_is_cut_once_when_offered(rig):
+    """With a tool_call_id the plugin delivers the result whole, and it is cut
+    when the Agent offers it (#575), so it is not cut twice."""
     pm, plugin, _, recorder, _ = await rig()
     task = make_task(tool_call_id="call_1")
     await plugin._on_task_complete(task, BIG)
 
     [call] = recorder.calls
-    assert call["text"] == f"[Task {task.task_id}] {BIG}"
+    full = f"[Task {task.task_id}] {BIG}"
+    assert call["text"] == full
     assert call["tool_call_id"] == "call_1"
-    assert call["cut"] is None
+    assert (call["cut"].cut_shown, call["cut"].cut_total) == (LIMIT, len(full))
     await plugin.on_stop()
 
 
@@ -178,8 +192,8 @@ async def test_an_unwritable_spill_directory_still_delivers_an_excerpt(rig, tmp_
 
     [call] = recorder.calls
     assert len(call["text"]) == LIMIT
-    assert call["cut"].failed is True
-    assert call["cut"].path is None
+    assert call["cut"].spill_failed is True
+    assert call["cut"].spill_path is None
     assert "not saved" in caplog.text
     await plugin.on_stop()
 
@@ -197,4 +211,31 @@ async def test_without_a_spill_service_the_result_is_delivered_whole_with_a_warn
     # The message names the cap and the remedy, not just the failure.
     assert "tools.max_result_chars (40)" in caplog.text
     assert "register NotificationSpill" in caplog.text
+    await plugin.on_stop()
+
+
+async def test_a_long_background_report_renders_the_cut_line_in_the_agent(rig):
+    """A report over the cap, delivered to a real Agent, is stored as its head
+    and renders the cut line naming the file that holds it whole."""
+    pm, plugin, _, _, directory = await rig(recorder=False)
+    items: list[QueueItem] = []
+
+    class Collect:
+        async def enqueue(self, item: QueueItem) -> None:
+            items.append(item)
+
+    agent = Agent(pm)
+    agent._get_or_create_queue = lambda channel: Collect()
+    pm.register(agent, name="agent")
+    task = make_task()
+    await plugin._on_task_complete(task, BIG)
+
+    [item] = items
+    full = f"[Task {task.task_id}] {BIG}"
+    [path] = directory.iterdir()
+    msg, _ = agent._build_conversation_message(item)
+    _, out = frame(msg, msg, item.channel.id, b"k" * 32)
+    lines = out["content"].split("\n")
+    assert f"[metadata: cut to the first {LIMIT} of {len(full)} characters; the full text is in {path}]" in lines
+    assert full[:LIMIT] in lines
     await plugin.on_stop()

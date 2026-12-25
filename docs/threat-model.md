@@ -419,8 +419,12 @@ results and results of tools declared to return untrusted output ([design.md](de
 What it guarantees: the header's wording and the fence come from kernel
 code. Names, ids, annotation values and payload are sanitized at render
 time, so text a plugin or tool supplied inside a fenced payload cannot
-close the fence without knowing the nonce, and a plugin cannot change what
-the header says. The nonce differs per stored row and is not
+close the fence without knowing the nonce, and a plugin cannot change the
+header's wording or the fence. A plugin that answers the loop's offer of a
+result (finding 35) supplies the fields of `NotifyAnswer` other than its text.
+The kernel checks each one's type before it stores it, cleans `spill_path` and
+`spill_source` at render and puts them into its own wording, and renders the
+numbers as integers; `cut_source` is not rendered on its own row. It can reach the model, cleaned, as the `spill_source` of a later result that reads the spill file back; [design.md](design.md#untrusted-tool-results) says when. The nonce differs per stored row and is not
 derivable from the text.
 
 What it does not guarantee:
@@ -1541,7 +1545,8 @@ catches up. Files are mode 0600 and named by a random UUID, so a name carries
 nothing the sender controls and the service only ever deletes names of that
 shape. The header offers the path only on a channel where an enabled tool
 declares it reads spill files (`read_file`, `shell`). What `read_file` reads
-back is fenced: the header's pointer is kernel text, and the file's contents
+back is fenced: the header's wording is kernel text (the path in it is the
+cut's, cleaned at render), and the file's contents
 arrive as a `read_file` result under the untrusted-output header and nonce
 fence (#571), though not the notification's own fence, and the header names
 the source recorded when the content was spilled, if the log row survives
@@ -2466,6 +2471,44 @@ the `vision` stage, which leaves the host when that profile is a hosted one
 media) reaches the model as an image, so text drawn in it is an injection
 carrier that the model's description brings back into the window as a tool
 result.
+
+### 35. `on_agent_notify_received`: a plugin sees every result and notification and can replace its text
+
+Before the loop queues a tool result or a notification it offers the item to
+the `agent` plugin's hook `on_agent_notify_received`, with the text, the call's
+id and tool name, and the call's arguments. Every implementation is handed all
+of it, and the answer replaces the text the model reads. The only implementer
+in the tree is `spill`, which cuts a result over `tools.max_result_chars`,
+answers with the record of the cut that `spill.notify` already made of a
+notification, and answers with the source of a spill file a result read back.
+Plugin code was already trusted (principle 9) and `transform_tool_result`
+already shows every result to a plugin; this adds a place that sees
+notifications and the call's arguments and that can rewrite what is stored.
+
+- **What an implementer sees.** The full text of every tool result, before
+  any cut; the text of every notification as it reaches the hook (one sent
+  through `spill.notify` is already cut); and, for a result whose call's row is
+  in the window, the model-written arguments of the call. Results carry whatever a file, a page, a command or a sender
+  produced, secrets included. An implementer that logs or forwards what it
+  is handed exports it.
+- **What it can change.** The stored text of any result or notification, and
+  the cut's record and the read-back source: the numbers, the spill file's
+  path, the page size, `cut_source` and `spill_source`. A replaced text is what the model sees and what a reload shows. An
+  implementer that answers with a path chooses the file the header tells the
+  model to read; the model reads it with `read_file` or `shell`, whose
+  contents arrive fenced as untrusted output, so a path an implementer sets can
+  point the model at any file the daemon can read.
+- **What it cannot change.** The header's wording and the fence. They are
+  built from the stored values at render time, and `spill_path` and `spill_source` go
+  through `clean_value`, so brackets, newlines and control characters in them
+  cannot start a second header line or close the fence.
+- **A slow or failing implementer is bounded.** [design.md](design.md#the-offer-on_agent_notify_received)
+  states what the loop does when an implementation raises, hangs, is outvoted or
+  answers something it cannot store. A hung implementer delays the item by the
+  firing's 30-second bound and costs the other implementers' answers for it.
+- **No answer, no cut.** With no implementer a result over the cap enters
+  whole. `spill` is registered by the runtime and cannot be disabled, so no
+  daemon is in that state.
 
 ## Privilege separation
 

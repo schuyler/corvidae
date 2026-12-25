@@ -149,8 +149,8 @@ async def test_execute_tool_call_ctx_defaults_none():
 
 
 # ---------------------------------------------------------------------------
-# execute_tool_call returns the whole result: the Agent cuts it at
-# tools.max_result_chars when it is delivered, and spills the rest (#575)
+# execute_tool_call returns the whole result: it is cut at
+# tools.max_result_chars when the Agent offers it, and the rest spilled (#575)
 # ---------------------------------------------------------------------------
 
 

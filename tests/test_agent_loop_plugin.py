@@ -993,8 +993,6 @@ class TestOnMessageToolCallRoundTrip:
         plugin._client = mock_client
         plugin._mark_started()
 
-        import asyncio
-
         # Phase 3 async dispatch cycle:
         # 1. on_message enqueues user QueueItem
         await plugin.on_message(channel=channel, sender="user", text="use the tool", trace_id=mint_trace_id())
@@ -1003,10 +1001,8 @@ class TestOnMessageToolCallRoundTrip:
         # 3. Wait for TaskQueue to execute the tool task
         task_plugin = plugin.pm.get_plugin("task")
         await task_plugin.task_queue.queue.join()
-        # 4. queue.join() unblocks after task_done() but before on_complete fires.
-        #    Yield to let worker call on_complete -> on_notify -> enqueue notification.
-        await asyncio.sleep(0)
-        # 5. Drain: second _process_queue_item runs with tool result, sends response
+        #    join() returns after on_complete -> on_notify has queued the result.
+        # 4. Drain: second _process_queue_item runs with tool result, sends response
         await drain(plugin, channel)
 
         assert tool_result_store.get("called_with") == "test query"

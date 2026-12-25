@@ -4,8 +4,10 @@ into the prompt as a code-built header, and external payloads fenced.
 The kernel sets an ``ItemMetadata`` on every item it builds, stores it with
 the row under ``PROVENANCE_KEY``, and ``frame`` renders it at prompt-build
 time. Nothing a plugin supplies can change the header wording or the fence;
-plugins only declare which annotation keys the model may see
-(``CorvidaePlugin.model_visible_annotations``).
+plugins declare which annotation keys the model may see
+(``CorvidaePlugin.model_visible_annotations``) and answer ``on_agent_notify_received``
+with the cut's numbers, the spill file's path, the page size and the source's
+name, which ``frame`` cleans as it renders them.
 
 Logging:
     - WARNING: a stored provenance record that does not decode (row id, channel)
@@ -35,8 +37,10 @@ _NOT_HUMAN = "not from this channel's human"
 
 @dataclass(frozen=True)
 class ItemMetadata:
-    """What the kernel itself observed about a queue item. Which fields apply
-    follows the row's role: user / system (notification) / tool."""
+    """What the loop observed about a queue item, and the values a plugin
+    answered ``on_agent_notify_received`` with (the fields of ``NotifyAnswer``
+    other than ``text``). Which fields apply follows the
+    row's role: user / system (notification) / tool."""
 
     # role user: the transport's sender id and the names it supplied at admission
     sender: str | None = None
@@ -53,7 +57,7 @@ class ItemMetadata:
     # role tool: True when the tool declared its output untrusted at dispatch
     # (True or absent)
     untrusted: bool | None = None
-    # role system (notification) and role tool: how the kernel cut the text,
+    # role system (notification) and role tool: how the text was cut (a plugin's answer),
     # and where the full text went (spill_failed is True or absent)
     cut_shown: int | None = None
     cut_total: int | None = None
@@ -61,7 +65,7 @@ class ItemMetadata:
     spill_chars: int | None = None
     spill_failed: bool | None = None
     # Where spilled content came from (#576). ``cut_source`` is on the row of
-    # the item the kernel cut: who produced it. ``spill_source`` is on a result
+    # the item that was cut: who produced it. ``spill_source`` is on a result
     # that read a spill file back: the cut row's ``cut_source``, stamped when
     # the result was stored so a reload renders the same bytes after the file
     # and the row are swept. Only ``spill_source`` is rendered.
@@ -326,7 +330,7 @@ def frame(
         if meta.cut_total is not None:
             lines.append(_cut_line(meta))
     elif role == "tool" and meta.cut_total is not None:
-        # A trusted result the kernel cut (#575): the cut line heads the
+        # A trusted result that was cut (#575): the cut line heads the
         # content, which is not outside text and so is not fenced.
         return None, {
             **rendered,

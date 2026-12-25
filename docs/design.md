@@ -165,7 +165,10 @@ plugin.
 The `agent` plugin (the loop) owns `on_agent_check_refused_late(channel, check,
 subject, plugin, refusal)`, which announces a check's refusal that arrived after
 the loop stopped waiting; `held` implements it. See "The check allowance" under
-the Agent loop.
+the Agent loop. It also owns `on_agent_notify_received(channel, text,
+tool_call_id, tool_name, arguments)`, which offers every tool result and
+notification to its implementers before the loop queues it; `spill`
+implements it. See "The offer" under Notification-driven continuation.
 The `held` plugin owns `before_held_compose`, `transform_held_admission` and
 `on_held_admitted`; see [Held text](#held-text-and-before_held_compose).
 The `webhook` plugin owns `on_webhook_subscribe(subscriptions)`, through which
@@ -245,9 +248,11 @@ resolver function is involved. `transform_tool_result` and
 implementations compose transforms over an identity seed.
 
 Pure broadcast hooks (e.g. `on_start`, `on_stop`) resolve neither way;
-their return values are ignored. `persist_message` is the one broadcast
-hook resolved with `resolve_single_result`: every implementation runs and
-at most one (persistence) returns a value.
+their return values are ignored. `persist_message` and
+`on_agent_notify_received` are broadcast hooks resolved with
+`resolve_single_result`: every implementation runs and at most one returns a
+value (persistence for the first, `spill` for the second); a second answer
+is logged at ERROR and the first in hook order is used.
 
 Hook names follow a grammar: the prefix tells you the resolution
 (`on_`/`before_`/`after_` observe, `should_` vetoes, `resolve_` takes the
@@ -1307,9 +1312,10 @@ called so persistence plugins can populate history. `Agent` reads `_chars_per_to
 and `_base_dir` from config in `_start_plugin`.
 
 The LLM client is borrowed from `LLMPlugin` (`get_dependency(pm, "llm", LLMPlugin)`)
-in `_start_plugin`. The tool registry and `max_result_chars` are borrowed from
+in `_start_plugin`. The tool registry is borrowed from
 `ToolCollectionPlugin` (`get_dependency(pm, "tools", ToolCollectionPlugin)`).
-Agent does not own either lifecycle.
+Agent does not own either lifecycle. It holds no result cap: the plugin that
+cuts a result reads it.
 
 `Agent.started` is True from the end of `on_start` until `on_stop`.
 `Runtime.start()` broadcasts `on_start` to every plugin concurrently and
@@ -1850,11 +1856,54 @@ the first failure, so a third-party hookimpl's raise arrives after
 The Agent therefore records each queued tool result as
 `(channel_id, tool_call_id)` in `_queued_tool_results` until the item is
 processed (dropped in the same step that discards the id from
-`pending_tool_call_ids`), and `deliver_tool_error` does nothing if the
-result is already queued or no longer pending. The model never sees two
-results for one call. A task lost before it reaches `_on_task_complete`
-is not covered. The no-task-queue path in `_dispatch_tool_calls` uses the
-same fallback and guards.
+`pending_tool_call_ids`), and `deliver_tool_error` queues nothing if the
+result is already queued or no longer pending. It builds the item, and so
+makes the offer below, before it checks; an item a check refuses is dropped.
+The model never sees two results for one call. A task lost before it
+reaches `_on_task_complete` is not covered. The no-task-queue path in
+`_dispatch_tool_calls` uses the same fallback and guards.
+
+#### The offer, `on_agent_notify_received`
+
+The loop builds one queue item for every tool result and every notification
+(`Agent.on_notify` and `Agent.deliver_tool_error` share the builder) and
+offers it to the `agent` plugin's hook `on_agent_notify_received(channel,
+text, tool_call_id, tool_name, arguments)` before the item is queued. The item
+carries the text and the record of what the kernel observed; the hook lets a
+plugin shorten the text and say so, and name where a spill file the result
+read back came from.
+
+- `tool_call_id` is the call a tool result answers, `None` for a
+  notification. `tool_name` is the tool recorded for that call at dispatch,
+  else the name on the call's row in the window; `None` for a notification
+  and for a result whose call the loop can find in neither. `arguments` is
+  the call's arguments read from the call's row in the window; `None` for a
+  notification, when the row is gone, and when the arguments are not a JSON
+  object.
+- An implementation answers `None`, or a `NotifyAnswer` (declared in
+  `corvidae/agent.py`) holding the text to store and, optionally, the record
+  of a cut (characters shown and in full, the spill file's path and its
+  length, whether the write failed, who produced the text, the page size to
+  suggest for reading it back) or the source of a spill file the result read
+  back. The loop copies those values into the item's provenance record
+  and derives none of them. The header's wording and the fence are not part of
+  an answer.
+- Each implementation runs; one that raises is logged at WARNING naming the
+  hook and the plugin, and the others still answer. The firing waits at most
+  `NOTIFY_RECEIVED_TIMEOUT` (30 seconds) in all; on expiry the loop logs a
+  WARNING and stores the item as it arrived. With more than one answer the
+  loop logs an ERROR and uses the first in hook order. An answer that is not
+  a `NotifyAnswer`, whose text is not a string, whose record would not
+  survive `provenance.encode` and `decode`, or whose application raises, is
+  logged at WARNING and the item is built as it arrived. In each of these
+  cases the loop still builds the item, so a tool call still gets its one
+  result.
+- The hook fires once per item the loop builds. An item that is queued was
+  offered once, before its row was built; a retried turn does not offer its
+  item again and a row already in the window is never offered. A result
+  `deliver_tool_error` builds and then drops was offered too.
+- The cap on a result's length is the implementer's: the loop holds none and
+  imports nothing from `spill`. `spill` is the one implementer in the tree.
 
 Multi-turn reasoning emerges from this cycle without blocking the
 channel queue.
@@ -1894,9 +1943,13 @@ retry skips the `turn_counter` reset, the append/persist,
 
 ### Provenance header and fence
 
-`ItemMetadata` is a frozen dataclass of what the kernel observed, never
-what a plugin or transport asserted. Which fields apply follows the row's
-role:
+`ItemMetadata` is a frozen dataclass of what the kernel observed about an
+item, plus the values a plugin's answer to the
+[offer](#the-offer-on_agent_notify_received) supplied: every field of
+`NotifyAnswer` other than `text` (`cut_shown`, `cut_total`, `spill_path`,
+`spill_chars`, `spill_failed`, `cut_source`, `page_chars`, `spill_source`). An
+answer can set no other field of `ItemMetadata`. Which fields apply follows the
+row's role:
 
 - user: `sender`, `sender_name` (from `channel.sender_names` at admission)
   `channel_name` and `addressed` (from `channel.addressed` at admission), set
@@ -1904,9 +1957,10 @@ role:
 - notification: `origin_channel` and `origin_trace`, read from the
   attribution of the code that called `on_notify`; and, for a notification
   the spill service cut, `cut_shown`, `cut_total`, `spill_path`,
-  `spill_chars`, `spill_failed` and `cut_source` (who sent it; see
-  [Notification spill](#notification-spill-spillpy));
-- tool result: the cut fields above when the Agent cut it (see [Tool
+  `spill_chars`, `spill_failed`, `cut_source` (who sent it) and `page_chars`
+  (see [Notification spill](#notification-spill-spillpy)); these are the
+  answer to the offer, not something the loop observed;
+- tool result: the cut fields above when `spill` cut it (see [Tool
   results](#tool-results)); `tool` and `target`, the dispatched call's name and the first
   argument naming another registered channel, set by `on_notify` with a
   `tool_call_id` and by `deliver_tool_error` (the name from the dispatch
@@ -1919,13 +1973,14 @@ role:
 
 `metadata` is never passed as a hook argument; the kernel fills it from what
 it observes (the transport's sender and channel, the tool-call row in the window, the
-attribution context). `_build_conversation_message` stores
+attribution context) and copies in the values of the offer's answer, the
+fields named above. `_build_conversation_message` stores
 it on the row under `corvidae_provenance` (`encode`: set fields only, plus
 an `annotations` entry holding only the keys a plugin declared in
 `model_visible_annotations`; the Agent reads the declarations once in
 `_start_plugin`). Other annotations are never persisted into the row or
 shown to the model. `decode` checks each field's type (strings, booleans for
-`addressed`, `spill_failed` and `untrusted`, integers for the three counts; a boolean is
+`addressed`, `spill_failed` and `untrusted`, integers for the four counts (`cut_shown`, `cut_total`, `spill_chars`, `page_chars`); a boolean is
 not an integer) and rejects the whole record on a mismatch. A stored record that does not decode renders as a row
 without provenance and logs a warning naming the row.
 
@@ -1956,8 +2011,8 @@ in code:
   back in pages, and asking for it whole cuts and spills it again. The number
   is recorded on the row like every other cut field, so a budget change does
   not rewrite what the model was told. The kernel builds the line from the
-  stored fields, so no plugin writes or forges it; the path goes through
-  `clean_value`.
+  stored fields, so no plugin writes its words or the fence; the path goes
+  through `clean_value`.
 - A cross-channel tool result gets `[metadata: result of your own <tool>
   action on <target>; ...]`, in the tool message itself so call and result
   stay adjacent.
@@ -1970,7 +2025,7 @@ in code:
   call id and target go through `clean_value`, which matters because call ids
   come from model output. A result with a `target` and no `untrusted` keeps
   the cross-channel wording above.
-- A tool result the Agent cut (see [Tool results](#tool-results)) gets the
+- A tool result `spill` cut (see [Tool results](#tool-results)) gets the
   same cut line as a cut notification. On a fenced result it is the last
   header line, outside the fence; on any other result it is the only header
   line, followed by the content unfenced. Text in an unfenced (trusted)
@@ -2041,13 +2096,14 @@ The flag is stamped into the row's provenance record when the result is
 built, so a later change to a declaration does not re-render history. The
 header of a result that read a spill file back also names where the content
 came from (#576). For a tool that declares it reads spill files,
-`Agent.on_notify` takes the one argument that is, as a whole, a path directly
+`spill`, answering the [offer](#the-offer-on_agent_notify_received) with the
+call's tool name and arguments, takes the one argument that is, as a whole, a path directly
 inside the spill directory with a service-written name (text that merely
 contains such a path, such as a URL, does not count, because the path is shown
 to the model and outside text can carry it) and asks `PersistencePlugin.find_spill_source` for the
 `cut_source` on the log row that cut it (matched by file name, decoding each
-candidate row; a scan, since message_log has no index on the path), then
-stamps it into the result's provenance as `spill_source`, so a reload renders
+candidate row; a scan, since message_log has no index on the path). The answer
+carries it as `spill_source`, and the loop stamps it into the result's provenance, so a reload renders
 `[metadata: content spilled from <source>]` from the stored row alone, after
 the file and the row are swept. The source is cleaned like any header value:
 a webhook origin is sender-chosen. A call naming no spill file, or two, is
@@ -2055,7 +2111,9 @@ stamped with nothing; a file with no row (pruned, from before sources were
 recorded, or no persistence service) is still fenced, with no source line and
 a WARNING naming the file. The lookup is advisory: if the log cannot be read,
 the result is delivered fenced without a source line and a WARNING names the
-file. The estimator counts the stored
+file. The lookup runs for any tool that declares it reads spill files and
+whose one argument names a spill file, but the source line renders only on a
+result stamped untrusted. The estimator counts the stored
 row, not the added framing, so a fenced row costs more tokens than it is
 estimated at (#577).
 
@@ -2072,7 +2130,8 @@ the service and its `daemon.notification_spill_*` keys cover both. `Notification
 service, not an entry-point plugin: `Runtime.start()` registers it as
 `"spill"` beside `"registry"` and `"clock"`, and listing it in
 `plugins.disabled` fails dependency validation. It depends on `"clock"` and
-`"tools"`.
+`"tools"`, and optionally on `"agent"` (whose hook it implements) and
+`"persistence"` (the read-back source lookup).
 
 The plugin that produces the text chooses the limit; the service applies it.
 A plugin that cuts calls `spill.notify(channels, source=..., text=...,
@@ -2101,35 +2160,45 @@ or `None` when nothing was written.
   and the remedy; the notification is delivered cut, with the "not saved"
   wording. Delivery is never lost to the spill.
 
-The service tells `Agent.on_notify` what it did through a context variable,
-`current_cut()`, set around each channel's `on_notify` and reset after it.
-`Agent._notification_metadata` copies it into `ItemMetadata`, so the header
-comes from the stored row and a plugin cannot assert it. An `on_notify`
-hookimpl must not spawn a task or fire `on_notify` again, or it carries the
-cut into that context; `Agent.on_notify` is the only one, and does neither.
+`notify` cuts the text before it fires `on_notify`, so the hook is handed the
+cut text. It tells its own implementation of the
+[offer](#the-offer-on_agent_notify_received) what it did through a private
+context variable, set around each channel's `on_notify` when `notify` cut
+the text and reset after it.
+`Agent.on_notify` fires the offer inside that call, `spill` answers with the
+text unchanged and that channel's cut, and the loop copies the answer into
+`ItemMetadata`, so the header comes from the stored row. An `on_notify`
+hookimpl must not fire `on_notify` again, or spawn a task that does, or it
+carries the cut into that item's context. `Agent.on_notify` queues the item
+and fires `on_agent_notify_received`, never `on_notify`; that hook's
+implementation of `spill` runs inside the `on_notify` call `notify` makes, so
+it sees the context `notify` set.
 
 ### Tool results
 
 `execute_tool_call` and `dispatch_tool_call` return the whole result; the
-cut happens on delivery (#575). `Agent.on_notify`, given a `tool_call_id`
-and text longer than `tools.max_result_chars`, calls `spill.cut(text,
-limit=..., source=..., can_read=spill.can_read(channel))`, keeps the first
-`max_result_chars` characters, and copies the returned `Cut` into the row's
-`ItemMetadata`. Every tool result reaches `on_notify`, so task results, the
+cut happens on delivery (#575), when the loop offers the result to
+`on_agent_notify_received` ([the offer](#the-offer-on_agent_notify_received)).
+`spill`'s implementation, given a `tool_call_id` and text longer than
+`tools.max_result_chars`, calls `self.cut(text, limit=..., source=...,
+can_read=...)` and answers with the first `max_result_chars` characters and
+the returned `Cut`'s values; the loop stores both on the row's `ItemMetadata`.
+The source is `tool result (<tool name>)`, or `tool result` when the loop
+could not name the tool. `spill` reads the cap from the tool collection each time it is
+handed a tool result and keeps no copy. Every tool result is offered, so task results, the
 no-task-queue error path and results a plugin delivers late are cut alike.
 `cut` writes the file only when `can_read`, and returns the same
 pointer / "not saved" / plain cut the per-channel rows of `notify` get.
 With no `"spill"` plugin registered (a bare plugin manager, not the
-Runtime), the result is still cut and headed, and a WARNING says the full
-text was not saved.
+Runtime), no one answers and the result enters whole.
 
 `on_notify` listeners other than the Agent, and `transform_tool_result`,
 see the whole result, since both run before the cut. The text delivered is
 the task's `[Task <id>] <result>`, so the prefix counts toward the cap and is
 in the file.
 
-A task that answers no tool call has no `tool_call_id`, so the Agent does not
-cut it. The background tasks of `subagent` and `fork_self` are such tasks: the
+A task that answers no tool call has no `tool_call_id`, so `spill`'s offer
+implementation does not cut it. The background tasks of `subagent` and `fork_self` are such tasks: the
 call is answered by the confirmation the tool returns, so the final report
 is a result with no call to answer. The Agent's own tool dispatch passes its
 call's id, `task_pipeline` runs inline inside its own call, and the cognition
@@ -3281,10 +3350,10 @@ setup.
 agent loop. `ToolCollectionPlugin.get_registry()` returns the full `ToolRegistry`
 for inspection or filtering (e.g., `exclude("subagent")`).
 
-`ToolCollectionPlugin.max_result_chars` is a public attribute read by `Agent`
-(which cuts a longer result in `on_notify`) and `SubagentPlugin` (whose loop
+`ToolCollectionPlugin.max_result_chars` is a public attribute read by `spill`
+(each time it is handed a tool result) and `SubagentPlugin` (whose loop
 cuts it after dispatch); see [Tool results](#tool-results). `ToolCollectionPlugin.call_timeouts` (a `ToolTimeouts`) is
-read by both too and passed to `dispatch_tool_call`.
+read by `Agent` and `SubagentPlugin` and passed to `dispatch_tool_call`.
 
 ### Configuration
 
@@ -5703,7 +5772,7 @@ WARNING for an impl of a hook owned by an absent optional dependency.
 ```
 Agent               → "registry", "task", "llm", "tools", "clock"
 HeldContext         → "registry", "spill", "clock"; optional "agent"
-NotificationSpill   → "clock", "tools"  (kernel object, registered as "spill")
+NotificationSpill   → "clock", "tools"; optional "agent", "persistence"  (kernel object, registered as "spill")
 ShellToolPlugin     → (none)
 FileToolsPlugin     → "tools", "spill"
 WebToolsPlugin      → (none)
@@ -5770,7 +5839,7 @@ corvidae/
 ├── agent.py              # Agent (single-turn dispatch)
 ├── persistence.py        # PersistencePlugin (DB lifecycle, conversation init)
 ├── clock.py              # Clock, Timer (kernel clock: now, sleep, call_later, call_at, call_soon)
-├── spill.py              # NotificationSpill (cut notifications spilled to files), Cut, current_cut
+├── spill.py              # NotificationSpill (cut notifications spilled to files), Cut
 ├── thinking.py           # ThinkingPlugin, strip_thinking()
 ├── compaction.py         # CompactionPlugin
 ├── fork.py               # fork prompt builder, cut snap, agent.forks parser (#51)

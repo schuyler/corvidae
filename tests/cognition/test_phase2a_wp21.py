@@ -25,7 +25,6 @@ All tests are new and live only in this file, per the WP2.1 red-author's
 instructions (no edits to shared conftest/other test files).
 """
 
-import asyncio
 import re
 from unittest.mock import AsyncMock, MagicMock
 
@@ -418,7 +417,6 @@ class TestToolCyclePropagation:
         await drain(plugin, channel)
         task_plugin = plugin.pm.get_plugin("task")
         await task_plugin.task_queue.queue.join()
-        await asyncio.sleep(0)
         await drain(plugin, channel)
 
         assert len(captured_tasks) == 1
@@ -466,7 +464,6 @@ class TestToolCyclePropagation:
         await drain(plugin, channel)
         task_plugin = plugin.pm.get_plugin("task")
         await task_plugin.task_queue.queue.join()
-        await asyncio.sleep(0)
         await drain(plugin, channel)
 
         key = gate.seen_keys[0]
@@ -519,7 +516,6 @@ class TestToolCyclePropagation:
         await drain(plugin, channel)
         task_plugin = plugin.pm.get_plugin("task")
         await task_plugin.task_queue.queue.join()
-        await asyncio.sleep(0)
         await drain(plugin, channel)
 
         assert len(recorder.calls) == 1
@@ -650,7 +646,6 @@ class TestStandaloneNotificationAndPersistedFiring:
         await drain(plugin, channel)
         task_plugin = plugin.pm.get_plugin("task")
         await task_plugin.task_queue.queue.join()
-        await asyncio.sleep(0)
         await drain(plugin, channel)
 
         # Exactly one on_message_persisted firing for the whole exchange,

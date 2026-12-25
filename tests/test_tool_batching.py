@@ -71,7 +71,6 @@ class TestBatchedToolResults:
 
         task_plugin = plugin.pm.get_plugin("task")
         await task_plugin.task_queue.queue.join()
-        await asyncio.sleep(0)
         await drain(plugin, channel)
 
         assert llm_call_count == 2, (
@@ -130,7 +129,6 @@ class TestBatchedToolResults:
 
         task_plugin = plugin.pm.get_plugin("task")
         await task_plugin.task_queue.queue.join()
-        await asyncio.sleep(0)
         await drain(plugin, channel)
 
         assert llm_call_count == 2, f"Expected 2 LLM calls, got {llm_call_count}"
@@ -189,7 +187,6 @@ class TestBatchedToolResults:
 
         task_plugin = plugin.pm.get_plugin("task")
         await task_plugin.task_queue.queue.join()
-        await asyncio.sleep(0)
         await drain(plugin, channel)
 
         assert sent(plugin.pm, OutboundMessage) == [
@@ -234,7 +231,6 @@ class TestBatchedToolResults:
 
         task_plugin = plugin.pm.get_plugin("task")
         await task_plugin.task_queue.queue.join()
-        await asyncio.sleep(0)
         await drain(plugin, channel)
 
         assert len(captured_prompts) == 2
@@ -278,7 +274,6 @@ class TestBatchedToolResults:
 
         task_plugin = plugin.pm.get_plugin("task")
         await task_plugin.task_queue.queue.join()
-        await asyncio.sleep(0)
         await drain(plugin, channel)
 
         assert len(sent(plugin.pm, OutboundMessage)) == 1, (
@@ -354,7 +349,6 @@ class TestBatchedToolResults:
         gate_b.set()
         task_plugin = plugin.pm.get_plugin("task")
         await task_plugin.task_queue.queue.join()
-        await asyncio.sleep(0)
         await drain(plugin, channel)
 
         assert llm_call_count == 3, (
@@ -416,7 +410,6 @@ class TestBatchedToolResults:
         # Tool completes
         task_plugin = plugin.pm.get_plugin("task")
         await task_plugin.task_queue.queue.join()
-        await asyncio.sleep(0)
         await drain(plugin, channel)
 
         # Tool result triggers final LLM call

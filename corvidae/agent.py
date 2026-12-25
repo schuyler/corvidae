@@ -6,7 +6,7 @@ File boundaries now match domain responsibility rather than execution phase.
 Agent is the central plugin that:
   - Manages per-channel serial queues
   - Borrows the LLM client from LLMPlugin on startup
-  - Borrows the tool registry and max_result_chars from ToolCollectionPlugin on startup
+  - Borrows the tool registry and call timeouts from ToolCollectionPlugin on startup
   - Processes inbound messages and notifications through the agent loop
 
 Config:
@@ -14,8 +14,8 @@ Config:
       chars_per_token: 4.0  # optional — deprecated; retained for config compatibility only
 
 LLM client configuration is owned by LLMPlugin (llm: main:, llm: embedding:).
-The tool result cap is owned by ToolCollectionPlugin (tools: max_result_chars:); on_notify
-cuts a longer result and spills its full text through the spill service (#575).
+The loop holds no tool result cap: it offers each tool result and notification it builds through
+on_agent_notify_received, and stores the answer it can use.
 
 Logging:
     - INFO: on_start complete, on_message received, agent response sent
@@ -24,10 +24,8 @@ Logging:
 """
 
 import asyncio
-import dataclasses
 import json
 import math
-import os
 import logging
 import time
 from typing import TYPE_CHECKING, Any, Literal
@@ -70,7 +68,7 @@ from corvidae.context import (
     unsent_marker_text,
     well_formed_calls,
 )
-from corvidae.provenance import PROVENANCE_KEY, ItemMetadata, encode, load_fence_key
+from corvidae.provenance import PROVENANCE_KEY, ItemMetadata, decode, encode, load_fence_key
 # Re-exported: mint_trace_id lives in a leaf module so transports can
 # import it without this module; existing imports from here keep working.
 from corvidae.trace import mint_trace_id  # noqa: F401
@@ -91,12 +89,10 @@ from corvidae.outbound import (
     OutboundToolStatus,
 )
 from corvidae.queue import SerialQueue
-from corvidae.spill import SPILL_NAME, Cut, NotificationSpill, current_cut
 from corvidae.task import Task
 from corvidae.tool import (
     DEFAULT_TOOL_TIMEOUTS,
     ToolTimeouts,
-    declares_spill_reader,
     declares_untrusted_output,
     dispatch_tool_call,
 )
@@ -227,8 +223,9 @@ class QueueItem:
     trace_id: str | None = None
     originating: bool = False
     retry: bool = False
-    #: What the kernel observed about this item (corvidae/provenance.py); set
-    #: only by kernel code, never from a hook argument. None only for items
+    #: What the loop observed about this item, and the values a plugin
+    #: answered with (the fields of ``NotifyAnswer`` other than ``text``;
+    #: corvidae/provenance.py); never a hook argument. None only for items
     #: tests build by hand.
     metadata: ItemMetadata | None = None
     #: Whether this item's turn produced a final, sent or unsent. Kernel-owned
@@ -313,6 +310,24 @@ def parse_idle_interval(daemon: dict | None) -> float:
 #: Both the name and the tag keys are the contract core reads (#1060).
 AGENT_TURN_FAILED_METRIC = "agent.turn.failed"
 
+#: Seconds the loop waits for the answers to ``on_agent_notify_received``.
+NOTIFY_RECEIVED_TIMEOUT = 30.0
+
+
+@dataclass(frozen=True)
+class NotifyAnswer:
+    """A plugin's answer to ``on_agent_notify_received``."""
+
+    text: str  # the text to store
+    cut_shown: int | None = None  # characters of the full text kept in ``text``
+    cut_total: int | None = None  # characters in the full text
+    spill_path: str | None = None  # file holding the full text
+    spill_chars: int | None = None  # characters in that file
+    spill_failed: bool | None = None  # True when the file could not be written; never False
+    cut_source: str | None = None  # who produced the full text
+    page_chars: int | None = None  # page size to suggest for reading it back
+    spill_source: str | None = None  # where a spill file this result read back came from
+
 
 class AgentPluginSpec:
     """Hooks the ``agent`` plugin declares itself."""
@@ -341,6 +356,40 @@ class AgentPluginSpec:
         ``arguments`` for ``should_execute_tool``. ``plugin`` is the
         registered name of the refusing plugin, and ``refusal`` what it
         returned.
+        """
+
+    @hookspec
+    async def on_agent_notify_received(
+        self,
+        channel: Channel,
+        text: str,
+        tool_call_id: str | None,
+        tool_name: str | None,
+        arguments: dict | None,
+    ) -> NotifyAnswer | None:
+        """The loop offers the text of a tool result or notification it built.
+
+        Fires once for each queue item the loop builds for a tool result or a
+        notification, before the item is queued. An offer is not a promise of
+        a row: ``deliver_tool_error`` builds its item, and so offers, before
+        it checks whether a result for the call is already queued or the call
+        is still pending, and drops an item those checks refuse. A result
+        that reaches both ``on_notify`` and ``deliver_tool_error`` is offered
+        by each. An item that is queued was offered exactly once, before its
+        row was built. Not fired for an inbound message, nor again for an
+        item already built (a retried turn).
+
+        ``tool_call_id`` is the call a tool result answers; None for a
+        notification. ``tool_name`` is the tool the loop recorded for that
+        call when it dispatched it, else the name on the call's row in the
+        window; None for a notification, and for a result whose call the loop
+        finds in neither. ``arguments`` is the call's arguments, read from the
+        call's row in the window; None for a notification, when that row is
+        not in the window, and when its arguments are not a JSON object.
+
+        Return None to leave the item as it is. The loop uses at most one
+        ``NotifyAnswer``: it replaces the text and stores the answer's record
+        values with the row. An answer the loop does not use changes nothing.
         """
 
 
@@ -386,7 +435,6 @@ class Agent(CorvidaePlugin):
         # Set once the no-clock fallback in _check_clock has logged.
         self._warned_no_clock = False
         self._registry: ChannelRegistry | None = None
-        self._max_tool_result_chars: int = 100_000
         # Per-call tool time bounds, copied from ToolCollectionPlugin at start.
         self._tool_call_timeouts: ToolTimeouts = DEFAULT_TOOL_TIMEOUTS
         self._chars_per_token: float = DEFAULT_CHARS_PER_TOKEN
@@ -611,24 +659,11 @@ class Agent(CorvidaePlugin):
     ) -> None:
         """Enqueue a notification item on the channel's queue.
 
-        A tool result (``tool_call_id`` set) over ``tools.max_result_chars``
-        is cut here and its full text spilled (#575), so the cut is recorded
-        in the row's provenance and the header is rendered from it.
+        The item's text and cut record are what ``on_agent_notify_received``
+        answered, when it answered.
         """
-        metadata = self._notification_metadata(channel, tool_call_id)
-        # A result that read a spill file back names where it came from (#576).
-        if tool_call_id and metadata.untrusted:
-            metadata = await self._stamp_spill_source(channel, tool_call_id, metadata)
-        if tool_call_id and len(text) > self._max_tool_result_chars:
-            text, metadata = await self._cut_tool_result(channel, source, text, metadata)
-        item = QueueItem(
-            role=QueueItemRole.NOTIFICATION,
-            content=text,
-            channel=channel,
-            source=source,
-            tool_call_id=tool_call_id,
-            annotations=annotations or {},
-            metadata=metadata,
+        item = await self._notification_item(
+            channel, source, text, tool_call_id, annotations
         )
         logger.debug(
             "on_notify received",
@@ -659,10 +694,12 @@ class Agent(CorvidaePlugin):
         """Queue an error tool result when on_notify failed to deliver one (#173).
 
         Enqueues straight onto the channel's serial queue, not through the
-        on_notify broadcast that just failed. Does nothing when a result for
-        ``tool_call_id`` is already queued (another plugin's hookimpl raised
-        after this Agent's succeeded) or the id is no longer pending, so the
-        model never sees two results for one call. Returns True if it queued.
+        on_notify broadcast that just failed. Builds the item, and so offers
+        its text to ``on_agent_notify_received``, first; then queues nothing
+        when a result for ``tool_call_id`` is already queued (another plugin's
+        hookimpl raised after this Agent's succeeded) or the id is no longer
+        pending, so the model never sees two results for one call. Returns
+        True if it queued.
 
         ``known_pending`` is for a caller answering a call the process before
         this one dispatched, which is the restart plugin's case (#1102): a
@@ -671,162 +708,118 @@ class Agent(CorvidaePlugin):
         deliver. Only the already-queued check still applies, and it is the one
         that stops a second result.
         """
+        item = await self._notification_item(
+            channel, "task", text, tool_call_id, annotations
+        )
         if (channel.id, tool_call_id) in self._queued_tool_results:
             return False
         if not known_pending and tool_call_id not in channel.pending_tool_call_ids:
             return False
-        item = QueueItem(
-            role=QueueItemRole.NOTIFICATION,
-            content=text,
-            channel=channel,
-            source="task",
-            tool_call_id=tool_call_id,
-            annotations=annotations or {},
-            metadata=self._tool_result_metadata(channel, tool_call_id),
-        )
         queue = self._get_or_create_queue(channel)
         await queue.enqueue(item)
         self._queued_tool_results.add((channel.id, tool_call_id))
         return True
 
-    async def _stamp_spill_source(
-        self, channel, tool_call_id: str, metadata: ItemMetadata
-    ) -> ItemMetadata:
-        """Stamp the source of the spill file a tool call read onto its result.
-
-        Only a tool that declares it reads spill files is stamped, and the file
-        is the one argument that is, whole, a spill-directory path. The source
-        is the one recorded on the log row that cut it (#576). Anything less
-        certain stamps nothing, because a wrong source is worse than none: no
-        spill file in the call, two of them, no row, or a log that cannot be
-        read. Those last cases are logged, since the result is then fenced
-        without a source line; the lookup is advisory, so it never fails the
-        result.
-        """
-        spill = self.pm.get_plugin("spill")
-        if not isinstance(spill, NotificationSpill):
-            return metadata
-        if not declares_spill_reader(self._tools.get(metadata.tool or "")):
-            return metadata
-        names = self._spill_files_named_by_call(channel, tool_call_id, spill)
-        if len(names) != 1:
-            return metadata
-        [name] = names
-        finder = getattr(self.pm.get_plugin("persistence"), "find_spill_source", None)
-        try:
-            source = await finder(name) if callable(finder) else None
-        except Exception as exc:
-            logger.warning(
-                "channel %s: looking up the source of spill file %s for tool call %s "
-                "failed (%s), so the result is fenced without a source line; check "
-                "that the session database is readable",
-                channel.id, name, tool_call_id, type(exc).__name__,
-                exc_info=True, extra={"channel": channel.id},
-            )
-            return metadata
-        if source is None:
-            logger.warning(
-                "channel %s: no source is recorded for spill file %s, so the result "
-                "of tool call %s is fenced without a source line; the log row that "
-                "cut it was pruned, predates source recording, or there is no "
-                "persistence service",
-                channel.id, name, tool_call_id, extra={"channel": channel.id},
-            )
-            return metadata
-        return dataclasses.replace(metadata, spill_source=source)
-
-    def _spill_files_named_by_call(
-        self, channel, tool_call_id: str, spill: NotificationSpill
-    ) -> set[str]:
-        """The spill files, by name, that the arguments of a tool call are.
-
-        An argument counts only when the whole value is a path directly inside
-        the spill directory with a service-written name. Text that merely
-        contains such a path (a URL, a longer string, a path with a prefix or
-        suffix) does not: the path is shown to the model in the cut header, so
-        outside text can carry it.
-        """
-        conv = channel.conversation
-        for msg in reversed(conv.messages if conv is not None else []):
-            for call in well_formed_calls(msg):
-                if call["id"] != tool_call_id:
-                    continue
-                function = call.get("function")
-                function = function if isinstance(function, dict) else {}
-                try:
-                    args = json.loads(function.get("arguments") or "{}")
-                except (TypeError, ValueError):
-                    return set()
-                values = [v for v in args.values() if isinstance(v, str)] if isinstance(args, dict) else []
-                # abspath is lexical, so it normalises ./ and relative spellings
-                # without touching the filesystem.
-                paths = [Path(os.path.abspath(v)) for v in values if v]
-                return {
-                    p.name for p in paths
-                    if p.parent == spill.dir and SPILL_NAME.fullmatch(p.name)
-                }
-        return set()
-
-    async def _cut_tool_result(
-        self, channel, source: str, text: str, metadata: ItemMetadata
-    ) -> tuple[str, ItemMetadata]:
-        """Cut a tool result to the cap, spill its full text, and record the cut."""
-        limit = self._max_tool_result_chars
-        spill = self.pm.get_plugin("spill")
-        if isinstance(spill, NotificationSpill):
-            cut = await spill.cut(
-                text, limit=limit, source=f"tool result ({metadata.tool or source})",
-                can_read=spill.can_read(channel), channel=channel,
-            )
-        else:
-            # The Runtime always registers the service; a bare plugin manager
-            # (tests, embedders) still gets the cut and the header.
-            logger.warning(
-                "channel %s: tool result of %d characters cut to %d with no spill "
-                "service registered, so the full text was not saved; register "
-                "NotificationSpill as 'spill' to keep it",
-                channel.id, len(text), limit, extra={"channel": channel.id},
-            )
-            cut = Cut(shown=limit, total=len(text))
-        return text[:limit], dataclasses.replace(
-            metadata,
-            cut_shown=cut.shown,
-            cut_total=cut.total,
-            spill_path=cut.path,
-            spill_chars=cut.spilled,
-            spill_failed=True if cut.failed else None,
-            cut_source=cut.source,
-            page_chars=cut.page_chars,
+    async def _notification_item(
+        self, channel, source: str, text: str,
+        tool_call_id: str | None, annotations: dict | None,
+    ) -> QueueItem:
+        """Build the queue item for a tool result or a notification, with the
+        text and cut record ``on_agent_notify_received`` answered."""
+        metadata, arguments = self._notification_metadata(channel, tool_call_id)
+        text, metadata = await self._offer(
+            channel, text, tool_call_id, metadata, arguments
+        )
+        return QueueItem(
+            role=QueueItemRole.NOTIFICATION,
+            content=text,
+            channel=channel,
+            source=source,
+            tool_call_id=tool_call_id,
+            annotations=annotations or {},
+            metadata=metadata,
         )
 
-    def _notification_metadata(self, channel, tool_call_id: str | None) -> ItemMetadata:
-        """What the kernel can certify about a notification: the attribution of
-        the code that called on_notify, or the call a tool result answers."""
+    async def _offer(
+        self, channel, text: str, tool_call_id: str | None,
+        metadata: ItemMetadata, arguments: dict | None,
+    ) -> tuple[str, ItemMetadata]:
+        """Fire ``on_agent_notify_received`` and apply the one answer the row can
+        store. Without one, the item enters as it arrived."""
+        hook = "on_agent_notify_received"
+        what = f"tool call {tool_call_id}" if tool_call_id else "a notification"
+        plugins = ", ".join(
+            impl.plugin_name for impl in self.pm.hook.on_agent_notify_received.get_hookimpls()
+        )
+        try:
+            async with asyncio.timeout(NOTIFY_RECEIVED_TIMEOUT):
+                answers = await self.pm.ahook.on_agent_notify_received(
+                    channel=channel, text=text, tool_call_id=tool_call_id or None,
+                    tool_name=metadata.tool, arguments=arguments,
+                )
+        except TimeoutError:
+            logger.warning(
+                "hook %s on channel %s for %s did not return within %g s "
+                "(implemented by %s); the item enters whole with no cut recorded",
+                hook, channel.id, what, NOTIFY_RECEIVED_TIMEOUT, plugins,
+                extra={"channel": channel.id},
+            )
+            return text, metadata
+        answer = resolve_single_result(answers, hook)
+        if answer is None:
+            return text, metadata
+        raised: Exception | None = None
+        if not isinstance(answer, NotifyAnswer) or not isinstance(answer.text, str):
+            problem = "the answer is not a NotifyAnswer with a str text"
+        else:
+            try:
+                stored = replace(metadata, **{
+                    f.name: getattr(answer, f.name) for f in dc_fields(NotifyAnswer) if f.name != "text"
+                })
+                storable = decode(encode(stored, {})) is not None
+            except Exception as exc:
+                problem = f"applying the answer raised {type(exc).__name__}"
+                raised = exc
+            else:
+                if storable:
+                    return answer.text, stored
+                problem = "a field of the answer has a type the row cannot store"
+        logger.warning(
+            "hook %s on channel %s for %s: %s (implemented by %s); the item "
+            "enters whole with no cut recorded",
+            hook, channel.id, what, problem, plugins,
+            exc_info=raised, extra={"channel": channel.id},
+        )
+        return text, metadata
+
+    def _notification_metadata(
+        self, channel, tool_call_id: str | None
+    ) -> tuple[ItemMetadata, dict | None]:
+        """What the loop can certify about a notification: the attribution of
+        the code that called on_notify, or the call a tool result answers; with
+        the arguments of that call when its row is in the window."""
         if tool_call_id:
             return self._tool_result_metadata(channel, tool_call_id)
         attribution = get_attribution()
-        # A notification the spill service cut carries what it did with it.
-        cut = current_cut()
-        return ItemMetadata(
-            origin_channel=attribution.get("channel_id"),
-            origin_trace=attribution.get("trace_id"),
-            cut_shown=cut.shown if cut else None,
-            cut_total=cut.total if cut else None,
-            spill_path=cut.path if cut else None,
-            spill_chars=cut.spilled if cut else None,
-            spill_failed=True if cut and cut.failed else None,
-            cut_source=cut.source if cut else None,
-            page_chars=cut.page_chars if cut else None,
+        return (
+            ItemMetadata(
+                origin_channel=attribution.get("channel_id"),
+                origin_trace=attribution.get("trace_id"),
+            ),
+            None,
         )
 
-    def _tool_result_metadata(self, channel, tool_call_id: str) -> ItemMetadata:
+    def _tool_result_metadata(
+        self, channel, tool_call_id: str
+    ) -> tuple[ItemMetadata, dict | None]:
         """The tool and the other registered channel that the call answered by
-        ``tool_call_id`` named, from the dispatch-time record and the window.
+        ``tool_call_id`` named, from the dispatch-time record and the window,
+        and the call's arguments when they are a JSON object.
 
         The name and the untrusted flag come from the dispatch-time record when
         there is one; without it (a repeat delivery) the name comes from the
         window and the result is not marked untrusted. A call in neither gives
-        empty metadata.
+        empty metadata and no arguments.
         """
         recorded = self._dispatched_calls.get((channel.id, tool_call_id))
         untrusted = True if recorded and recorded[1] else None
@@ -845,7 +838,7 @@ class Agent(CorvidaePlugin):
                         "its result renders without a target",
                         tool_call_id, channel.id, extra={"channel": channel.id},
                     )
-                    args = {}
+                    args = None
                 name = function.get("name")
                 target = next(
                     (
@@ -856,14 +849,17 @@ class Agent(CorvidaePlugin):
                 )
                 if recorded:
                     name = recorded[0]
-                return ItemMetadata(
-                    tool=name if isinstance(name, str) else None,
-                    target=target, untrusted=untrusted,
+                return (
+                    ItemMetadata(
+                        tool=name if isinstance(name, str) else None,
+                        target=target, untrusted=untrusted,
+                    ),
+                    args if isinstance(args, dict) else None,
                 )
         # The call row is gone (compaction): the record alone names the call.
         if recorded:
-            return ItemMetadata(tool=recorded[0], untrusted=untrusted)
-        return ItemMetadata()
+            return ItemMetadata(tool=recorded[0], untrusted=untrusted), None
+        return ItemMetadata(), None
 
     def _get_or_create_queue(self, channel) -> SerialQueue[QueueItem]:
         """Return existing SerialQueue for channel or create and start a new one."""
@@ -2455,7 +2451,6 @@ class Agent(CorvidaePlugin):
         # Get tool registry and config from ToolCollectionPlugin.
         tools_plugin = get_dependency(self.pm, "tools", ToolCollectionPlugin)
         self._snapshot_tools(tools_plugin)
-        self._max_tool_result_chars = tools_plugin.max_result_chars
         self._tool_call_timeouts = tools_plugin.call_timeouts
 
         clock = get_dependency(self.pm, "clock", Clock)

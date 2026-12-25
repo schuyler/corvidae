@@ -199,102 +199,112 @@ class TaskQueue:
         self,
         on_complete: Callable[[Task, str], Awaitable[None]],
     ) -> None:
-        """Single worker loop — pulls and executes tasks from the shared queue."""
+        """Single worker loop — pulls and executes tasks from the shared queue.
+
+        A task is marked done on the queue after its on_complete has returned,
+        raised or been cancelled. The one exception is a worker cancelled while
+        the work runs: it records the result, dispatches the notice detached
+        and marks the task done without awaiting on_complete.
+        """
         while True:
             task = await self.queue.get()
-            self._active_tasks.append(task)
-            logger.info(
-                "task started",
-                extra={"task_id": task.task_id, "description": task.description},
-            )
-            result = TASK_FAILURE_TEMPLATE.format(task_id=task.task_id, error="(unknown error)")
-            # Run the work inside the context captured at Task creation so
-            # attribution contextvars set by the enqueuer are visible here.
-            # The extra task indirection is the accepted cost of entering a
-            # contextvars.Context for a coroutine.
-            work_task = asyncio.create_task(task.work(), context=task.ctx)
             try:
-                result = await work_task
+                self._active_tasks.append(task)
                 logger.info(
-                    "task completed",
-                    extra={"task_id": task.task_id, "result_length": len(result)},
+                    "task started",
+                    extra={"task_id": task.task_id, "description": task.description},
                 )
-            except asyncio.CancelledError:
-                # The awaited work ended by cancellation (#504-2). Two
-                # sources, and the handler must tell them apart:
-                #   - the WORKER task was cancelled (daemon shutdown):
-                #     record synchronously, best-effort detached notify,
-                #     propagate so the worker can exit.
-                #   - the WORK was cancelled (timeout controller, future
-                #     task-level cancel API): fall through to the normal
-                #     completion tail — record, persist, deliver, keep
-                #     draining. Before this, both paths left the task in
-                #     neither .completed nor the JSONL (invisible loss),
-                #     and the unconditional re-raise killed the worker
-                #     forever (run_worker never respawns workers).
-                worker_cancelled = asyncio.current_task().cancelling() > 0
-                result = TASK_CANCELLED_TEMPLATE.format(task_id=task.task_id)
-                work_task.cancel()  # idempotent here; not-orphaned on shutdown
-                logger.info(
-                    "task cancelled",
-                    extra={
-                        "task_id": task.task_id,
-                        "description": task.description,
-                        "worker_cancelled": worker_cancelled,
-                    },
-                )
-                if worker_cancelled:
-                    # Record before propagating: the durable surfaces must
-                    # show the loss even when the detached notify below
-                    # races shutdown. Same append-before-deliver ordering
-                    # discipline as the success path (#594-2).
-                    self.completed.append((task.task_id, result))
-                    self._persist_result(task, result)
-                    try:
-                        self._active_tasks.remove(task)
-                    except ValueError:
-                        pass
-                    # Awaiting on_complete here would raise CancelledError
-                    # again before delivery could complete; dispatch the
-                    # notification detached. Its durability is best-effort
-                    # (the invariant's explicit exception on this path):
-                    # .completed + JSONL are the referent. The strong
-                    # reference in _detached_notices keeps the coroutine
-                    # alive to completion or loop death — never GC'd, and
-                    # the coroutine is constructed only when it will run.
-                    self._dispatch_detached(on_complete, task, result)
-                    raise
-                # Work-level cancellation: fall through to the normal
-                # completion tail below (append -> persist -> on_complete),
-                # which removes the task from _active_tasks and keeps the
-                # worker alive for the next queue item.
-            except Exception as exc:
-                logger.warning(
-                    "task failed",
-                    extra={"task_id": task.task_id},
-                    exc_info=True,
-                )
-                result = TASK_FAILURE_TEMPLATE.format(task_id=task.task_id, error=exc)
+                result = TASK_FAILURE_TEMPLATE.format(task_id=task.task_id, error="(unknown error)")
+                # Run the work inside the context captured at Task creation so
+                # attribution contextvars set by the enqueuer are visible here.
+                # The extra task indirection is the accepted cost of entering a
+                # contextvars.Context for a coroutine.
+                work_task = asyncio.create_task(task.work(), context=task.ctx)
+                try:
+                    result = await work_task
+                    logger.info(
+                        "task completed",
+                        extra={"task_id": task.task_id, "result_length": len(result)},
+                    )
+                except asyncio.CancelledError:
+                    # The awaited work ended by cancellation (#504-2). Two
+                    # sources, and the handler must tell them apart:
+                    #   - the WORKER task was cancelled (daemon shutdown):
+                    #     record synchronously, best-effort detached notify,
+                    #     propagate so the worker can exit.
+                    #   - the WORK was cancelled (timeout controller, future
+                    #     task-level cancel API): fall through to the normal
+                    #     completion tail — record, persist, deliver, keep
+                    #     draining. Before this, both paths left the task in
+                    #     neither .completed nor the JSONL (invisible loss),
+                    #     and the unconditional re-raise killed the worker
+                    #     forever (run_worker never respawns workers).
+                    worker_cancelled = asyncio.current_task().cancelling() > 0
+                    result = TASK_CANCELLED_TEMPLATE.format(task_id=task.task_id)
+                    work_task.cancel()  # idempotent here; not-orphaned on shutdown
+                    logger.info(
+                        "task cancelled",
+                        extra={
+                            "task_id": task.task_id,
+                            "description": task.description,
+                            "worker_cancelled": worker_cancelled,
+                        },
+                    )
+                    if worker_cancelled:
+                        # Record before propagating: the durable surfaces must
+                        # show the loss even when the detached notify below
+                        # races shutdown. Same append-before-deliver ordering
+                        # discipline as the success path (#594-2).
+                        self.completed.append((task.task_id, result))
+                        self._persist_result(task, result)
+                        try:
+                            self._active_tasks.remove(task)
+                        except ValueError:
+                            pass
+                        # Awaiting on_complete here would raise CancelledError
+                        # again before delivery could complete; dispatch the
+                        # notification detached. Its durability is best-effort
+                        # (the invariant's explicit exception on this path):
+                        # .completed + JSONL are the referent. The strong
+                        # reference in _detached_notices keeps the coroutine
+                        # alive to completion or loop death — never GC'd, and
+                        # the coroutine is constructed only when it will run.
+                        self._dispatch_detached(on_complete, task, result)
+                        raise
+                    # Work-level cancellation: fall through to the normal
+                    # completion tail below (append -> persist -> on_complete),
+                    # which removes the task from _active_tasks and keeps the
+                    # worker alive for the next queue item.
+                except Exception as exc:
+                    logger.warning(
+                        "task failed",
+                        extra={"task_id": task.task_id},
+                        exc_info=True,
+                    )
+                    result = TASK_FAILURE_TEMPLATE.format(task_id=task.task_id, error=exc)
+                self.completed.append((task.task_id, result))
+                try:
+                    self._active_tasks.remove(task)
+                except ValueError:
+                    pass
+                # Synchronous, and BEFORE on_complete, deliberately
+                # (#594): (a) the append -> on_complete ordering (no await
+                # between them) is load-bearing for burst coalescing (#398);
+                # (b) a synchronous write means on_complete firing implies the
+                # record is durable, which the audit contract and the tests rely
+                # on. Tradeoff: a stalled disk (NFS) blocks the event loop for the
+                # write's duration. Mitigations: the write is one small local JSON
+                # line; a full disk fails fast (open() raises, caught in
+                # _persist_result); NFS is not the expected deployment for a local
+                # agent's audit log. A fire-and-forget writer is the longer-term
+                # option if that tradeoff changes.
+                self._persist_result(task, result)
+                await on_complete(task, result)
             finally:
+                # After on_complete returns, raises or is cancelled, so
+                # join() waits for it; a worker cancelled while the work runs
+                # marks the task done without awaiting its detached notice.
                 self.queue.task_done()
-            self.completed.append((task.task_id, result))
-            try:
-                self._active_tasks.remove(task)
-            except ValueError:
-                pass
-            # Synchronous, and BEFORE on_complete, deliberately
-            # (#594): (a) the append -> on_complete ordering (no await
-            # between them) is load-bearing for burst coalescing (#398);
-            # (b) a synchronous write means on_complete firing implies the
-            # record is durable, which the audit contract and the tests rely
-            # on. Tradeoff: a stalled disk (NFS) blocks the event loop for the
-            # write's duration. Mitigations: the write is one small local JSON
-            # line; a full disk fails fast (open() raises, caught in
-            # _persist_result); NFS is not the expected deployment for a local
-            # agent's audit log. A fire-and-forget writer is the longer-term
-            # option if that tradeoff changes.
-            self._persist_result(task, result)
-            await on_complete(task, result)
 
     def _dispatch_detached(
         self,
@@ -563,7 +573,7 @@ class TaskPlugin(CorvidaePlugin):
         }
         try:
             # A result that answers no tool call is cut here (#744); one that
-            # does is cut by the Agent when it stores the result row (#575).
+            # does is cut when the Agent offers it for storage (#575).
             if not (not task.tool_call_id and await self._notify_cut(task, text, annotations)):
                 # ahook_raise, not the fail-soft ahook: the except below delivers an error tool result (#1094).
                 await self.pm.ahook_raise.on_notify(

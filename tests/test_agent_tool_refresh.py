@@ -50,6 +50,7 @@ async def _setup(disabled: frozenset[str] = frozenset()):
 
     plugin.pm.register(Source(), name="fake_source")
     tools_plugin = ToolCollectionPlugin(plugin.pm)
+    plugin.pm.unregister(name="tools")
     plugin.pm.register(tools_plugin, name="tools")
     await tools_plugin.on_init(pm=plugin.pm, config={})
     await tools_plugin.on_start(config={})

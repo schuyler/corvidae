@@ -1,6 +1,5 @@
 """Shared async helper functions for integration tests."""
 
-import asyncio
 import contextlib
 
 import logging
@@ -197,11 +196,11 @@ async def drain(plugin, channel):
 
 
 async def drain_task_queue(plugin):
-    """Wait for all TaskQueue tasks to complete including on_complete callbacks."""
+    """Wait for the task queue's ``join()``. ``TaskQueue._run_one_worker``
+    says when a task is marked done."""
     task_plugin = plugin.pm.get_plugin("task")
     if task_plugin and task_plugin.task_queue:
         await task_plugin.task_queue.queue.join()
-        await asyncio.sleep(0)
 
 
 class FakeForkAgent(ForkPlugin):
@@ -602,9 +601,18 @@ def skip_warnings(caplog, row_id: int, channel_id: str) -> list[str]:
 
 
 async def add_kernel_spill(pm):
-    """Register the notification spill, unless one is already registered."""
-    from corvidae.spill import NotificationSpill
+    """Register the notification spill, unless one is already registered, and
+    the tool collection it depends on, unless one is registered as "tools".
 
+    A test that registers its own "tools" afterwards unregisters this one.
+    """
+    from corvidae.spill import NotificationSpill
+    from corvidae.tool_collection import ToolCollectionPlugin
+
+    if pm.get_plugin("tools") is None:
+        tools = ToolCollectionPlugin()
+        pm.register(tools, name="tools")
+        await tools.on_init(pm, {})
     if pm.get_plugin("spill") is None:
         spill = NotificationSpill()
         pm.register(spill, name="spill")
