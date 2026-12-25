@@ -1520,7 +1520,6 @@ class CritiquePlugin(CorvidaePlugin):
                 trace_id=trace_id,
                 annotations=annotations,
                 deliver=False,
-                tool_call_id=None,
             ))
         except Exception:
             logger.warning(

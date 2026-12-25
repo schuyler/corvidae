@@ -26,7 +26,6 @@ if TYPE_CHECKING:
     from corvidae.channel import Channel
 
 from corvidae.hooks import CorvidaePlugin, hookimpl
-from corvidae.outbound import OutboundToolStatus
 from corvidae.tool import Tool
 
 logger = logging.getLogger(__name__)
@@ -54,46 +53,30 @@ class Task:
         channel: Channel to deliver results to.
         task_id: Unique identifier (auto-generated 12-char hex).
         created_at: Unix timestamp of creation.
-        tool_call_id: The tool call this task's result answers; None when it
-            answers none, and a delivered result then arrives as a notification.
         description: Human-readable label for status display.
         ctx: contextvars.Context captured at Task creation time (i.e. in
             the enqueuing caller's context). The worker runs the work
             inside this context so attribution set by the enqueuer is
             visible to the task body — worker coroutines are created once
             at startup and would otherwise never see it.
-        trace_id: The trace this task belongs to. Stamped by
-            Agent._dispatch_tool_calls from the current turn's attribution
-            so the tool cycle carries its trace forward.
-        annotations: Extensible annotations, opaque to core. Stamped alongside
+        trace_id: The trace this task belongs to, set by the plugin that
+            builds the task.
+        annotations: Extensible annotations, opaque to core. Set alongside
             trace_id and merged into the completion notification's
             annotations by TaskPlugin.
         deliver: When False, the task is silent: completion fires no
-            tool-status event, no on_notify, and therefore no main-model
-            turn. Failures are still logged by the worker.
+            on_notify, and therefore no main-model turn. Failures are still logged by the worker.
     """
 
     work: Callable[[], Awaitable[str]]
     channel: Channel
     task_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     created_at: float = field(default_factory=time)
-    tool_call_id: str | None = None
     description: str = ""
     ctx: contextvars.Context = field(default_factory=contextvars.copy_context)
     trace_id: str | None = None
     annotations: dict = field(default_factory=dict)
     deliver: bool = True
-
-    def __post_init__(self) -> None:
-        # Trap #5: a silent task holding a tool-call id would leave the
-        # channel's pending_tool_call_ids never clearing, stalling its tool
-        # batch forever — reject the combination at construction.
-        if not self.deliver and self.tool_call_id is not None:
-            raise ValueError(
-                "deliver=False requires tool_call_id=None: a silent task "
-                "must not hold a tool-call id (it would never clear from "
-                "pending_tool_call_ids)"
-            )
 
 
 def _is_valid_results_path(value: object) -> bool:
@@ -546,25 +529,10 @@ class TaskPlugin(CorvidaePlugin):
                 "deliver": task.deliver,
             },
         )
-        # Silent tasks (task.deliver=False): log and stop — no tool-status event,
-        # no on_notify, no main-model turn.
+        # Silent tasks (task.deliver=False): log and stop — no on_notify, no
+        # main-model turn.
         if not task.deliver:
             return
-        # Notify transports that a tool call has completed
-        if task.tool_call_id:
-            try:
-                await self.pm.ahook.send(
-                    channel=task.channel,
-                    event=OutboundToolStatus(
-                        tool_name=task.description.split(":", 1)[-1] if task.description and task.description.startswith("tool:") else "unknown",
-                        status="completed",
-                        result_summary=result[:200] if result else None,
-                        tool_call_id=task.tool_call_id,
-                    ),
-                )
-            except Exception:
-                logger.warning("send hook failed for tool status", exc_info=True, extra={"channel": task.channel.id})
-
         text = f"[Task {task.task_id}] {result}"
         annotations = {
             "task_id": task.task_id,
@@ -572,32 +540,23 @@ class TaskPlugin(CorvidaePlugin):
             **task.annotations,
         }
         try:
-            # A result that answers no tool call is cut here (#744); one that
-            # does is cut when the Agent offers it for storage (#575).
-            if not (not task.tool_call_id and await self._notify_cut(task, text, annotations)):
-                # ahook_raise, not the fail-soft ahook: the except below delivers an error tool result (#1094).
+            # A background result is cut here when a spill service can (#744).
+            if not await self._notify_cut(task, text, annotations):
+                # ahook_raise, not the fail-soft ahook: an implementation that
+                # raises is logged by the except below with the task's id (#1094).
                 await self.pm.ahook_raise.on_notify(
                     channel=task.channel,
                     source="task",
                     text=text,
-                    tool_call_id=task.tool_call_id,
+                    tool_call_id=None,
                     annotations=annotations,
                 )
-        except Exception as exc:
+        except Exception:
             logger.warning(
                 "on_notify hook failed in _on_task_complete",
                 exc_info=True,
-                extra={
-                    "channel": task.channel.id,
-                    "task_id": task.task_id,
-                    "tool_call_id": task.tool_call_id,
-                },
+                extra={"channel": task.channel.id, "task_id": task.task_id},
             )
-            # A tool call must still get a result, or the channel's tool
-            # cycle waits forever (#173). Deliver an error result straight
-            # to the Agent's queue; it skips this if the real one got there.
-            if task.tool_call_id:
-                await self._deliver_tool_error(task, exc)
 
     async def _notify_cut(self, task: Task, text: str, annotations: dict) -> bool:
         """Deliver a background result through the spill service, cut at the cap.
@@ -633,29 +592,3 @@ class TaskPlugin(CorvidaePlugin):
             [task.channel], source="task", text=text, annotations=annotations, limit=limit,
         )
         return True
-
-    async def _deliver_tool_error(self, task: Task, exc: Exception) -> None:
-        """Hand the Agent an error result for a task whose on_notify raised."""
-        text = (
-            f"[Task {task.task_id}] Error: the result of this tool call could "
-            f"not be delivered ({type(exc).__name__}); the tool may have run. "
-            "Check its effects before retrying."
-        )
-        # Duck-typed: task.py does not import the Agent. A missing Agent
-        # raises AttributeError here and is logged like any other failure.
-        try:
-            agent = self.pm.get_plugin("agent")
-            await agent.deliver_tool_error(
-                task.channel, task.tool_call_id, text,
-                {"task_id": task.task_id, "trace_id": task.trace_id, **task.annotations},
-            )
-        except Exception:
-            logger.error(
-                "fallback delivery of an error result for tool call %s on "
-                "channel %s raised; if no result was queued the channel waits "
-                "on it until restart",
-                task.tool_call_id, task.channel.id,
-                exc_info=True,
-                extra={"channel": task.channel.id, "task_id": task.task_id,
-                       "tool_call_id": task.tool_call_id},
-            )

@@ -272,7 +272,6 @@ class TestTrigger:
         assert queue.queue.qsize() == 1
         task = queue.queue.get_nowait()
         assert task.deliver is False
-        assert task.tool_call_id is None
         assert task.trace_id == "k1"
         assert task.annotations == {}
         assert "appraisal" in task.description

@@ -10,7 +10,6 @@ Baseline test count: 525 (all passing before this file was added).
 from __future__ import annotations
 
 import asyncio
-import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -40,7 +39,7 @@ from corvidae.thinking import ThinkingPlugin
 from corvidae.tools import FileToolsPlugin, ShellToolPlugin, WebToolsPlugin
 from corvidae.tools.subagent import SubagentPlugin
 
-from helpers import fresh_session_db_path, stub_llm_config
+from helpers import drain_task_queue, fresh_session_db_path, stub_llm_config
 from llm_response_fixtures import (
     _make_text_response,
     _make_tool_call_response,
@@ -134,17 +133,16 @@ class IntegrationHarness:
         await self.pm.ahook.on_message(channel=channel, sender=sender, text=text, trace_id=mint_trace_id())
 
     async def drain_all(self) -> None:
-        """Drain one cycle: serial queues → task queue → serial queues.
+        """Drain one cycle: serial queues → tool calls and tasks → serial queues.
 
-        This drains the channel serial queues, waits for any pending tasks
-        to complete, and drains the serial queues again to pick up the
-        resulting notifications. One call may not be enough for multi-turn
+        This drains the channel serial queues, waits for the dispatched tool
+        calls and pending tasks to complete, and drains the serial queues
+        again to pick up the resulting notifications. One call may not be enough for multi-turn
         tool cycles — use drain_until_stable() for those.
         """
         for queue in self.agent.queues.values():
             await queue.drain()
-        if self.task_plugin.task_queue:
-            await self.task_plugin.task_queue.queue.join()
+        await drain_task_queue(self.agent)
         # Second drain for notification re-entry
         for queue in self.agent.queues.values():
             await queue.drain()
@@ -165,7 +163,7 @@ class IntegrationHarness:
             for _ in range(5):
                 await asyncio.sleep(0)
             tq = self.task_plugin.task_queue
-            task_idle = (tq is None) or tq.is_idle
+            task_idle = ((tq is None) or tq.is_idle) and not self.agent.waiting_work()
             current_sent = len(self.sent_messages)
             if current_sent == prev_sent and task_idle:
                 stable_count += 1
@@ -475,7 +473,7 @@ class TestGroupBRoundTrip:
         assert roles == ["user", "assistant", "tool", "assistant"]
 
     async def test_b3_multiple_tool_calls_as_separate_tasks(self, harness):
-        """B3. LLM returns 3 tool calls in one response → 3 tasks dispatched."""
+        """B3. LLM returns 3 tool calls in one response → each runs once."""
         call_log = []
 
         async def tool_a(x: str) -> str:
@@ -523,23 +521,11 @@ class TestGroupBRoundTrip:
             ]
         )
 
-        # Spy on enqueue to count tasks
-        enqueued_tasks = []
-        original_enqueue = harness.task_plugin.task_queue.enqueue
-
-        async def spy_enqueue(task):
-            enqueued_tasks.append(task)
-            await original_enqueue(task)
-
-        harness.task_plugin.task_queue.enqueue = spy_enqueue
-
         await harness.inject_message("test:b3", "user", "do three things")
         await harness.drain_until_stable()
 
-        # 3 tasks were enqueued
-        assert len(enqueued_tasks) == 3
-        call_ids = {t.tool_call_id for t in enqueued_tasks}
-        assert call_ids == {"c1", "c2", "c3"}
+        # Each of the 3 tools ran once
+        assert sorted(call_log) == [("a", "1"), ("b", "2"), ("c", "3")]
 
         # LLM called 2 times: 1 initial + 1 after all tool results are batched
         assert harness.mock_client.chat.call_count == 2
@@ -555,8 +541,11 @@ class TestGroupBRoundTrip:
             config=ChannelConfig(max_turns=2),
         )
 
+        ran = []
+
         async def dummy_tool(x: str) -> str:
             """A dummy tool."""
+            ran.append(x)
             return f"result:{x}"
 
         harness.agent._tools["dummy_tool"] = dummy_tool
@@ -584,20 +573,11 @@ class TestGroupBRoundTrip:
             ]
         )
 
-        enqueued_tasks = []
-        original_enqueue = harness.task_plugin.task_queue.enqueue
-
-        async def spy_enqueue(task):
-            enqueued_tasks.append(task)
-            await original_enqueue(task)
-
-        harness.task_plugin.task_queue.enqueue = spy_enqueue
-
         await harness.pm.ahook.on_message(channel=channel, sender="user", text="go", trace_id=mint_trace_id())
         await harness.drain_until_stable()
 
-        # Only 2 tasks dispatched
-        assert len(enqueued_tasks) == 2
+        # Only 2 calls ran
+        assert ran == ["a", "b"]
 
         # LLM called 3 times
         assert harness.mock_client.chat.call_count == 3
@@ -1351,100 +1331,6 @@ class TestGroupEErrorHandling:
         # Final response sent
         assert len(harness.sent_messages) == 1
         assert "I see the tool failed." in harness.sent_messages[0][1]
-
-    async def test_e3_missing_task_plugin_degrades_gracefully(self, caplog):
-        """E3. No TaskPlugin → error logged, no crash, subsequent text messages work."""
-        pm = create_plugin_manager()
-        pm.register(Clock(), name="clock")
-        agent_defaults = {"system_prompt": "test", "max_context_tokens": 4096}
-        registry = ChannelRegistry(agent_defaults)
-        pm.register(registry, name="registry")
-
-        persistence_plugin = PersistencePlugin(pm)
-        pm.register(persistence_plugin, name="persistence")
-
-        # The built-in tool plugins, under their entry-point names.
-        pm.register(ShellToolPlugin(pm), name="shell_tools")
-        pm.register(FileToolsPlugin(pm), name="file_tools")
-        pm.register(WebToolsPlugin(pm), name="web_tools")
-
-        fake_transport = FakeTransportPlugin(pm)
-        pm.register(fake_transport, name="fake_transport")
-
-        # No TaskPlugin
-
-        mock_client = AsyncMock(spec=LLMClient)
-        mock_client.start = AsyncMock()
-        mock_client.stop = AsyncMock()
-
-        llm_plugin = LLMPlugin(pm)
-        pm.register(llm_plugin, name="llm")
-
-        compaction_plugin = CompactionPlugin(pm=pm)
-        pm.register(compaction_plugin, name="compaction")
-
-        fork_plugin = ForkPlugin()
-        pm.register(fork_plugin, name="fork")
-
-        thinking_plugin = ThinkingPlugin(pm)
-        pm.register(thinking_plugin, name="thinking")
-
-        from corvidae.tool_collection import ToolCollectionPlugin
-        tool_collection_plugin = ToolCollectionPlugin(pm)
-        pm.register(tool_collection_plugin, name="tools")
-
-        agent_loop = Agent(pm)
-        pm.register(agent_loop, name="agent")
-        pm.add_hookspecs(Agent.hookspecs)
-
-        async def tool_raiser(x: str) -> str:
-            """Raises."""
-            raise RuntimeError("no task plugin")
-
-        config = make_config()
-        await fork_plugin.on_init(pm=pm, config=config)
-        with patch("corvidae.llm_plugin.LLMClient", return_value=mock_client):
-            await pm.ahook.on_start(config=config)
-            await agent_loop.on_start(config=config)
-
-        # Inject a tool that would need TaskPlugin
-        agent_loop._tools["test_tool"] = tool_raiser
-
-        mock_client.chat = AsyncMock(
-            side_effect=[
-                _make_tool_call_response([_make_tool_call("e3c1", "test_tool", {"x": "v"})]),
-                # The missing TaskQueue now yields an error tool result, so the
-                # model gets another turn and this reply is the tool cycle's end.
-                _make_text_response("tool cycle completed"),
-            ]
-        )
-
-        channel = registry.get_or_create("test", "e3")
-
-        with caplog.at_level(logging.ERROR, logger="corvidae.agent"):
-            await pm.ahook.on_message(channel=channel, sender="user", text="use tool", trace_id=mint_trace_id())
-            await agent_loop.queues[channel.id].drain()
-
-        # Error logged about missing task queue
-        error_records = [r for r in caplog.records if r.levelno >= logging.ERROR]
-        assert any(
-            "task" in r.message.lower() or "queue" in r.message.lower()
-            for r in error_records
-        )
-
-        # No crash; the tool cycle completed and the subsequent text-only
-        # message works too.
-        mock_client.chat = AsyncMock(return_value=_make_text_response("text only"))
-        await pm.ahook.on_message(channel=channel, sender="user", text="just text", trace_id=mint_trace_id())
-        await agent_loop.queues[channel.id].drain()
-
-        assert [text for _channel, text, _latency in fake_transport.sent] == [
-            "tool cycle completed",
-            "text only",
-        ]
-
-        await agent_loop.on_stop()
-        await pm.ahook.on_stop()
 
 
 # ---------------------------------------------------------------------------

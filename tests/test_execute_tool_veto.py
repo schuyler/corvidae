@@ -330,7 +330,7 @@ class TestFailOpen:
             await asyncio.wait_for(await _start_turn(plugin, channel), 2)
 
         assert calls == ["id"]
-        assert _tool_result(plugin).endswith("] ran id")
+        assert _tool_result(plugin) == "ran id"
         warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
         assert any(
             "should_execute_tool" in r.getMessage()
@@ -348,7 +348,7 @@ class TestFailOpen:
         await asyncio.wait_for(await _start_turn(plugin, channel), 2)
 
         assert calls == ["id"]
-        assert _tool_result(plugin).endswith("] ran id")
+        assert _tool_result(plugin) == "ran id"
         assert metrics.named(CHECK_MISSED_METRIC) == []
 
 
@@ -376,7 +376,7 @@ class TestAllowance:
             await asyncio.wait_for(turn, 2)
 
         assert calls == ["id"]
-        assert _tool_result(plugin).endswith("] ran id")
+        assert _tool_result(plugin) == "ran id"
         assert metrics.named(CHECK_MISSED_METRIC) == [
             (CHECK_MISSED_METRIC, 1, {
                 "channel": channel.id,

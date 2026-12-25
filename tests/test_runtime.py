@@ -1949,6 +1949,32 @@ class TestKernelClockRuntime:
         assert "got " in stderr
         assert "positive number of seconds" in stderr
 
+    @pytest.mark.parametrize("value", ["0", "2.5", "true", "'4'"])
+    async def test_bad_max_concurrent_tool_calls_is_config_error(
+        self, tmp_path, capsys, value
+    ):
+        """daemon.max_concurrent_tool_calls rejects anything but a whole
+        number of at least 1 at startup, naming the key, the value, what is
+        accepted and the file."""
+        from corvidae.runtime import Runtime
+
+        config_path = tmp_path / "agent.yaml"
+        config_path.write_text(
+            "llm:\n  providers:\n    main: {base_url: 'http://127.0.0.1:1'}\n  profiles:\n    main: {model: m}\n"
+            f"daemon:\n  max_concurrent_tool_calls: {value}\n"
+        )
+        rt = Runtime(config_path=str(config_path))
+        with pytest.raises(SystemExit) as excinfo:
+            await rt.start()
+
+        assert excinfo.value.code != 0
+        stderr = capsys.readouterr().err
+        assert "Config error:" in stderr
+        assert "daemon.max_concurrent_tool_calls" in stderr
+        assert "got " in stderr
+        assert "whole number of at least 1" in stderr
+        assert str(config_path) in stderr
+
 
 async def test_start_bad_call_timeout_is_config_error(tmp_path, capsys):
     """Issue #94 R6: a negative tools.call_timeout stops startup with a Config

@@ -51,6 +51,7 @@ from corvidae.channel import ChannelRegistry
 from corvidae.clock import Clock
 from corvidae.persistence import PersistencePlugin
 from corvidae.prompts import resolve_prompt
+from corvidae.task import TaskPlugin
 from corvidae.hooks import (
     CorvidaePlugin,
     get_dependency,
@@ -151,7 +152,7 @@ class HeartbeatPlugin(CorvidaePlugin):
     hookspecs = HeartbeatSpec
     depends_on = frozenset({"registry", "clock", "agent"})
     # The log the quiet is measured from; without it the plugin stays inert.
-    optional_depends_on = frozenset({"persistence"})
+    optional_depends_on = frozenset({"persistence", "task"})
     model_visible_annotations = frozenset({"origin"})
 
     def __init__(self, pm=None) -> None:
@@ -162,6 +163,8 @@ class HeartbeatPlugin(CorvidaePlugin):
         self._registry: ChannelRegistry | None = None
         self._clock: Clock | None = None
         self._agent: Agent | None = None
+        # None when the task plugin is not loaded: no background work to wait for.
+        self._task: TaskPlugin | None = None
         # None while asleep, or with no persistence plugin: never beats.
         self._persistence: PersistencePlugin | None = None
         self._last_beat_at: float = 0.0
@@ -186,6 +189,8 @@ class HeartbeatPlugin(CorvidaePlugin):
         self._registry = get_dependency(self.pm, "registry", ChannelRegistry)
         self._clock = get_dependency(self.pm, "clock", Clock)
         self._agent = get_dependency(self.pm, "agent", Agent)
+        if self.pm.has_plugin("task"):
+            self._task = get_dependency(self.pm, "task", TaskPlugin)
         if not self.pm.has_plugin("persistence"):
             logger.error(
                 "heartbeat: heartbeat.after is set but the persistence plugin is "
@@ -222,6 +227,8 @@ class HeartbeatPlugin(CorvidaePlugin):
         # The gather awaited; a message may have arrived. Never beat while
         # busy; a skipped beat is retried at the next on_idle.
         if self._agent.waiting_work():
+            return
+        if self._task is not None and self._task.task_queue.pending_by_channel():
             return
         self._last_beat_at = self._clock.now()
         logger.info(

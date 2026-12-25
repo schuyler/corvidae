@@ -220,10 +220,11 @@ class SubagentPlugin(CorvidaePlugin):
 
     Depends on "llm" (LLMPlugin) to access the shared LLM client,
     and on "tools" (ToolCollectionPlugin) to read the tool registry and
-    max_result_chars at tool-call time.
+    max_result_chars at tool-call time, and on "task" (TaskPlugin) for the
+    queue its runs are enqueued on.
     """
 
-    depends_on = frozenset({"llm", "tools"})
+    depends_on = frozenset({"llm", "tools", "task"})
 
     def __init__(self, pm=None) -> None:
         if pm is not None:

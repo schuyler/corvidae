@@ -53,13 +53,11 @@ class TestTask:
             work=work,
             channel=channel,
             task_id="abc123def456",
-            tool_call_id="call_99",
             description="fetch data",
         )
         assert task.work is work
         assert task.channel is channel
         assert task.task_id == "abc123def456"
-        assert task.tool_call_id == "call_99"
         assert task.description == "fetch data"
 
     def test_created_at_auto_set(self):
@@ -73,16 +71,6 @@ class TestTask:
         task = Task(work=work, channel=channel)
         after = time.time()
         assert before <= task.created_at <= after
-
-    def test_tool_call_id_defaults_none(self):
-        """tool_call_id defaults to None."""
-        channel = _make_channel()
-
-        async def work():
-            return "done"
-
-        task = Task(work=work, channel=channel)
-        assert task.tool_call_id is None
 
     def test_description_defaults_empty(self):
         """description defaults to empty string."""
@@ -624,7 +612,6 @@ class TestTaskPlugin:
         task = Task(
             work=work,
             channel=channel,
-            tool_call_id="call_42",
             description="notify test",
         )
 
@@ -636,7 +623,7 @@ class TestTaskPlugin:
         assert call_kwargs["source"] == "task"
         assert task.task_id in call_kwargs["text"]
         assert "work output" in call_kwargs["text"]
-        assert call_kwargs["tool_call_id"] == "call_42"
+        assert call_kwargs["tool_call_id"] is None
         assert call_kwargs["annotations"]["task_id"] == task.task_id
 
         await plugin.on_stop()

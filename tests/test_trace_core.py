@@ -276,7 +276,7 @@ class TestTaskPluginMetaRoundTrip:
 
         task = Task(
             work=work, channel=channel, trace_id="tid-1",
-            annotations={"origin": "critique"}, tool_call_id=None,
+            annotations={"origin": "critique"},
         )
         await plugin._on_task_complete(task, "the result")
 

@@ -15,7 +15,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock
 import pytest
 
 from corvidae.outbound import OutboundMessage
-from helpers import build_plugin_and_channel, drain, sent
+from helpers import build_plugin_and_channel, drain, drain_task_queue, sent
 from llm_response_fixtures import (
     _make_text_response,
     _make_tool_call_response,
@@ -69,8 +69,7 @@ class TestBatchedToolResults:
         await drain(plugin, channel)
         assert llm_call_count == 1
 
-        task_plugin = plugin.pm.get_plugin("task")
-        await task_plugin.task_queue.queue.join()
+        await drain_task_queue(plugin)
         await drain(plugin, channel)
 
         assert llm_call_count == 2, (
@@ -82,7 +81,7 @@ class TestBatchedToolResults:
         ]
         assert tool_results == {"a": "hello_a", "b": "hello_b"}
 
-        await task_plugin.on_stop()
+        await plugin.pm.get_plugin("task").on_stop()
         await db.close()
 
     async def test_three_tools_exactly_one_final_llm_call(self):
@@ -127,8 +126,7 @@ class TestBatchedToolResults:
         await drain(plugin, channel)
         assert llm_call_count == 1
 
-        task_plugin = plugin.pm.get_plugin("task")
-        await task_plugin.task_queue.queue.join()
+        await drain_task_queue(plugin)
         await drain(plugin, channel)
 
         assert llm_call_count == 2, f"Expected 2 LLM calls, got {llm_call_count}"
@@ -136,7 +134,7 @@ class TestBatchedToolResults:
             (channel, OutboundMessage(text="all three done", latency_ms=ANY, trace_id=ANY)),
         ]
 
-        await task_plugin.on_stop()
+        await plugin.pm.get_plugin("task").on_stop()
         await db.close()
 
     async def test_user_message_does_not_clear_pending_ids(self):
@@ -185,14 +183,13 @@ class TestBatchedToolResults:
         await plugin.on_message(channel=channel, sender="user", text="go", trace_id=mint_trace_id())
         await drain(plugin, channel)
 
-        task_plugin = plugin.pm.get_plugin("task")
-        await task_plugin.task_queue.queue.join()
+        await drain_task_queue(plugin)
         await drain(plugin, channel)
 
         assert sent(plugin.pm, OutboundMessage) == [
             (channel, OutboundMessage(text="final answer", latency_ms=ANY, trace_id=ANY)),
         ]
-        await task_plugin.on_stop()
+        await plugin.pm.get_plugin("task").on_stop()
         await db.close()
 
     async def test_conversation_contains_all_tool_results_in_final_prompt(self):
@@ -229,8 +226,7 @@ class TestBatchedToolResults:
         await plugin.on_message(channel=channel, sender="user", text="go", trace_id=mint_trace_id())
         await drain(plugin, channel)
 
-        task_plugin = plugin.pm.get_plugin("task")
-        await task_plugin.task_queue.queue.join()
+        await drain_task_queue(plugin)
         await drain(plugin, channel)
 
         assert len(captured_prompts) == 2
@@ -239,7 +235,7 @@ class TestBatchedToolResults:
         assert any("alpha" in c for c in tool_contents), f"Missing 'alpha': {tool_contents}"
         assert any("beta" in c for c in tool_contents), f"Missing 'beta': {tool_contents}"
 
-        await task_plugin.on_stop()
+        await plugin.pm.get_plugin("task").on_stop()
         await db.close()
 
     async def test_no_duplicate_outbound_message_with_multi_tool(self):
@@ -272,14 +268,13 @@ class TestBatchedToolResults:
         await plugin.on_message(channel=channel, sender="user", text="go", trace_id=mint_trace_id())
         await drain(plugin, channel)
 
-        task_plugin = plugin.pm.get_plugin("task")
-        await task_plugin.task_queue.queue.join()
+        await drain_task_queue(plugin)
         await drain(plugin, channel)
 
         assert len(sent(plugin.pm, OutboundMessage)) == 1, (
             f"OutboundMessage sent {len(sent(plugin.pm, OutboundMessage))} times, expected 1"
         )
-        await task_plugin.on_stop()
+        await plugin.pm.get_plugin("task").on_stop()
         await db.close()
 
     async def test_overlapping_batches_union_pending_ids_and_deliver_all_results(self):
@@ -339,16 +334,14 @@ class TestBatchedToolResults:
             f"replace it: got {channel.pending_tool_call_ids}"
         )
 
-        # TaskQueue.queue is one shared asyncio.Queue across every batch, so
-        # queue.join() blocks until ALL enqueued tasks are done, not just
-        # the ones from the batch whose gate was just opened. b1 is already
-        # enqueued (dispatched while A was outstanding) by this point, so
-        # both gates must be released before joining — otherwise join()
-        # waits on b1, which nothing here has unblocked yet.
+        # The wait covers every call dispatched so far, not just the ones
+        # from the batch whose gate was just opened. b1 is already
+        # dispatched (while A was outstanding) by this point, so both gates
+        # must be released before waiting — otherwise the wait is on b1,
+        # which nothing here has unblocked yet.
         gate_a.set()
         gate_b.set()
-        task_plugin = plugin.pm.get_plugin("task")
-        await task_plugin.task_queue.queue.join()
+        await drain_task_queue(plugin)
         await drain(plugin, channel)
 
         assert llm_call_count == 3, (
@@ -361,7 +354,7 @@ class TestBatchedToolResults:
         }
         assert tool_msgs == {"a1", "a2", "b1"}
 
-        await task_plugin.on_stop()
+        await plugin.pm.get_plugin("task").on_stop()
         await db.close()
 
     async def test_fresh_results_still_trigger_llm_after_user_message(self):
@@ -408,13 +401,12 @@ class TestBatchedToolResults:
         assert llm_call_count == 2
 
         # Tool completes
-        task_plugin = plugin.pm.get_plugin("task")
-        await task_plugin.task_queue.queue.join()
+        await drain_task_queue(plugin)
         await drain(plugin, channel)
 
         # Tool result triggers final LLM call
         assert llm_call_count == 3
         assert sent(plugin.pm, OutboundMessage)
 
-        await task_plugin.on_stop()
+        await plugin.pm.get_plugin("task").on_stop()
         await db.close()

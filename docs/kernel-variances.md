@@ -17,6 +17,10 @@ They are plugins.
 - `mcp_client.py`: MCP servers' tools.
 - `scheduler.py`, `cron.py`, `scheduler_file.py`, `scheduler_watch.py`: the
   scheduler.
+- `task.py`: the `task` plugin. It runs background work (subagent and
+  `fork_self` runs, appraisal's and critique's silent tasks) on a worker queue,
+  answers `task_status` and `task_result`, and delivers a result with
+  `on_notify`. The loop does not look it up.
 - `compaction.py`: answers `resolve_compaction`.
 - `held.py`: the `held` plugin. It keeps text for a channel until a turn can
   take it, then appends it as a framed context row. It works from
@@ -38,15 +42,13 @@ one of these modules proceeds as the contract says.
 
 Features `agent.py` imports and calls on the dispatch path:
 
-- `task`: runs each tool call on a worker queue and returns its result with
-  `on_notify`. The loop needs it for every tool dispatch.
 - `provenance`: what the loop observed about an item, and the values a
   plugin's answer to `on_agent_notify_received` supplies (the cut's record and a
   read-back's source), stored with its row and
   rendered as a header in the prompt. The loop sets it on every item it builds.
 - `attribution`: a context variable naming the stage, channel and trace of the
-  running call. The loop sets it around every item so that tool tasks and model
-  calls carry the trace id.
+  running call. The loop sets it around every item so that the tool calls it
+  starts and the model calls carry the trace id.
 - `checks`: calls a hook's implementations concurrently and waits no longer
   than a channel's allowance. The loop uses it for `should_execute_tool` and
   the final `should_send_response`, and waits for each; `held` uses it for
@@ -124,8 +126,8 @@ meet. The list is not complete, and nothing depends on it being so.
   arrives on the channel.
 - Loop 3, time limit: `tools.call_timeout: null` or `0`, or the same under
   `tools.timeouts.<name>`, removes the limit. A call that never returns then
-  keeps its exchange waiting and one of the `daemon.max_task_workers` workers,
-  which every channel shares.
+  keeps its exchange waiting and one of the `daemon.max_concurrent_tool_calls`
+  slots, which every channel shares.
 - Loop 4: rows a plugin appends in `before_agent_turn`, held text included,
   enter the window after it is cut to the limit. A system prompt over the limit, or
   a newest row that cannot be cut to fit, is sent as it is with a warning.
@@ -184,7 +186,7 @@ meet. The list is not complete, and nothing depends on it being so.
   raises stops the ones after it from running.
 - Who decides: modules the contract does not name keep some of its
   guarantees: `context` the window limit, `tool_collection` the tool time
-  limits, `task` tool dispatch and results. A change to one of them does not
+  limits. A change to one of them does not
   go to the owner.
 - Hooks, load order: tool schemas reach the model, and `before_agent_turn`
   rows enter the window, in entry-point order. `held`'s rows land after its

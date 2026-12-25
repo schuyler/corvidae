@@ -71,7 +71,7 @@ _SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 # Provided tokens: RFC 3986 unreserved characters only, since the token is
 # pasted into a URL by hand.
 _TOKEN_RE = re.compile(r"[A-Za-z0-9._~-]{16,}")
-# task.py frames tool results as "[Task <id>] <result>".
+# A stored tool-result row can open with "[Task <id>] ".
 _TASK_PREFIX = re.compile(r"^\[Task [^\]]*\] ")
 
 _COOKIE = "corvidae_web"

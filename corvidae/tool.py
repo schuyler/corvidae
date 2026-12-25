@@ -541,8 +541,11 @@ async def dispatch_tool_call(
             given, the parsed arguments are validated against the call's schema
             before the call (PRD §3.5.1, #1161).
         channel: Channel for ToolContext injection. None when unavailable.
-        task_queue: TaskQueue for ToolContext injection. None when unavailable.
-        pm: pluggy PluginManager for firing transform_tool_result. None to skip.
+        task_queue: TaskQueue for ToolContext injection. When None and ``pm``
+            is given, the queue of the plugin registered as ``task``; None
+            when there is none.
+        pm: pluggy PluginManager for firing transform_tool_result and, when
+            ``task_queue`` is None, for finding the task queue. None to skip.
         call_timeouts: Bound on the call (default 600 s, per-tool overrides).
             A timeout cancels the tool and returns an error result; the
             outer bound is skipped when the tool declares a not-longer
@@ -637,6 +640,9 @@ async def dispatch_tool_call(
 
     # Step 4: Execute the tool (ACP / overrides go through ToolBackend; else inline)
     from corvidae.tools.backends import resolve_tool_backend
+
+    if task_queue is None and pm is not None:
+        task_queue = getattr(pm.get_plugin("task"), "task_queue", None)
 
     backend = resolve_tool_backend(
         channel,
@@ -736,7 +742,8 @@ class ToolContext:
             background task sub-agent loops).
         tool_call_id: The LLM-assigned call ID for this invocation.
         task_queue: The TaskQueue for enqueueing background work. None
-            when no TaskPlugin is registered.
+            when no TaskPlugin is registered, and for a call whose caller
+            passed neither a queue nor a plugin manager.
     """
 
     channel: Channel | None

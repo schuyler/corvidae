@@ -12,6 +12,7 @@ per-test would mean re-running the same boot+turns repeatedly for no
 independent value.
 """
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from llm_response_fixtures import (
     _make_tool_call_response,
 )
 from corvidae.trace import mint_trace_id
+from helpers import drain_task_queue
 
 MINIMAL_DISABLED_PLUGINS = [
     "memory", "memory_tools", "funnel", "appraisal", "critique", "outcome_log",
@@ -109,9 +111,7 @@ async def _drain_once(agent):
     """One drain cycle: channel queues -> pending tasks -> channel queues."""
     for queue in agent.queues.values():
         await queue.drain()
-    task_plugin = agent.pm.get_plugin("task")
-    if task_plugin and task_plugin.task_queue:
-        await task_plugin.task_queue.queue.join()
+    await drain_task_queue(agent)
     for queue in agent.queues.values():
         await queue.drain()
 
@@ -128,7 +128,7 @@ async def _drain_all(agent, max_iterations: int = 20):
         await _drain_once(agent)
         task_plugin = agent.pm.get_plugin("task")
         tq = task_plugin.task_queue if task_plugin else None
-        task_idle = tq is None or tq.is_idle
+        task_idle = (tq is None or tq.is_idle) and not agent.waiting_work()
         queues_empty = all(q.is_empty for q in agent.queues.values())
         signal = (queues_empty, task_idle)
         if signal == prev_counts:
@@ -321,5 +321,65 @@ class TestWithoutHeld:
             last = channel.conversation.messages[-1]
             assert last["role"] == "assistant"
             assert last["content"] == "hello back"
+        finally:
+            await rt.stop()
+
+
+class TestWithoutTask:
+    async def test_tool_calls_run_with_task_and_its_dependents_disabled(self, tmp_path):
+        """With ``task`` disabled beside the minimal profile's list, and the
+        two tool plugins that need it, startup succeeds and a tool call the
+        model asks for runs and its result reaches the next model call."""
+        from unittest.mock import AsyncMock
+
+        from corvidae.runtime import Runtime
+
+        config_path = _write_minimal_config(
+            tmp_path, tmp_path / "sessions.db",
+            disabled=[*MINIMAL_DISABLED_PLUGINS, "task", "subagent", "fork_self"],
+        )
+        rt = Runtime(config_path=config_path)
+        try:
+            await rt.start()
+        except RuntimeError as exc:
+            pytest.fail(f"startup with task disabled raised: {exc}")
+        try:
+            assert rt.pm.get_plugin("task") is None
+            agent = rt.pm.get_plugin("agent")
+            marker_path = tmp_path / "marker.txt"
+            marker_path.write_text("QRT-9083")
+            fake_chat = _make_fake_chat(marker_path, {"done": False})
+            got_result = asyncio.Event()
+
+            async def chat(messages, tools=None, extra_body=None):
+                if messages[-1].get("role") == "tool":
+                    got_result.set()
+                return await fake_chat(messages, tools, extra_body)
+
+            rt.pm.get_plugin("llm").get_client().chat = AsyncMock(side_effect=chat)
+            channel = rt.pm.get_plugin("registry").get_or_create("test", "main")
+
+            # A channel's first prompt ends with the clock's row, not the
+            # user's, and the stand-in model reads only the last row.
+            await rt.pm.ahook.on_message(
+                channel=channel, sender="user", text="hello there",
+                trace_id=mint_trace_id(),
+            )
+            await agent.queues[channel.id].drain()
+
+            await rt.pm.ahook.on_message(
+                channel=channel, sender="user",
+                text="please read the marker file and report its contents",
+                trace_id=mint_trace_id(),
+            )
+            try:
+                await asyncio.wait_for(got_result.wait(), 5)
+            except TimeoutError:
+                pytest.fail("the model was never called with the tool result")
+            await agent.queues[channel.id].drain()
+
+            last = channel.conversation.messages[-1]
+            assert last["role"] == "assistant"
+            assert "QRT-9083" in (last.get("content") or "")
         finally:
             await rt.stop()

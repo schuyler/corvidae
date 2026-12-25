@@ -455,12 +455,13 @@ async def test_swallowed_cancel_then_raise_is_timeout(caplog):
 
 
 # ---------------------------------------------------------------------------
-# R2: through the Agent, a timeout frees the (single) task worker
+# Through the Agent, a timeout frees the (single) tool-call slot
 # ---------------------------------------------------------------------------
 
 
-async def test_agent_timeout_frees_worker_and_continues():
-    """A timed-out call frees the only worker; the queued call and next turn run."""
+async def test_agent_timeout_frees_slot_and_continues():
+    """With one tool call at a time, a timed-out call frees the slot; the
+    waiting call and the next turn run."""
     from helpers import build_plugin_and_channel, drain, drain_task_queue
     from llm_response_fixtures import (
         _make_text_response,
@@ -471,20 +472,16 @@ async def test_agent_timeout_frees_worker_and_continues():
 
     plugin, channel, db = await build_plugin_and_channel()
     pm = plugin.pm
-    tp = pm.get_plugin("task")
     try:
-        # Rebuild the task plugin with ONE worker (default is 4), so c2 can
-        # only start after c1 has released the worker.
-        await tp.on_stop()
-        await tp.on_init(pm=pm, config={"daemon": {"max_task_workers": 1}})
-        await tp.on_start(config={})
-        assert tp.task_queue.max_workers == 1
+        await plugin.on_init(pm, {"daemon": {"max_concurrent_tool_calls": 1}})
+        hang_cancelled = asyncio.Event()
+        quick_saw_hang_cancelled: list[bool] = []
 
         async def quick(**kw):
+            quick_saw_hang_cancelled.append(hang_cancelled.is_set())
             return "quick-ok"
 
-        plugin._tools = {"hang": _make_hang(), "quick": quick}
-        # Set before the feature exists: the attribute is simply unused today.
+        plugin._tools = {"hang": _make_hang(hang_cancelled), "quick": quick}
         from corvidae.tool import ToolTimeouts
 
         plugin._tool_call_timeouts = ToolTimeouts(0.1)
@@ -511,19 +508,17 @@ async def test_agent_timeout_frees_worker_and_continues():
         await asyncio.wait_for(drive(), GUARD)
         elapsed = time.monotonic() - start
 
+        assert quick_saw_hang_cancelled == [True], (
+            "quick ran while hang still held the only slot"
+        )
         msgs = channel.conversation.messages
-        # The Agent prefixes each task result with "[Task <id>] "; strip it.
-        import re
-
-        by_id = {
-            m["tool_call_id"]: re.sub(r"^\[Task [0-9a-f]+\] ", "", m["content"])
-            for m in msgs if m.get("role") == "tool"
-        }
+        by_id = {m["tool_call_id"]: m["content"] for m in msgs if m.get("role") == "tool"}
         assert by_id == {"c1": TIMEOUT_01, "c2": "quick-ok"}
         assert client.chat.await_count == 2
         assert msgs[-1]["role"] == "assistant"
         assert msgs[-1]["content"] == "recovered"
         assert elapsed < 2.0
     finally:
+        await plugin.on_stop()
         await pm.get_plugin("task").on_stop()
         await db.close()

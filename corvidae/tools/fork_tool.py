@@ -59,11 +59,11 @@ class ForkToolPlugin(CorvidaePlugin):
     enqueued as a background Task; its result arrives as a notification on
     the calling channel (TaskPlugin -> on_notify -> Agent).
 
-    Depends on "llm" (shared client), "tools" (registry), and "agent"
-    (the system prompt).
+    Depends on "llm" (shared client), "tools" (registry), "agent"
+    (the system prompt), and "task" (the queue its runs are enqueued on).
     """
 
-    depends_on = frozenset({"llm", "tools", "agent"})
+    depends_on = frozenset({"llm", "tools", "agent", "task"})
 
     def __init__(self, pm=None) -> None:
         if pm is not None:

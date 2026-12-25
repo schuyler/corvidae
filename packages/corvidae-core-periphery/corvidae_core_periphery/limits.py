@@ -19,6 +19,7 @@ from corvidae.agent import Agent
 from corvidae.channel import Channel
 from corvidae.clock import Clock
 from corvidae.hooks import CorvidaePlugin, get_dependency, hookimpl
+from corvidae.task import TaskPlugin
 
 logger = logging.getLogger("corvidae.limits")
 
@@ -68,6 +69,8 @@ class LimitsPlugin(CorvidaePlugin):
     """Refuses work past ``limits.max_waiting``; rejects inbound past its cap."""
 
     depends_on = frozenset({"agent", "clock"})
+    # Background tasks count as waiting work when the plugin is loaded.
+    optional_depends_on = frozenset({"task"})
 
     def __init__(self, pm=None) -> None:
         if pm is not None:
@@ -75,6 +78,7 @@ class LimitsPlugin(CorvidaePlugin):
         self._settings: dict[str, int] | None = None
         self._agent: Agent | None = None
         self._clock: Clock | None = None
+        self._task: TaskPlugin | None = None
         # Channel id -> monotonic time of its last rejection warning.
         self._last_warned: dict[str, float] = {}
 
@@ -89,6 +93,8 @@ class LimitsPlugin(CorvidaePlugin):
         # Resolve the agent (depth reads) and the kernel clock (warning pacing).
         self._agent = get_dependency(self.pm, "agent", Agent)
         self._clock = get_dependency(self.pm, "clock", Clock)
+        if self.pm.has_plugin("task"):
+            self._task = get_dependency(self.pm, "task", TaskPlugin)
 
     @hookimpl
     async def should_start_work(
@@ -109,6 +115,8 @@ class LimitsPlugin(CorvidaePlugin):
         total = sum(self._agent.waiting_work().values()) - sum(
             self._agent.waiting_messages().values()
         )
+        if self._task is not None:
+            total += sum(self._task.task_queue.pending_by_channel().values())
         ceiling = self._settings["max_waiting"]
         if total < ceiling:
             return None

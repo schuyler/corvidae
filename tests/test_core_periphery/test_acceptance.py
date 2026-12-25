@@ -1,13 +1,14 @@
 """Phase 1 acceptance probe (issue #1050): limits.max_waiting end to end.
 
 Real Agent, TaskPlugin, SubagentPlugin and LimitsPlugin. The subagent call
-goes through ``Agent._dispatch_tool_calls``, as a model's tool call does: it
-runs as a carrier Task on the TaskQueue, offers its work at the seam, and its
-result comes back through TaskPlugin and ``on_notify``. With waiting work at
-the ceiling the start is refused with the tool-result text and a warning, and
-that task's completion, a tool result at the same depth, still reaches the
-channel's queue. Only the model turn itself is replaced (a recorder stands in
-for ``_process_queue_item``), because what is under test is admission and
+goes through ``Agent._dispatch_tool_calls``, as a model's tool call does: the
+loop runs it as one of its own calls, it offers its work at the seam, and the
+loop queues its result on the channel. Waiting work is the loop's calls plus
+the background tasks on the task queue. With it at the ceiling the start is
+refused with the tool-result text and a warning, and the call's result, a
+tool result at the same depth, still reaches the channel's queue. Only the
+model turn itself is replaced (a recorder stands in for
+``_process_queue_item``), because what is under test is admission and
 delivery, not generation.
 """
 
@@ -15,6 +16,8 @@ import asyncio
 import json
 import logging
 from unittest.mock import MagicMock
+
+import pytest
 
 from corvidae.llm_plugin import LLMPlugin
 from corvidae.task import Task
@@ -24,7 +27,7 @@ from corvidae.tool_collection import ToolCollectionPlugin
 from helpers import KERNEL_LLM_STAGES, build_plugin_and_channel, stub_llm_config
 
 CONFIG = {
-    "limits": {"max_waiting": 2},
+    "limits": {"max_waiting": 3},
     "llm": {
         "providers": {"main": {"base_url": "http://localhost:8080"}},
         "profiles": {"main": {"model": "test-model"}},
@@ -32,22 +35,16 @@ CONFIG = {
 }
 
 
-async def _until(predicate, timeout=5.0):
-    """Yield to the loop until ``predicate()`` holds, bounded by ``timeout``."""
-
-    async def _spin():
-        while not predicate():
-            await asyncio.sleep(0)
-
-    await asyncio.wait_for(_spin(), timeout)
+#: Bound on each event wait, inside the 15 s pytest timeout.
+WAIT = 5.0
 
 
 async def test_task_start_refused_but_tool_result_accepted_at_max_waiting(
     monkeypatch, caplog
 ):
-    """At waiting work == max_waiting the subagent tool returns the refusal
-    text and logs a warning; an on_notify tool result at that depth is
-    enqueued and processed."""
+    """At waiting work == max_waiting (two background tasks and the subagent
+    call itself) the subagent tool returns the refusal text and logs a
+    warning; its result at that depth is enqueued and processed."""
     from corvidae.tools.subagent import SubagentPlugin
     from corvidae_core_periphery.limits import LimitsPlugin
     from fake_clock import install_kernel_clock
@@ -59,10 +56,13 @@ async def test_task_start_refused_but_tool_result_accepted_at_max_waiting(
     clock = install_kernel_clock(pm)
     release = asyncio.Event()
     processed = []
+    result_received = asyncio.Event()
 
     async def record(item):
         # Stand in for the model turn: record what reached the queue consumer.
         processed.append(item)
+        if item.tool_call_id == "call-sub":
+            result_received.set()
 
     monkeypatch.setattr(agent, "_process_queue_item", record)
 
@@ -89,21 +89,27 @@ async def test_task_start_refused_but_tool_result_accepted_at_max_waiting(
     await limits.on_init(pm=pm, config=CONFIG)
     await limits.on_start(config=CONFIG)
 
-    async def blocked_work():
-        # Hold a worker until released so the task stays waiting work.
-        await release.wait()
-        return "done"
+    parked = [asyncio.Event(), asyncio.Event()]
+
+    def blocked_work(i):
+        async def work():
+            # Hold a worker until released so the task stays waiting work.
+            parked[i].set()
+            await release.wait()
+            return "done"
+        return work
 
     try:
-        # Waiting work reaches max_waiting: two tasks parked on workers.
+        # Two tasks parked on workers; the subagent call makes the third.
         for i in range(2):
             await task_queue.enqueue(
-                Task(work=blocked_work, channel=channel, description=f"t{i}")
+                Task(work=blocked_work(i), channel=channel, description=f"t{i}")
             )
-        await _until(lambda: agent.waiting_work() == {channel.id: 2})
+        for event in parked:
+            await asyncio.wait_for(event.wait(), WAIT)
 
-        # The agent's tool path: the model's subagent call runs as a carrier
-        # Task and is refused at the ceiling.
+        # The agent's tool path: the model's subagent call is refused at the
+        # ceiling.
         call = {
             "id": "call-sub",
             "function": {
@@ -113,11 +119,13 @@ async def test_task_start_refused_but_tool_result_accepted_at_max_waiting(
         }
         with caplog.at_level(logging.WARNING):
             await agent._dispatch_tool_calls([call], channel)
-            # The carrier's completion is delivered at the same depth: the
-            # two parked tasks still hold waiting work at max_waiting.
-            await _until(lambda: any(i.tool_call_id == "call-sub" for i in processed))
+            # The call's result is delivered at the same depth: the two
+            # parked tasks and the call still hold waiting work at max_waiting.
+            try:
+                await asyncio.wait_for(result_received.wait(), WAIT)
+            except TimeoutError:
+                pytest.fail(f"no result for call-sub reached the channel: {processed}")
         delivered = next(i for i in processed if i.tool_call_id == "call-sub")
-        # TaskPlugin prefixes a completion with "[Task <id>] ".
         assert "Not started: limits.max_waiting reached —" in delivered.content
         assert any(
             r.levelno == logging.WARNING
@@ -126,7 +134,7 @@ async def test_task_start_refused_but_tool_result_accepted_at_max_waiting(
             for r in caplog.records
         )
         # The refused start enqueued nothing: only the two parked tasks wait.
-        assert agent.waiting_work() == {channel.id: 2}
+        assert task_queue.pending_by_channel() == {channel.id: 2}
     finally:
         # Release the parked tasks, then stop everything that holds a task.
         release.set()

@@ -1600,7 +1600,7 @@ stragglers are the recall still coming in for it. `ponder` waits on
   heartbeat re-checks `waiting_work()` and so stays off while it runs. A message that arrives during a
   ponder still gets a turn and its own gather, as it does during any tool call,
   which the waiting ponder does not follow. A waiting ponder
-  also occupies a worker of the shared task queue (see the threat model).
+  also holds one of the loop's tool-call slots (`daemon.max_concurrent_tool_calls`; see the threat model).
 - **The tool admits nothing.** Its result says what happened; the next turn
   admits whatever landed, within the source's budget and the funnel's dedupe
   and TTL.
@@ -2735,7 +2735,7 @@ A `NO_REPLY` that was actually sent (say another gate's veto raised and the send
 
 A turn the agent starts on its own when nothing else is happening (PRD
 §3.7 Heartbeat, principle 13). Entry point name: `"heartbeat"`;
-`depends_on = {"registry", "clock", "agent"}`, with `persistence` optional.
+`depends_on = {"registry", "clock", "agent"}`, with `persistence` and `task` optional.
 It does not need `memory`: with memory disabled it starts and beats without
 a memory section.
 
@@ -2761,8 +2761,8 @@ at WARNING naming the hook and plugin and skipped, and the beat goes out without
 its section. Before notifying, the beat re-checks `Agent.waiting_work()`
 (a message may have landed during the gather) and skips the beat if any
 channel has work; a skipped beat is retried at the next `on_idle`, since the
-last-beat time is stamped only when a beat goes out. `waiting_work()` also
-counts TaskQueue tasks that answer no tool call (appraisal, critique), so a
+last-beat time is stamped only when a beat goes out. When `task` is loaded the beat
+also asks it for queued or running background tasks (appraisal, critique), so a
 beat can be skipped while one runs. Otherwise it calls `on_notify` on `internal:heartbeat` with `source="heartbeat"` and
 `annotations={"origin": "heartbeat"}`. The heartbeat adds nothing of its own; two implementations ship in other plugins. Memory's
 (see [MemoryPlugin](#memoryplugin-packagescorvidae-cognitioncorvidae_cognitionmemorypy)), `tryfirst`, returns the recent

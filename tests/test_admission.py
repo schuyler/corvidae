@@ -19,7 +19,6 @@ from helpers import (
     KERNEL_LLM_STAGES,
     build_plugin_and_channel,
     drain,
-    drain_task_queue,
     stub_llm_config,
 )
 
@@ -103,16 +102,6 @@ def _refusal():
     from corvidae.admission import WorkRefusal
 
     return WorkRefusal("limits.max_waiting", "wait")
-
-
-async def _until(predicate, timeout=5.0):
-    """Yield to the loop until ``predicate()`` holds, bounded by ``timeout``."""
-
-    async def _spin():
-        while not predicate():
-            await asyncio.sleep(0)
-
-    await asyncio.wait_for(_spin(), timeout)
 
 
 def _user_item(channel, text="m") -> QueueItem:
@@ -253,42 +242,49 @@ class TestWaitingWork:
         finally:
             await self._teardown(plugin, db, release)
 
-    async def test_counts_tasks_queued_and_running(self, monkeypatch):
-        """TaskQueue tasks, running (4 workers) and queued behind them, are
-        counted against task.channel.id and vanish when they finish."""
+    async def test_counts_tool_calls_running_and_waiting_not_background_tasks(
+        self, monkeypatch
+    ):
+        """With the bound at 1, a tool call running and one waiting for the
+        bound count against their channel; a background task on the task
+        queue does not."""
         plugin, channel, db = await build_plugin_and_channel()
+        await plugin.on_init(plugin.pm, {"daemon": {"max_concurrent_tool_calls": 1}})
         release = asyncio.Event()
-        running = []
+        parked = asyncio.Event()
 
         async def instant(item):
-            # Completion notifications are not the subject here.
+            # The results' turns are not the subject here.
             return None
 
         monkeypatch.setattr(plugin, "_process_queue_item", instant)
-        task_queue = plugin.pm.get_plugin("task").task_queue
 
-        async def blocked_work():
-            # Park the worker until released.
-            running.append(1)
+        async def held(x: str) -> str:
+            await release.wait()
+            return x
+
+        plugin._tools = {"held": held}
+
+        async def background():
+            parked.set()
             await release.wait()
             return "done"
 
+        task_queue = plugin.pm.get_plugin("task").task_queue
+        calls = [
+            {"id": f"call-{i}", "function": {"name": "held", "arguments": '{"x": "v"}'}}
+            for i in range(2)
+        ]
         try:
-            for i in range(6):
-                await task_queue.enqueue(
-                    Task(work=blocked_work, channel=channel, description=f"t{i}")
-                )
-            # 4 workers running, 2 still queued.
-            await _until(lambda: len(running) == 4)
-            assert plugin.waiting_work() == {channel.id: 6}
-            release.set()
-            await asyncio.wait_for(drain_task_queue(plugin), 5)
-            await asyncio.wait_for(drain(plugin, channel), 5)
-            assert plugin.waiting_work() == {}
+            await task_queue.enqueue(
+                Task(work=background, channel=channel, description="bg", deliver=False)
+            )
+            await asyncio.wait_for(parked.wait(), 5)
+            await plugin._dispatch_tool_calls(calls, channel)
+            assert plugin.waiting_work() == {channel.id: 2}
         finally:
             release.set()
-            for q in plugin.queues.values():
-                await q.stop()
+            await plugin.on_stop()
             await plugin.pm.get_plugin("task").on_stop()
             await db.close()
 

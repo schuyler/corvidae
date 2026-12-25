@@ -996,12 +996,10 @@ class TestOnMessageToolCallRoundTrip:
         # Phase 3 async dispatch cycle:
         # 1. on_message enqueues user QueueItem
         await plugin.on_message(channel=channel, sender="user", text="use the tool", trace_id=mint_trace_id())
-        # 2. Drain: _process_queue_item runs, dispatches tool Task
+        # 2. Drain: _process_queue_item runs, dispatches the tool call
         await drain(plugin, channel)
-        # 3. Wait for TaskQueue to execute the tool task
-        task_plugin = plugin.pm.get_plugin("task")
-        await task_plugin.task_queue.queue.join()
-        #    join() returns after on_complete -> on_notify has queued the result.
+        # 3. Wait for the call to run and its result to be queued
+        await drain_task_queue(plugin)
         # 4. Drain: second _process_queue_item runs with tool result, sends response
         await drain(plugin, channel)
 
@@ -1010,7 +1008,7 @@ class TestOnMessageToolCallRoundTrip:
             (channel, OutboundMessage(text="final response after tool", latency_ms=ANY, trace_id=ANY)),
         ]
 
-        await task_plugin.on_stop()
+        await plugin.pm.get_plugin("task").on_stop()
         await db.close()
 
 

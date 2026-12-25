@@ -1583,9 +1583,9 @@ line is plain text in the result, with no kernel header at all.
 
 - The funnel's `ponder` tool lets the model wait, at most 5 s
   (`PONDER_TIMEOUT_SECONDS`, not configurable), for recall already in flight. It is
-  a tool call like any other: while it waits it occupies one worker of the shared
-  task queue (`daemon.max_task_workers`, default 4), which also carries other
-  channels' tool calls, subagents, appraisal and critique; it holds its channel
+  a tool call like any other: while it waits it occupies one of the loop's
+  tool-call slots (`daemon.max_concurrent_tool_calls`, default 4), which every
+  channel's tool calls share; it holds its channel
   busy so idle work (heartbeat, retention, consolidation) stays off; and the
   turn it holds costs an LLM call. It returns at once when no recall is in flight, so
   the hold needs a pending recall to exist. Since #1176 one can: memory's
@@ -1593,8 +1593,9 @@ line is plain text in the result, with no kernel header at all.
   not answered within the channel's check allowance (a slow embedding
   endpoint, say) is still in flight when the model calls a tool. The edge:
   nothing caps how many `ponder` calls one assistant
-  message makes, so K calls hold K workers until the same recall settles or 5 s
-  pass, at most about ceil(K/4) x 5 s of wall time with the workers held, per message (less once a
+  message makes, so K calls hold K slots (up to the bound) until the same recall settles or 5 s
+  pass, at most about ceil(K/N) x 5 s of wall time with the slots held (N is
+  `daemon.max_concurrent_tool_calls`), per message (less once a
   recall settles or times out, which the mixin's own timeout bounds), repeated up to
   `max_turns` times per exchange, and untrusted text can talk the agent into it.
   It reads only the held-text store's in-flight before-compose futures and writes nothing, and its result
@@ -2525,9 +2526,9 @@ store, and the Signal socket all run in one process as one user. The
 effective privilege of the `shell` tool is "whoever owns the Signal
 identity, the Discord bot token, the web token, and the memory database".
 
-The architecture already has the seam to split this. Tool calls dispatch
-through `TaskQueue` and `dispatch_tool_call`, so a separated design would
-run tool workers in another process (or container) with a narrowed
+The architecture already has the seam to split this. Tool calls run in the
+loop through `dispatch_tool_call`, so a separated design would
+run tool calls in another process (or container) with a narrowed
 filesystem and network, keeping transport credentials and `sessions.db` on
 the trusted side. Subagents inherit the calling channel's tool set minus
 themselves and would need the same treatment. The systemd hardening in

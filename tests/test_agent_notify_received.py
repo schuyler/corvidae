@@ -182,8 +182,8 @@ async def test_the_loops_own_call_result_is_cut_spilled_and_headed(tmp_path):
         files = spill_files(tmp_path)
         assert len(files) == 1, files
         whole = files[0].read_text(encoding="utf-8")
-        # The text offered is the task's, prefix included.
-        assert whole.startswith("[Task ") and whole.endswith("] " + LONG)
+        # The text offered is the tool's own.
+        assert whole == LONG
         [row] = tool_rows(client)["call-1"]
         assert row["content"] == f"{cut_line(plugin, files[0], len(whole))}\n{whole[:CAP]}"
     finally:
@@ -215,7 +215,7 @@ async def test_a_result_queued_by_deliver_tool_error_is_cut_and_headed(tmp_path)
     try:
         with_call_row(channel, "call-err")
         client = answering_client(plugin)
-        assert await plugin.deliver_tool_error(channel, "call-err", LONG, {}, known_pending=True)
+        assert await plugin.deliver_tool_error(channel, "call-err", LONG, {})
         await until_calls(plugin, channel, client, 1)
 
         files = spill_files(tmp_path)
@@ -342,7 +342,7 @@ async def test_an_implementation_that_never_returns_costs_only_the_cut(tmp_path,
                 pytest.fail("the tool result never reached the model: the offer was not bounded")
 
         [row] = tool_rows(client)["call-1"]
-        assert row["content"].endswith("] " + LONG)
+        assert row["content"] == LONG
         assert not row["content"].startswith("[metadata: cut")
         warnings = [
             caplog.handler.format(r) for r in caplog.records
@@ -418,7 +418,7 @@ async def test_an_answer_that_cannot_be_stored_leaves_the_item_as_it_arrived(kin
         [row] = tool_rows(client)["call-1"]
         lines = header(row["content"])
         assert lines[0].startswith("[metadata: result of your own fetch call call-1;")
-        assert payload(row["content"]).endswith("] untrusted page")
+        assert payload(row["content"]) == "untrusted page"
         warnings = [
             r.getMessage() for r in caplog.records
             if r.name == "corvidae.agent" and r.levelno == logging.WARNING
@@ -452,7 +452,7 @@ async def test_an_answer_whose_application_raises_is_logged_with_its_traceback(t
                 client = await run_tool_cycle(plugin, channel, "untrusted page", untrusted=True)
 
             [row] = tool_rows(client)["call-1"]
-            assert payload(row["content"]).endswith("] untrusted page")
+            assert payload(row["content"]) == "untrusted page"
             [record] = [
                 r for r in caplog.records
                 if r.name == "corvidae.agent" and r.levelno == logging.WARNING

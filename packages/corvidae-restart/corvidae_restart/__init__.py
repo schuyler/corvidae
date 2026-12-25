@@ -562,7 +562,7 @@ class RestartPlugin(CorvidaePlugin):
         delivery goes through ``ahook_raise``: a sibling implementation that
         raises would otherwise be swallowed by the fail-soft broadcast and leave
         that channel's tool cycle waiting forever (#1102). The failure then
-        queues an error result for the id, as ``agent.py`` and ``task.py`` do.
+        queues an error result for the id.
         """
         if not tool_call_id:
             # Nothing to close: the fail-soft broadcast is what this wants.
@@ -592,15 +592,12 @@ class RestartPlugin(CorvidaePlugin):
                 exc_info=True,
                 extra={"channel": getattr(channel, "id", None), "tool_call_id": tool_call_id},
             )
-            # known_pending: a fresh channel has no pending ids at all, so the
-            # call this marker answers could never be closed without it.
-            # deliver_tool_error still refuses an id that already has a result
-            # queued after a partial broadcast, so the model never sees two
-            # results for one call (#1102).
+            # deliver_tool_error refuses an id that already has a result
+            # queued after a partial broadcast (#1102).
             try:
                 agent = get_dependency(self.pm, "agent", Agent)
                 queued = await agent.deliver_tool_error(
-                    channel, tool_call_id, text, annotations, known_pending=True
+                    channel, tool_call_id, text, annotations
                 )
             except Exception:
                 logger.exception(

@@ -9,6 +9,7 @@ llama-server and runs in the harness at acceptance, not here.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from importlib.metadata import entry_points
 from types import SimpleNamespace
@@ -31,6 +32,7 @@ from corvidae.hooks import (
 )
 from corvidae.llm_plugin import LLMPlugin
 from corvidae.persistence import PersistencePlugin, init_db
+from corvidae.task import Task, TaskPlugin
 
 with optional_extra("corvidae_cognition"):
     from corvidae_cognition.heartbeat import (
@@ -69,8 +71,11 @@ class NotifyRecorder:
 class Env:
     """A started heartbeat with its clock, memory, agent and notify recorder."""
 
-    def __init__(self, pm, clock, agent, recorder, memory, heartbeat, db, persistence) -> None:
+    def __init__(
+        self, pm, clock, agent, recorder, memory, heartbeat, db, persistence, task=None
+    ) -> None:
         self.pm = pm
+        self.task = task
         self.clock = clock
         self.agent = agent
         self.recorder = recorder
@@ -118,7 +123,7 @@ async def make_env():
     """Factory: build and start a heartbeat env from a config dict."""
     cleanups = []
 
-    async def make(config: dict, *, with_memory: bool = True) -> Env:
+    async def make(config: dict, *, with_memory: bool = True, with_task: bool = False) -> Env:
         # Memory parses llm: in on_init, so the config needs a chat profile.
         config = with_chat_llm(config)
         # Session DB and persistence, which memory reads through.
@@ -157,6 +162,14 @@ async def make_env():
             memory._clock = clock
             await memory._ensure_schema()
 
+        task = None
+        if with_task:
+            task = TaskPlugin()
+            pm.register(task, name="task")
+            await task.on_init(pm=pm, config={})
+            await task.on_start(config={})
+            cleanups.append(task.on_stop)
+
         heartbeat = HeartbeatPlugin()
         pm.register(heartbeat, name="heartbeat")
         # Runtime installs each plugin's hookspecs; without it a beat with no
@@ -166,7 +179,7 @@ async def make_env():
         validate_dependencies(pm)
         await heartbeat.on_init(pm=pm, config=config)
         await heartbeat.on_start(config=config)
-        return Env(pm, clock, agent, recorder, memory, heartbeat, db, persistence)
+        return Env(pm, clock, agent, recorder, memory, heartbeat, db, persistence, task)
 
     yield make
     for cleanup in reversed(cleanups):
@@ -295,6 +308,34 @@ async def test_no_beat_when_a_channel_goes_busy_during_the_memory_read(make_env)
     # The skipped beat is retried at the next firing once the work is done.
     env.memory.recent = real_recent
     env.agent.waiting_work.return_value = {}
+    await env.run(TICK)
+    assert len(env.beats) == 1
+
+
+async def test_no_beat_while_a_background_task_is_running(make_env):
+    """A background task on the task queue is work: no beat while it runs,
+    and the beat comes once it has finished, though the loop reports none."""
+    env = await make_env(AWAKE, with_task=True)
+    parked = asyncio.Event()
+    release = asyncio.Event()
+
+    async def background():
+        parked.set()
+        await release.wait()
+        return "done"
+
+    queue = env.task.task_queue
+    await queue.enqueue(Task(
+        work=background, channel=Channel(transport="irc", scope="#busy"),
+        description="bg", deliver=False,
+    ))
+    try:
+        await asyncio.wait_for(parked.wait(), 5)
+        await env.run(AFTER)
+        assert env.beats == []
+    finally:
+        release.set()
+    await asyncio.wait_for(queue.queue.join(), 5)
     await env.run(TICK)
     assert len(env.beats) == 1
 

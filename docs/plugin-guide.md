@@ -548,7 +548,7 @@ Window messages carry internal `_`-prefixed tags (`_message_type`, `_db_id`). Ev
 
 ### Traces
 
-A trace is everything one inbound item causes: its turns, its tool tasks, follow-up turns from their completions, and every LLM call in them. One exception: when several user messages are queued back to back, they coalesce into one turn (PRD §3.1.19), and that turn belongs to the last message's trace. Each earlier message's trace gets `on_message_admitted` and `on_message_persisted` and nothing else — no `before_agent_turn`, no `should_send_response`, no `on_agent_response`. Per-trace state opened at admission or persistence must not wait on a turn hook to close (bound it, as the cognition plugins do with LRUs). A `before_agent_turn` implementation that needs every message the turn answers can read them from the window with `corvidae.context.unanswered_user_messages(channel.conversation.messages)`. Each trace has an opaque `trace_id`. One exists for every inbound user message and for every notification-born queue item that isn't itself a continuation of an existing trace. The transport mints a user message's id with `corvidae.trace.mint_trace_id()` and passes it to `on_message`; the Agent mints at dequeue for a notification-born item with no inherited id. It travels alongside the `annotations` dict — extensible, plugin-owned and opaque to the framework — through the messaging and extension-point hooks above, into `Task.trace_id`/`Task.annotations`, and back out through the completion notification's `annotations` (`TaskPlugin._on_task_complete` merges `{"task_id", "trace_id", **task.annotations}`). This is how a tool cycle several hops deep still carries the trace id and annotations its originating message started with.
+A trace is everything one inbound item causes: its turns, its tool calls, follow-up turns from their completions, and every LLM call in them. One exception: when several user messages are queued back to back, they coalesce into one turn (PRD §3.1.19), and that turn belongs to the last message's trace. Each earlier message's trace gets `on_message_admitted` and `on_message_persisted` and nothing else — no `before_agent_turn`, no `should_send_response`, no `on_agent_response`. Per-trace state opened at admission or persistence must not wait on a turn hook to close (bound it, as the cognition plugins do with LRUs). A `before_agent_turn` implementation that needs every message the turn answers can read them from the window with `corvidae.context.unanswered_user_messages(channel.conversation.messages)`. Each trace has an opaque `trace_id`. One exists for every inbound user message and for every notification-born queue item that isn't itself a continuation of an existing trace. The transport mints a user message's id with `corvidae.trace.mint_trace_id()` and passes it to `on_message`; the Agent mints at dequeue for a notification-born item with no inherited id. It travels alongside the `annotations` dict — extensible, plugin-owned and opaque to the framework — through the messaging and extension-point hooks above and onto each tool call's result. So a tool cycle several hops deep still carries the trace id and annotations its originating message started with.
 
 **Transport contract.** A transport mints a fresh, unique id per inbound message, passes it as `trace_id` to `on_message`, and matches `should_process_message`, `on_message_admitted`, `on_message_rejected` and `on_message_persisted` back to its message by that id, never by ordering or context inheritance. Import `mint_trace_id` from `corvidae.trace` (stdlib only), not from `corvidae.agent`. The Agent uses the id verbatim. Omitting the argument raises `pluggy.HookCallError` (a caller bug, loud even on a fail-soft hook); a falsy id makes the Agent raise `ValueError`, which the fail-soft dispatch logs at WARNING naming `on_message` and the plugin rather than raising it to the transport. The lifecycle hooks broadcast to every plugin, and unlike `send` they get no filtering from `TransportPlugin`, so each of a transport's lifecycle hookimpls opens with an ownership check (`if not self.owns(channel): return`; Discord and Signal spell it `channel.matches_transport(...)`, which is the same test for them) and ignores ids it never minted.
 
@@ -593,7 +593,7 @@ await self.pm.ahook.on_notify(
 )
 ```
 
-and core carries `annotations` untouched to `on_message_persisted`, `before_agent_turn`, `on_agent_response`, every tool Task in the cycle, and the usage-log attribution. A notification like this, with no inherited `annotations["trace_id"]`, originates its own trace, so it also gets a fresh `max_turns` budget (reset only when no tool cycle is in flight).
+and core carries `annotations` untouched to `on_message_persisted`, `before_agent_turn`, `on_agent_response`, every tool call in the cycle, and the usage-log attribution. A notification like this, with no inherited `annotations["trace_id"]`, originates its own trace, so it also gets a fresh `max_turns` budget (reset only when no tool cycle is in flight).
 
 Producers that start a background task in `on_start` and inject notifications should wait until the Agent's `started` property is true before calling `on_notify`: `on_start` is broadcast to every plugin concurrently, and `Agent` starts after the broadcast. The Agent is a kernel plugin, so name it in `depends_on` and resolve it typed ([Plugin boundaries](#plugin-boundaries)): `get_dependency(self.pm, "agent", Agent).started`, with `Agent` from `corvidae.agent`.
 
@@ -655,7 +655,8 @@ Contextvars snapshot at `asyncio.create_task` time, so attribution does
 not automatically reach long-lived workers. `Task` (corvidae/task.py)
 captures `contextvars.copy_context()` at creation and the TaskQueue worker
 runs the work inside that context — attribution set by the enqueuer is
-visible in the task body.
+visible in the task body. The loop starts each tool call as a task inside the
+turn, so a tool body sees the asking turn's attribution.
 
 #### Lease scopes
 
@@ -879,13 +880,13 @@ class MyPlugin:
 `ToolContext` attributes:
 - `channel: Channel | None` — the channel this tool call is executing on
 - `tool_call_id: str` — the LLM-assigned call ID for this invocation
-- `task_queue: TaskQueue | None` — the task queue (None if TaskPlugin is not registered)
+- `task_queue: TaskQueue | None` — the queue of the plugin registered as `task`, for background work (None if `task` is not registered). A plugin whose tool uses it declares `task` in `depends_on`, so that disabling `task` stops startup naming the plugin instead of leaving a tool that answers with an error
 
 The example returns before its background work finishes, so it has already answered its call: the `Task` carries no call id, and its result arrives as a notification on the channel.
 
 ## Avoid blocking the event loop
 
-Every tool runs on the single main asyncio event loop. A synchronous blocking call inside a tool — `requests.get`, `time.sleep`, a slow `open(...).read()`, a sync database driver — stalls the entire process: the main agent, every task-queue worker, and every channel queue all wait until the call returns.
+Every tool runs on the single main asyncio event loop. A synchronous blocking call inside a tool — `requests.get`, `time.sleep`, a slow `open(...).read()`, a sync database driver — stalls the entire process: the main agent, every running tool call, every background task, and every channel queue all wait until the call returns.
 
 The `Tool.from_function()` async check rejects functions defined with `def` instead of `async def`, but it cannot see what your `async def` does internally. If your code calls a blocking library, you are responsible for moving that call off the event loop with `asyncio.to_thread()`. The pattern used by the built-in file tools (`corvidae/tools/files.py`) is the model: a small sync helper does the I/O, the async tool awaits it via `to_thread`.
 
@@ -1078,7 +1079,7 @@ it reaches any other plugin through hooks ([Plugin boundaries](#plugin-boundarie
 To run something later, use the kernel clock. To do something when the
 agent has nothing to do, implement `on_idle`. The agent loop fires it once
 every `daemon.idle_interval` seconds (default 30) while no channel has an
-item queued or in flight; tool calls may still be running, so check `Agent.waiting_work()` if you must not act while they do. It carries nothing:
+item queued or in flight; tool calls and background tasks may still be running, so check `Agent.waiting_work()` (tool calls and queued items, not background tasks) if you must not act while they do. It carries nothing:
 your plugin decides whether to act, from its own state and, when it waits
 for a period of quiet, from the time of the last logged message.
 
@@ -1389,7 +1390,7 @@ lists it in `depends_on` stops startup, and one that lists it in
 ### `annotations` is stamped at creation
 
 A producer writes `annotations` when it creates an item, and nothing writes
-to it afterwards. The dict is copied at each hop, into tool tasks and
+to it afterwards. The dict is copied at each hop, into tool calls and
 notifications, so a key added later in a hook reaches some readers and not
 others. This is narrower than "never mutate what you are handed": a
 `transform_` hook still enriches before a handoff, and a contribution point
@@ -1851,8 +1852,7 @@ the starting tool returns `Not started: <limit> reached — <remedy>` as its
 result and the kernel logs one warning naming the kind, both channels and the
 limit. Declare all five parameters without defaults. Never offered, so never
 refusable: the result of work already started (a task completion
-notification, a deferred tool result) and the Task that carries an ordinary
-tool call. `Agent.waiting_work()` and `Agent.waiting_messages()` tell a
+notification, a deferred tool result) and an ordinary tool call. `Agent.waiting_work()` and `Agent.waiting_messages()` tell a
 verdict how much accepted work is waiting (see
 [design.md](design.md#agent)).
 
@@ -2696,23 +2696,23 @@ clients and will raise `RuntimeError` during startup.
 
 ### TaskPlugin (`corvidae/task.py`)
 
-Owns the `TaskQueue` and delivers task results via the `on_notify` hook.
-Entry point name: `"task"`. If that broadcast raises for a tool task, it
-logs the failure and asks the Agent (`deliver_tool_error`) to queue an
-error tool result instead, unless the real result was already queued, so
-the tool cycle still finishes. The Agent's own no-task-queue error path
-falls back to `deliver_tool_error` the same way.
+Owns the `TaskQueue` and delivers background task results via the `on_notify`
+hook. Entry point name: `"task"`. It runs background work only: `subagent` and
+`fork_self` runs, and appraisal's and critique's silent tasks. The agent loop
+runs the model's tool calls itself, bounded by `daemon.max_concurrent_tool_calls`
+(see [configuration.md](configuration.md)).
 
 **Config:**
 ```yaml
 daemon:
-  max_task_workers: 4       # concurrent task workers (default 4)
+  max_task_workers: 4       # concurrent background tasks (default 4)
   completed_task_buffer: 100  # number of completed task records to retain in memory
 ```
 
-**Without this plugin:** tool calls that return asynchronously (e.g., `subagent`)
-cannot complete. `Agent` logs an error when tool dispatch is attempted
-without a `TaskQueue`.
+**Without this plugin:** tool calls run as usual, and `_ctx.task_queue` is None.
+`subagent`, `fork_self`, `appraisal` and `critique` need it: list them in
+`plugins.disabled` with `task`, or startup stops naming the one that is still
+loaded.
 
 ### RuntimeSettingsPlugin (`corvidae/tools/settings.py`)
 

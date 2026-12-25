@@ -28,7 +28,7 @@ from corvidae.agent import (
 )
 from corvidae.turn import AgentTurnResult
 
-from corvidae.outbound import OutboundMessage
+from corvidae.outbound import OutboundMessage, OutboundToolStatus
 from helpers import build_plugin_and_channel, drain, sent, sent_texts
 from llm_response_fixtures import _make_text_response
 
@@ -707,16 +707,6 @@ class TestMaxToolCallsPerTurn:
         result = _make_turn_result(text="", tool_calls=[tool_call])
         plugin.pm.ahook.transform_display_text = AsyncMock(return_value=None)
 
-        enqueued_tasks = []
-        task_plugin = plugin.pm.get_plugin("task")
-        original_enqueue = task_plugin.task_queue.enqueue
-
-        async def spy_enqueue(task):
-            enqueued_tasks.append(task)
-            await original_enqueue(task)
-
-        task_plugin.task_queue.enqueue = spy_enqueue
-
         await plugin._handle_response(
             result=result,
             channel=channel,
@@ -724,8 +714,9 @@ class TestMaxToolCallsPerTurn:
             request_text="use the tool",
         )
 
-        # No tasks dispatched
-        assert not enqueued_tasks
+        # No call dispatched
+        assert sent(plugin.pm, OutboundToolStatus) == []
+        assert channel.pending_tool_call_ids == set()
         # Fallback message sent
         assert len(sent(plugin.pm, OutboundMessage)) == 1
         sent_text = sent_texts(plugin.pm, OutboundMessage)[0]

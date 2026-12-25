@@ -17,7 +17,6 @@ hook calls propagate exceptions rather than catching and logging them.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from unittest.mock import AsyncMock, MagicMock
 
@@ -302,80 +301,30 @@ class TestSendMessageErrorPathHookSafety:
 
 
 class TestOnNotifyInTaskCompleteSafety:
-    """on_notify raising in TaskPlugin._on_task_complete must not crash the worker.
-
-    TaskPlugin._on_task_complete calls self.pm.ahook.on_notify without a try/except.
-    If a plugin implementing on_notify raises, the TaskQueue worker task is killed,
-    and no subsequent tasks are processed.
-
-    Expected behavior (not yet implemented):
-      - The task worker continues running after the exception
-      - A WARNING is logged
-
-    Current behavior (causing test to FAIL):
-      - The exception propagates out of _on_task_complete and through
-        _run_one_worker, crashing the worker loop.
-    """
+    """on_notify raising in TaskPlugin._on_task_complete must not crash the
+    worker: a background task's delivery fails, a WARNING is logged, and the
+    next task still runs."""
 
     async def test_on_notify_raise_does_not_crash_task_worker(self, caplog):
-        plugin, channel, db = await build_plugin_and_channel(mock_send=False, mock_on_agent_response=False)
+        plugin, channel, db = await build_plugin_and_channel()
         try:
             pm = plugin.pm
-
-            # We need send to not fail so on_agent_response / send
-            # don't interfere. Set both as no-op AsyncMocks.
-            pm.ahook.send = AsyncMock()
-            pm.ahook.on_agent_response = AsyncMock()
-
             raising = RaisingPlugin("on_notify")
             pm.register(raising, name="raising")
+            task_plugin = pm.get_plugin("task")
+            completed: list[str] = []
 
-            # Tool-based setup: user message -> tool call -> task executes ->
-            # _on_task_complete calls on_notify -> RaisingPlugin.on_notify raises
-            async def my_tool(x: str) -> str:
-                """A simple test tool."""
-                return f"result:{x}"
-
-            plugin._tools = {"my_tool": my_tool}
-
-            mock_client = MagicMock()
-            mock_client.chat = AsyncMock(
-                side_effect=[
-                    # First call: returns tool call
-                    {
-                        "choices": [
-                            {
-                                "message": {
-                                    "role": "assistant",
-                                    "content": "",
-                                    "tool_calls": [
-                                        {
-                                            "id": "call-001",
-                                            "function": {
-                                                "name": "my_tool",
-                                                "arguments": '{"x": "val"}',
-                                            },
-                                        }
-                                    ],
-                                }
-                            }
-                        ]
-                    },
-                    # Second call (only reached if on_notify survives and
-                    # re-enqueues the notification): text response
-                    _make_text_response("tool done"),
-                ]
-            )
-            plugin._client = mock_client
-            plugin._mark_started()
+            def work(name):
+                async def run():
+                    completed.append(name)
+                    return f"{name} result"
+                return run
 
             with caplog.at_level(logging.WARNING, logger="corvidae"):
-                await plugin.on_message(channel=channel, sender="user", text="use tool", trace_id=mint_trace_id())
-                await drain(plugin, channel)
+                await task_plugin.task_queue.enqueue(Task(
+                    work=work("first"), channel=channel, description="first task",
+                ))
                 await drain_task_queue(plugin)
-                # Give the event loop a few cycles to let the exception surface
-                for _ in range(5):
-                    await asyncio.sleep(0)
 
             # on_notify must have been called (proving the task completed)
             assert raising._call_count >= 1, (
@@ -383,25 +332,13 @@ class TestOnNotifyInTaskCompleteSafety:
             )
 
             # The task worker must still be alive: enqueue and run a second task
-            completed: list[str] = []
-
-            async def second_work():
-                completed.append("second")
-                return "second result"
-
-            second_task = Task(
-                work=second_work,
-                channel=channel,
-                task_id="task-second",
+            await task_plugin.task_queue.enqueue(Task(
+                work=work("second"), channel=channel, task_id="task-second",
                 description="second task",
-            )
-            task_plugin = plugin.pm.get_plugin("task")
-            await task_plugin.task_queue.enqueue(second_task)
+            ))
             await drain_task_queue(plugin)
-            for _ in range(3):
-                await asyncio.sleep(0)
 
-            assert completed == ["second"], (
+            assert completed == ["first", "second"], (
                 "Task worker crashed after on_notify raised — second task was not executed"
             )
 

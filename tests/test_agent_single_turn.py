@@ -14,17 +14,13 @@ import aiosqlite
 import pytest
 
 from corvidae.trace import mint_trace_id
-from corvidae.agent import Agent
 from corvidae.turn import AgentTurnResult, run_agent_turn  # noqa: F401 (used in comments/type checking)
-from corvidae.channel import ChannelConfig, ChannelRegistry
+from corvidae.channel import ChannelConfig
 from corvidae.persistence import init_db
-from corvidae.hooks import create_plugin_manager, hookimpl
-from corvidae.persistence import PersistencePlugin
-from corvidae.task import Task, TaskPlugin, TaskQueue
 from corvidae.tool import ToolContext
 
-from corvidae.outbound import OutboundMessage
-from helpers import build_plugin_and_channel, drain, drain_task_queue, sent, sent_texts, open_test_store
+from corvidae.outbound import OutboundMessage, OutboundToolStatus
+from helpers import build_plugin_and_channel, drain, drain_task_queue, sent, sent_texts
 from llm_response_fixtures import (
     _make_text_response,
     _make_tool_call_response,
@@ -47,6 +43,11 @@ AGENT_DEFAULTS = {
 # ---------------------------------------------------------------------------
 
 
+def _dispatched(plugin) -> list[tuple[object, OutboundToolStatus]]:
+    """(channel, event) for every ``dispatched`` tool status sent so far."""
+    return [(c, e) for c, e in sent(plugin.pm, OutboundToolStatus) if e.status == "dispatched"]
+
+
 @pytest.fixture
 async def plugin_and_channel(request):
     """Pytest fixture yielding (plugin, channel, db) with TaskPlugin teardown."""
@@ -63,20 +64,18 @@ async def plugin_and_channel(request):
 
 
 # ---------------------------------------------------------------------------
-# Test 1: tool call dispatches a Task
+# Test 1: a tool call is dispatched
 # ---------------------------------------------------------------------------
 
 
-class TestToolCallDispatchesTask:
-    async def test_tool_call_dispatches_task(self, plugin_and_channel):
-        """User message -> LLM returns tool call -> Task enqueued with correct
-        tool_call_id, description, and channel.
+class TestToolCallDispatched:
+    async def test_tool_call_is_dispatched(self, plugin_and_channel):
+        """User message -> LLM returns tool call -> a ``dispatched`` status
+        for that call and tool is sent on the channel.
         """
         plugin, channel, db = plugin_and_channel
 
         mock_client = MagicMock()
-        # First LLM call returns a tool call; we capture the enqueued task
-        # before it executes by replacing the task_queue with a spy.
         mock_client.chat = AsyncMock(
             return_value=_make_tool_call_response(
                 [_make_tool_call("call-001", "my_tool", {"x": "value"})]
@@ -92,27 +91,13 @@ class TestToolCallDispatchesTask:
 
         plugin._tools = {"my_tool": my_tool}
 
-        # Capture tasks enqueued by replacing enqueue with a spy
-        enqueued_tasks: list[Task] = []
-        task_plugin = plugin.pm.get_plugin("task")
-        original_enqueue = task_plugin.task_queue.enqueue
-
-        async def spy_enqueue(task: Task) -> None:
-            enqueued_tasks.append(task)
-            # Also enqueue for real so the worker doesn't get confused
-            await original_enqueue(task)
-
-        task_plugin.task_queue.enqueue = spy_enqueue
-
         await plugin.on_message(channel=channel, sender="user", text="hello", trace_id=mint_trace_id())
         await drain(plugin, channel)
 
-        # Phase 3: Agent._dispatch_tool_calls enqueues exactly one Task
-        assert len(enqueued_tasks) == 1
-        task = enqueued_tasks[0]
-        assert task.tool_call_id == "call-001"
-        assert task.description == "tool:my_tool"
-        assert task.channel is channel
+        dispatched = _dispatched(plugin)
+        assert [(c, e.tool_call_id, e.tool_name) for c, e in dispatched] == [
+            (channel, "call-001", "my_tool"),
+        ]
 
 
 # ---------------------------------------------------------------------------
@@ -164,13 +149,13 @@ class TestToolCallResultTriggersContinuation:
 
 
 # ---------------------------------------------------------------------------
-# Test 3: multiple tool calls dispatched as separate Tasks
+# Test 3: multiple tool calls dispatched separately
 # ---------------------------------------------------------------------------
 
 
 class TestMultipleToolCallsDispatched:
     async def test_multiple_tool_calls_dispatched(self, plugin_and_channel):
-        """LLM returns 3 tool calls -> 3 Tasks enqueued."""
+        """LLM returns 3 tool calls -> each is dispatched."""
         plugin, channel, db = plugin_and_channel
 
         async def tool_a(x: str) -> str:
@@ -200,24 +185,13 @@ class TestMultipleToolCallsDispatched:
         plugin._client = mock_client
         plugin._mark_started()
 
-        enqueued_tasks: list[Task] = []
-        task_plugin = plugin.pm.get_plugin("task")
-        original_enqueue = task_plugin.task_queue.enqueue
-
-        async def spy_enqueue(task: Task) -> None:
-            enqueued_tasks.append(task)
-            await original_enqueue(task)
-
-        task_plugin.task_queue.enqueue = spy_enqueue
-
         await plugin.on_message(channel=channel, sender="user", text="do three things", trace_id=mint_trace_id())
         await drain(plugin, channel)
 
-        assert len(enqueued_tasks) == 3
-        call_ids = {t.tool_call_id for t in enqueued_tasks}
-        assert call_ids == {"call-1", "call-2", "call-3"}
-        descriptions = {t.description for t in enqueued_tasks}
-        assert descriptions == {"tool:tool_a", "tool:tool_b", "tool:tool_c"}
+        dispatched = {(e.tool_call_id, e.tool_name) for _c, e in _dispatched(plugin)}
+        assert dispatched == {
+            ("call-1", "tool_a"), ("call-2", "tool_b"), ("call-3", "tool_c"),
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -424,28 +398,18 @@ class TestMaxTurnsExceededSuppressesToolCalls:
         plugin._client = mock_client
         plugin._mark_started()
 
-        enqueued_tasks: list[Task] = []
-        task_plugin = plugin.pm.get_plugin("task")
-        original_enqueue = task_plugin.task_queue.enqueue
-
-        async def spy_enqueue(task: Task) -> None:
-            enqueued_tasks.append(task)
-            await original_enqueue(task)
-
-        task_plugin.task_queue.enqueue = spy_enqueue
-
         try:
             # First turn: user message -> first tool call dispatched
             await plugin.on_message(channel=channel, sender="user", text="go", trace_id=mint_trace_id())
             await drain(plugin, channel)
-            assert len(enqueued_tasks) == 1
+            assert len(_dispatched(plugin)) == 1
 
-            # Task executes and triggers notification
+            # The call runs and its result starts the next turn
             await drain_task_queue(plugin)
             await drain(plugin, channel)
 
-            # Second LLM turn hit max_turns -> no second task, but an OutboundMessage sent
-            assert len(enqueued_tasks) == 1  # still only 1
+            # Second LLM turn hit max_turns -> no second call, but an OutboundMessage sent
+            assert len(_dispatched(plugin)) == 1  # still only 1
             assert sent(plugin.pm, OutboundMessage)
         finally:
             task_plugin = plugin.pm.get_plugin("task")
@@ -628,269 +592,6 @@ class TestToolDispatchToolRaises:
         tool_messages = [m for m in conv.messages if m.get("role") == "tool"]
         assert len(tool_messages) == 1
         assert "error" in tool_messages[0]["content"].lower()
-
-
-# ---------------------------------------------------------------------------
-# Test 11: no TaskPlugin registered -> log error, no crash
-# ---------------------------------------------------------------------------
-
-
-class TestNoTaskQueueLogsError:
-    async def test_no_task_queue_logs_error(self, caplog):
-        """No TaskPlugin registered -> log error and don't crash."""
-        import logging
-
-        db, _reader, _writer = await open_test_store()
-
-        pm = create_plugin_manager()
-        registry = ChannelRegistry(AGENT_DEFAULTS)
-        pm.register(registry, name="registry")
-        pm.ahook.send = AsyncMock()
-        pm.ahook.on_agent_response = AsyncMock()
-        # NOTE: No TaskPlugin registered — pm.get_plugin("task") will return None
-
-        # Register PersistencePlugin with injected in-memory DB
-        persistence = PersistencePlugin(pm)
-        persistence.db, persistence.writer = _reader, _writer
-        persistence._registry = registry
-        pm.register(persistence, name="persistence")
-
-        plugin = Agent(pm)
-        pm.register(plugin, name="agent")
-        pm.add_hookspecs(Agent.hookspecs)
-        plugin._registry = registry
-
-        async def my_tool(x: str) -> str:
-            """A tool."""
-            return "result"
-
-        plugin._tools = {"my_tool": my_tool}
-
-        mock_client = MagicMock()
-        mock_client.chat = AsyncMock(
-            return_value=_make_tool_call_response(
-                [_make_tool_call("call-notq", "my_tool", {"x": "v"})]
-            )
-        )
-        plugin._client = mock_client
-        plugin._mark_started()
-
-        channel = registry.get_or_create("test", "scope_notq")
-
-        # Should not raise even though no TaskPlugin is registered
-        with caplog.at_level(logging.ERROR, logger="corvidae.agent"):
-            await plugin.on_message(channel=channel, sender="user", text="hi", trace_id=mint_trace_id())
-            await drain(plugin, channel)
-
-        # Must log an error about the missing TaskQueue
-        error_records = [r for r in caplog.records if r.levelno >= logging.ERROR]
-        assert any(
-            "task" in r.message.lower() or "queue" in r.message.lower()
-            for r in error_records
-        ), f"Expected error log about missing task queue, got: {[r.message for r in error_records]}"
-        # R5: the line names the channel, the requested tool and the remedy.
-        assert any(
-            channel.id in r.message
-            and "my_tool" in r.message
-            and "`task` plugin" in r.message
-            for r in error_records
-        ), f"ERROR must name channel, tool and remedy, got: {[r.message for r in error_records]}"
-
-        await db.close()
-
-
-class TestNoTaskQueueEmitsToolResult:
-    async def test_no_task_queue_returns_error_tool_result_to_model(self):
-        """Without a TaskQueue the model must still get a tool result, not silence."""
-        db, _reader, _writer = await open_test_store()
-
-        pm = create_plugin_manager()
-        registry = ChannelRegistry(AGENT_DEFAULTS)
-        pm.register(registry, name="registry")
-        pm.ahook.send = AsyncMock()
-        pm.ahook.on_agent_response = AsyncMock()
-        # No TaskPlugin registered on purpose.
-
-        persistence = PersistencePlugin(pm)
-        persistence.db, persistence.writer = _reader, _writer
-        persistence._registry = registry
-        pm.register(persistence, name="persistence")
-
-        plugin = Agent(pm)
-        pm.register(plugin, name="agent")
-        pm.add_hookspecs(Agent.hookspecs)
-        plugin._registry = registry
-
-        async def my_tool(x: str) -> str:
-            """A tool."""
-            return "result"
-
-        plugin._tools = {"my_tool": my_tool}
-
-        mock_client = MagicMock()
-        mock_client.chat = AsyncMock(side_effect=[
-            _make_tool_call_response(
-                [_make_tool_call("call-notq", "my_tool", {"x": "v"})]
-            ),
-            _make_text_response("done"),
-        ])
-        plugin._client = mock_client
-        plugin._mark_started()
-
-        channel = registry.get_or_create("test", "scope_notq")
-
-        await plugin.on_message(channel=channel, sender="user", text="hi", trace_id=mint_trace_id())
-        await drain(plugin, channel)
-
-        # The model saw an error tool result for the call it asked for...
-        tool_messages = [
-            m for m in channel.conversation.messages if m.get("role") == "tool"
-        ]
-        assert tool_messages, "model never received a tool result"
-        assert tool_messages[0]["tool_call_id"] == "call-notq"
-        assert "error" in tool_messages[0]["content"].lower()
-        # ...and the turn completed with a second LLM call.
-        assert mock_client.chat.await_count == 2
-
-        await db.close()
-
-
-# ---------------------------------------------------------------------------
-# #110: no TaskQueue and on_notify raises -> still an error result
-# ---------------------------------------------------------------------------
-
-
-class _RaisingNotifier:
-    """Peer plugin whose on_notify hookimpl always raises."""
-
-    @hookimpl
-    async def on_notify(self, channel, source, text, tool_call_id, annotations):
-        """Fail like a broken peer implementation."""
-        raise RuntimeError("peer on_notify broke")
-
-
-async def _no_queue_setup(
-    calls, peer_first: bool = False, wholesale: bool = False, raiser: bool = True
-):
-    """Build an Agent with no TaskPlugin, scripted LLM replies and a raising
-    on_notify. Returns (plugin, channel, db, mock_client)."""
-    db, _reader, _writer = await open_test_store()
-    pm = create_plugin_manager()
-    registry = ChannelRegistry(AGENT_DEFAULTS)
-    pm.register(registry, name="registry")
-    pm.ahook.send = AsyncMock()
-    pm.ahook.on_agent_response = AsyncMock()
-    persistence = PersistencePlugin(pm)
-    persistence.db, persistence.writer = _reader, _writer
-    persistence._registry = registry
-    pm.register(persistence, name="persistence")
-    if peer_first:
-        # Registration order does not matter: apluggy gathers hookimpls, so the
-        # Agent's on_notify queues the result before the peer's raise lands.
-        pm.register(_RaisingNotifier(), name="raiser")
-    plugin = Agent(pm)
-    pm.register(plugin, name="agent")
-    pm.add_hookspecs(Agent.hookspecs)
-    plugin._registry = registry
-    if raiser and not peer_first and not wholesale:
-        pm.register(_RaisingNotifier(), name="raiser")
-    if wholesale:
-        # Simulates the Agent hookimpl being missing.
-        pm.ahook_raise.on_notify = AsyncMock(side_effect=RuntimeError("no on_notify"))
-
-    async def my_tool(x: str) -> str:
-        """A tool."""
-        return "result"
-
-    plugin._tools = {"my_tool": my_tool}
-    mock_client = MagicMock()
-    mock_client.chat = AsyncMock(side_effect=[
-        _make_tool_call_response(calls),
-        _make_text_response("done"),
-    ])
-    plugin._client = mock_client
-    plugin._mark_started()
-    channel = registry.get_or_create("test", "scope_notq")
-    return plugin, channel, db, mock_client
-
-
-class TestNoTaskQueueRaisingOnNotify:
-    @pytest.mark.parametrize("mode", ["peer", "wholesale"])
-    async def test_raising_on_notify_still_delivers_error(self, caplog, mode):
-        """R1/R3: a raising on_notify falls back to deliver_tool_error."""
-        import logging
-
-        plugin, channel, db, client = await _no_queue_setup(
-            [_make_tool_call("call-notq", "my_tool", {"x": "v"})],
-            wholesale=(mode == "wholesale"),
-        )
-        with caplog.at_level(logging.WARNING, logger="corvidae.agent"):
-            await plugin.on_message(channel=channel, sender="user", text="hi", trace_id=mint_trace_id())
-            await drain(plugin, channel)
-
-        tool_msgs = [m for m in client.chat.await_args_list[1].args[0] if m.get("role") == "tool"]
-        assert [m["tool_call_id"] for m in tool_msgs] == ["call-notq"]
-        assert "my_tool" in tool_msgs[0]["content"]
-        assert "task queue is unavailable" in tool_msgs[0]["content"]
-        assert channel.pending_tool_call_ids == set()
-        assert client.chat.await_count == 2
-        warns = [
-            r for r in caplog.records
-            if r.levelno == logging.WARNING
-            and channel.id in r.message and "call-notq" in r.message
-        ]
-        assert warns and all(r.exc_info for r in warns)
-        await db.close()
-
-    async def test_batch_failure_does_not_stop_other_calls(self, caplog):
-        """R4: both calls get a result and both failures are logged."""
-        import logging
-
-        plugin, channel, db, client = await _no_queue_setup(
-            [
-                _make_tool_call("call-a", "my_tool", {"x": "1"}),
-                _make_tool_call("call-b", "my_tool", {"x": "2"}),
-            ],
-            wholesale=True,
-        )
-        with caplog.at_level(logging.WARNING, logger="corvidae.agent"):
-            await plugin.on_message(channel=channel, sender="user", text="hi", trace_id=mint_trace_id())
-            await drain(plugin, channel)
-
-        tool_msgs = [m for m in client.chat.await_args_list[1].args[0] if m.get("role") == "tool"]
-        assert sorted(m["tool_call_id"] for m in tool_msgs) == ["call-a", "call-b"]
-        for cid in ("call-a", "call-b"):
-            assert any(
-                r.levelno == logging.WARNING and cid in r.message and r.exc_info
-                for r in caplog.records
-            )
-        await db.close()
-
-    async def test_peer_raising_after_agent_queued_gives_one_result(self):
-        """R2: no second result when Agent.on_notify already queued one."""
-        plugin, channel, db, client = await _no_queue_setup(
-            [_make_tool_call("call-notq", "my_tool", {"x": "v"})],
-            peer_first=True,
-        )
-        await plugin.on_message(channel=channel, sender="user", text="hi", trace_id=mint_trace_id())
-        await drain(plugin, channel)
-
-        tool_msgs = [m for m in channel.conversation.messages if m.get("role") == "tool"]
-        assert [m["tool_call_id"] for m in tool_msgs] == ["call-notq"]
-        assert client.chat.await_count == 2
-        await db.close()
-
-    async def test_deliver_tool_error_unused_when_on_notify_succeeds(self):
-        """R2: the fallback is not called on the healthy path."""
-        plugin, channel, db, client = await _no_queue_setup(
-            [_make_tool_call("call-notq", "my_tool", {"x": "v"})],
-            raiser=False,
-        )
-        plugin.deliver_tool_error = AsyncMock(wraps=plugin.deliver_tool_error)
-        await plugin.on_message(channel=channel, sender="user", text="hi", trace_id=mint_trace_id())
-        await drain(plugin, channel)
-        plugin.deliver_tool_error.assert_not_awaited()
-        await db.close()
 
 
 # ---------------------------------------------------------------------------

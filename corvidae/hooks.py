@@ -1109,7 +1109,7 @@ class AgentSpec:
                 or None.
             annotations: The annotations dict; producers of notifications
                 may stamp keys into it through ``on_notify``, and the dict
-                travels with the trace id through task cycles.
+                travels with the trace id through tool calls and tasks.
             logprobs: The response's logprobs envelope, or None.
 
         Note:
@@ -1201,8 +1201,8 @@ class AgentSpec:
         implementation that raises is logged and treated as no opinion.
 
         Never offered: the result of work already started (a task completion
-        notification, a deferred tool result) and the Task that carries an
-        ordinary tool call. Those are never refused.
+        notification, a deferred tool result) and an ordinary tool call. Those
+        are never refused.
 
         A refusal becomes the starting tool's result,
         ``Not started: <limit> reached -- <remedy>``, and is logged at
@@ -1808,7 +1808,7 @@ class AgentSpec:
             trace_id: The current turn's trace id, or None.
             annotations: The annotations dict; producers of notifications
                 may stamp keys into it through ``on_notify``, and the dict
-                travels with the trace id through task cycles.
+                travels with the trace id through tool calls and tasks.
         """
 
     @hookspec
@@ -1842,9 +1842,10 @@ class AgentSpec:
         The loop checks every ``daemon.idle_interval`` seconds (default 30).
         When no channel has an item queued or in flight, it fires this hook
         and awaits every implementation before it starts waiting for the
-        next tick. Tool calls and subagent tasks may still be running when
+        next tick. Tool calls and background tasks may still be running when
         it fires: an implementation that must not act while they run checks
-        for itself (``Agent.waiting_work()`` counts running tasks). Work can
+        for itself (``Agent.waiting_work()`` counts the loop's queued items and
+        tool calls, not background tasks). Work can
         arrive as soon as the hook is dispatched, so an implementation that
         acts after an ``await`` and must not act while work waits re-checks
         the same way.

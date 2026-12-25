@@ -214,7 +214,7 @@ Text that reaches a channel without being a message or a tool result (a late che
 
 The cognition `funnel` plugin is the admission policy: it implements `transform_held_admission` and nothing else on the hold path. Per batch, in the order offered, it applies `funnel.ingest_ttl` (a batch with no origin older than the TTL on the kernel clock is dropped whole), dedupes against the window's CONTEXT (by key for a keyed batch, within rows framed for the same source; by whole text otherwise) and spends the per-source budget and window cap, dropping an entry that can never fit with a WARNING. Entries it admits from an earlier batch of the same source in the same call count as already in the window. A budget skip on a `once` batch is a drop and on a pushed batch it is left unlisted, so the entry stays held. See [cognition.md](cognition.md#funnelplugin-packagescorvidae-cognitioncorvidae_cognitionfunnelpy).
 
-The funnel also registers `ponder()`, a bounded wait (5 s) for recall already in flight. It adds no kernel code. A tool call is a Task whose result comes back through `on_notify` with a `tool_call_id`, and the agent loop already holds the next LLM call until the channel's `pending_tool_call_ids` empties, so a tool that simply waits delays the next assistant turn (the channel has no queued item meanwhile, so `on_idle` still fires). What it waits on is `held.in_flight(channel.id)`: the `before_held_compose` implementations that had not answered when the turn's gather ended. The gather runs before the model call, so those are the recall in flight for the turn the agent is acting in (a message that arrives during the wait gets its own turn and gather; the tool does not follow it). It returns at once when none is running or one already landed with entries, and otherwise waits with `asyncio.wait` (which does not cancel the recalls) for the first to bring entries or for all to settle. Push arrivals (`hold`, `hold_and_wake`) are not waited on. It admits nothing: the next turn does.
+The funnel also registers `ponder()`, a bounded wait (5 s) for recall already in flight. It adds no kernel code. A tool call is a task the loop runs, and its result is queued on the channel with the call's `tool_call_id`, and the agent loop already holds the next LLM call until the channel's `pending_tool_call_ids` empties, so a tool that simply waits delays the next assistant turn (the channel has no queued item meanwhile, so `on_idle` still fires). What it waits on is `held.in_flight(channel.id)`: the `before_held_compose` implementations that had not answered when the turn's gather ended. The gather runs before the model call, so those are the recall in flight for the turn the agent is acting in (a message that arrives during the wait gets its own turn and gather; the tool does not follow it). It returns at once when none is running or one already landed with entries, and otherwise waits with `asyncio.wait` (which does not cancel the recalls) for the first to bring entries or for all to settle. Push arrivals (`hold`, `hold_and_wake`) are not waited on. It admits nothing: the next turn does.
 
 ### Broadcast dispatch and result resolution
 
@@ -275,7 +275,7 @@ owner's plugin name after the prefix.
 | `on_start` | broadcast | daemon startup, after config load |
 | `on_stop` | broadcast | SIGINT/SIGTERM |
 | `on_message` | broadcast | inbound message from any transport; the transport mints and passes `trace_id` (required, no default) |
-| `send` | broadcast (imperative) | outbound delivery. `Agent` sends `OutboundMessage` (replies, error text), `OutboundThinking` (when the LLM response carries `reasoning_content`, or tool-turn text under `tool_turn_text: reasoning`), `OutboundProgress` (the text of a dispatching tool-call turn, under `tool_turn_text: progress`) and `OutboundToolStatus` (tool call dispatched); `TaskPlugin` sends `OutboundToolStatus` on completion. Transports receive it through `TransportPlugin.send`, which filters by `owns(channel)` and dispatches by event type |
+| `send` | broadcast (imperative) | outbound delivery. `Agent` sends `OutboundMessage` (replies, error text), `OutboundThinking` (when the LLM response carries `reasoning_content`, or tool-turn text under `tool_turn_text: reasoning`), `OutboundProgress` (the text of a dispatching tool-call turn, under `tool_turn_text: progress`) and `OutboundToolStatus` (a tool call dispatched and completed). Transports receive it through `TransportPlugin.send`, which filters by `owns(channel)` and dispatches by event type |
 | `register_tools` | broadcast (sync) | startup tool collection |
 | `register_llm_stages` | broadcast (sync, imperative) | `LLMPlugin.on_start`, once, before it creates clients: plugins add `stages[name] = kind` (`chat` or `embedding`) for each model-calling stage they own |
 | `on_agent_response` | broadcast | after agent loop produces a text response, including a final the gate vetoed (or an empty one): the assistant row is already in the window, tagged `UNSENT` when not sent (`final_was_unsent`), and the transport send comes after. Discord, Signal, Zulip, ACP and CLI implement it to release per-turn state for an unsent final; `SilencePlugin` records declines; `MemoryPlugin` runs its turn consolidation trigger from it, awaiting nothing, since the send waits on the hook |
@@ -615,7 +615,9 @@ importance prior's rubric call — which `consolidation` makes when a reply gave
 no usable `importance` — adds `mode="rubric"`, so its row is not read as a
 legacy consolidation row with a NULL mode (#929); the mode lands in
 `usage_log.mode`. Contextvars snapshot at `asyncio.create_task`
-time and TaskQueue workers are created once at startup, so `Task`
+time. The loop creates each tool call's task inside the turn, so the call
+carries the turn's attribution. TaskQueue workers are created once at
+startup, so `Task`
 captures `contextvars.copy_context()` at creation and the worker runs
 `task.work()` inside that context via
 `asyncio.create_task(task.work(), context=task.ctx)`.
@@ -894,7 +896,7 @@ system-injected, not LLM-supplied).
 class ToolContext:
     channel: Channel | None
     tool_call_id: str
-    task_queue: TaskQueue | None
+    task_queue: TaskQueue | None   # the `task` plugin's queue; None when `task` is not registered
 ```
 
 Tools that don't declare `_ctx` work without modification.
@@ -941,7 +943,7 @@ go together (PRD §3.5.3), for the global list too.
   refreshed dict, so a removed tool is refused as unknown. A fork neither
   refreshes nor writes the view: it sends the window's view as it stands
   until the channel's next turn rebuilds it.
-- **Dispatch enforces.** Each tool task checks the name against
+- **Dispatch enforces.** Each tool call checks the name against
   `disabled_on(channel)` when it runs. That is the conversation view's set
   plus the live `Channel.disabled_tools`. A disabled call returns
   `refusal_message` as the tool result (naming the tool, channel and every
@@ -1308,7 +1310,7 @@ A test scans the daemon's modules for any other `sqlite3.connect` or
 ## Agent
 
 `agent.py` — the central plugin. Implements `on_start`, `on_message`,
-`on_notify`, `on_stop`. Declares `depends_on = {"registry", "task", "llm", "tools"}`
+`on_notify`, `on_stop`. Declares `depends_on = {"registry", "llm", "tools", "clock"}`
 so `validate_dependencies(pm)` verifies those dependencies are registered at startup.
 Retrieves `ChannelRegistry` during `on_start` via
 `get_dependency(pm, "registry", ChannelRegistry)` from `hooks.py`.
@@ -1357,25 +1359,27 @@ ID with zero entries omitted.
 
 - `Agent.waiting_work()` counts, per channel, the items on its `SerialQueue`
   (queued, plus the item in flight, plus any item a coalesced turn absorbed
-  that is still unanswered; see `SerialQueue.pending_items`) and the
-  `TaskQueue` tasks, queued or running, whose `Task.channel` is that channel
-  (`TaskQueue.pending_by_channel`). A subagent or `fork_self` run stays on the TaskQueue
-  until it finishes, so fan-out from one turn is visible even though its
-  result can never be refused. The task that carries the starting tool's own
-  call is running on the TaskQueue when the tool offers its work, so it
-  counts: for `subagent`, `fork_self` and `notify_other_channel` the effective
-  ceiling of a `max_waiting` check is at most `max_waiting - 1` (the
-  response's other tool calls count too). `LimitsPlugin` subtracts
-  `waiting_messages()` before comparing, so messages from users never
-  count toward the ceiling (#1052).
+  that is still unanswered; see `SerialQueue.pending_items`) and the tool
+  calls the loop holds for that channel, running or waiting for a slot
+  (`Agent._calls`). A call counts until its task ends.
+  It does not count background tasks. A subagent or `fork_self` run stays on
+  the TaskQueue until it finishes, and `TaskQueue.pending_by_channel` reports
+  it, so fan-out from one turn is visible to whoever reads that count:
+  `LimitsPlugin` and the heartbeat do, when `task` is loaded. The call that
+  starts that work is one of the loop's calls and is running when the tool
+  offers its work, so it counts: for `subagent`, `fork_self` and
+  `notify_other_channel` the effective ceiling of a `max_waiting` check is at
+  most `max_waiting - 1` (the response's other tool calls count too).
+  `LimitsPlugin` subtracts `waiting_messages()` before comparing, so messages
+  from users never count toward the ceiling (#1052).
 - `Agent.waiting_messages()` counts USER items only (transport messages;
   notifications and tool results never count, and a turn retry counts once
   it is re-queued, not while it waits on its timer), from the same
   `pending_items()`. It exists because only the Agent knows item roles;
   `LimitsPlugin` uses it for the per-channel inbound cap.
 
-Known undercounts: a result in transit between a task finishing and its
-`on_notify` enqueue is on neither the TaskQueue nor the channel queue, and a
+Known undercounts: a background result in transit between a task finishing
+and its `on_notify` enqueue is on neither the TaskQueue nor the channel queue, and a
 turn retry waiting on a timer is not an item. Both are brief, and both err
 toward admitting.
 
@@ -1564,7 +1568,7 @@ that trace.
       increment counter, send the intermediate text (under
       `tool_turn_text: progress`) as `OutboundProgress`
       unless `should_send_response(emission="progress")` vetoes it (then
-      a marker is appended instead), dispatch tool calls as Tasks, return
+      a marker is appended instead), start the tool calls, return
       without sending a response
     - **Tool calls, at limit**: suppresses tool dispatch. Uses the display
       text step 8b resolved (`MAX_TURNS_FALLBACK_MESSAGE` as fallback),
@@ -1701,7 +1705,7 @@ when a channel is set. The check runs before the call's `asyncio.timeout`
 scope, so time spent checking never counts against `tools.call_timeout`.
 
 - **One check, every path.** `Agent.check_tool_call` is the only `ToolCheck`.
-  `_dispatch_tool_calls` passes it with the turn's trace id. `SubagentPlugin`
+  `_run_call` passes it with the turn's trace id. `SubagentPlugin`
   (reaching the Agent through `pm.get_plugin("agent")`) and `ForkToolPlugin`
   pass it to `run_agent_loop`, which offers each call with the trace from the
   current attribution: the starting turn's, since `set_attribution` merges.
@@ -1791,8 +1795,8 @@ the sender). The starting turn's `trace_id` and `annotations` ride along.
 
 **Never offered:** the result of work already started. A task completion
 notification (`TaskPlugin._on_task_complete` through `on_notify`), a deferred
-tool result and the Task that carries an ordinary tool call do not pass
-through the seam and cannot be refused, so a refusal never strands work that
+tool result and an ordinary tool call do not pass through the seam and
+cannot be refused, so a refusal never strands work that
 was already accepted.
 
 A refusal is the starting tool's result, `Not started: <limit> reached —
@@ -1805,13 +1809,20 @@ five hook parameters are required (no defaults; see the arg-binding guard).
 ### Tool call dispatch
 
 `_dispatch_tool_calls` records all tool call IDs in
-`channel.pending_tool_call_ids`, then creates a `Task` for each tool call
-and enqueues it on the `TaskQueue` (accessed via
-`getattr(pm.get_plugin("task"), "task_queue", None)`). Each task's `work`
-closure calls `dispatch_tool_call()` from `tool.py`, which handles JSON
-parsing, unknown-tool detection, invocation, error wrapping, logging, and
-the `transform_tool_result` hook. The closure returns `result.content`; the
-TaskPlugin delivers it via `on_notify`.
+`channel.pending_tool_call_ids`, sends a `dispatched` status for each call and
+starts one asyncio task for it (`Agent._run_call`), held in `Agent._calls`
+until it ends. The turn ends while the calls run. A call task copies the
+turn's context, so the tool sees the asking turn's channel, trace and
+annotations. It first waits for a slot of `Agent._call_slots`, a semaphore
+sized by `daemon.max_concurrent_tool_calls` (default 4), one for all channels;
+a call over the bound waits and is never refused. The slot is held until the
+result is on the channel's queue. The call then runs: a tool disabled on the
+channel gets `refusal_message`; any other goes to `dispatch_tool_call()` from
+`tool.py`, which handles JSON parsing, unknown-tool detection, invocation,
+error wrapping, logging, and the `transform_tool_result` hook. The call task
+sends the `completed` status, builds the queue item (the offer below), and
+puts it on the channel's `SerialQueue`. The loop's own results do not go
+through `on_notify`. The loop depends on no `task` plugin to run a call.
 
 **Call bound.** `dispatch_tool_call` wraps the invocation (`backend.run` or
 `execute_tool_call`, not the hook) in `asyncio.timeout`, using a
@@ -1822,59 +1833,59 @@ an `own_timeout` (a number or zero-argument callable on the registered
 callable, read at each dispatch) that is not longer: `shell`, `web_fetch` and
 MCP tools declare theirs. On expiry the tool is cancelled and the result is
 `Error: tool '<name>' timed out after <n>s` (flagged as an error), so the
-turn continues and the task worker is freed; `transform_tool_result` still
+turn continues and the call's slot is freed; `transform_tool_result` still
 fires. One `WARNING` names the tool, channel, call id and bound. A tool that
 swallows the cancellation has its late result discarded and a second kind of
 `WARNING` says so. A tool's own `TimeoutError` before the deadline is an
 ordinary failure. An unreadable `own_timeout` falls back to the outer bound
 with one `WARNING` per tool per process.
 
-`TaskPlugin` is declared in `Agent.depends_on`. Without a task queue,
-tool dispatch logs an error naming the channel and the requested tools (with
-the remedy: the `task` plugin is registered, since startup requires it, but
-has no queue, so check that `TaskPlugin.on_start` ran and that the plugin
-registered as `task` is `TaskPlugin`) and sends an error result for each call
-through `on_notify`. If that broadcast raises for a call, dispatch logs a
-WARNING with the channel, tool call id and tool name, and falls back to
-`Agent.deliver_tool_error` (#110). One call's failure does not stop the rest
-of the batch.
+If an exception leaves `dispatch_tool_call` (a call whose `arguments` is not
+a string, or a `transform_tool_result` implementation that raises), the call
+task logs a WARNING with the traceback, naming the tool, call id and channel,
+and the result is `Error: tool '<name>' did not return a result; it may have
+run, so check its effects before retrying`.
 
-Closure capture uses default argument binding to avoid the
-loop-variable capture bug.
+A tool that starts background work through `_ctx.task_queue` gets the queue of
+the plugin registered as `task`, which `dispatch_tool_call` looks up when
+its caller passes a plugin manager and no queue; it is None when `task` is not
+registered. `subagent` and `fork_self` declare `task` in `depends_on`, so
+disabling `task` stops startup unless they are disabled too, as are
+`appraisal` and `critique`.
+
+At shutdown `Agent.on_stop` stops the channel queues' consumers, then
+cancels every call in `_calls` and waits for them to end. A call cancelled
+at shutdown leaves no result row, so after a restart its call reads as not
+completed (`TOOL_RESULT_ABANDONED`).
 
 ### Notification-driven continuation
 
-When a tool task completes, `TaskPlugin` fires `on_notify` with the
-result and `tool_call_id`. `Agent.on_notify` enqueues a
-notification `QueueItem`. The next `_process_queue_item` call uses
-`_build_conversation_message` to format it as a `role: "tool"` message
-(if `tool_call_id` is set) or a system message, appends it to
-conversation, and calls `_run_turn` again. The system message is stored
-as such and sent as `agent.mid_conversation_system_role` (see
-`build_prompt` above).
+The next `_process_queue_item` call uses `_build_conversation_message` to
+format a queued result as a `role: "tool"` message (if `tool_call_id` is set)
+or a system message, appends it to conversation, and calls `_run_turn` again.
+The system message is stored as such and sent as
+`agent.mid_conversation_system_role` (see `build_prompt` above).
 
-If the `on_notify` broadcast raises, `TaskPlugin` logs a WARNING with the
-channel, task id and tool call id and, for a tool task, calls
-`Agent.deliver_tool_error`, which queues an error `role: "tool"` result
-straight onto the channel's serial queue. Without it the id would stay in
-`pending_tool_call_ids` and the tool cycle would never finish (#173). The
-call (`pm.ahook_raise`) runs every hookimpl to completion and then raises
-the first failure, so a third-party hookimpl's raise arrives after
-`Agent.on_notify` already queued the real result.
-The Agent therefore records each queued tool result as
-`(channel_id, tool_call_id)` in `_queued_tool_results` until the item is
-processed (dropped in the same step that discards the id from
-`pending_tool_call_ids`), and `deliver_tool_error` queues nothing if the
-result is already queued or no longer pending. It builds the item, and so
+A plugin that delivers a call's result late (corvidae-restart, after a
+restart) fires `on_notify` with the result and `tool_call_id`, and
+`Agent.on_notify` enqueues a notification `QueueItem`. If that broadcast
+raises, the plugin calls `Agent.deliver_tool_error`, which queues an error
+`role: "tool"` result straight onto the channel's serial queue. Without it the
+id would stay in `pending_tool_call_ids` and the tool cycle would never finish
+(#173). The call (`pm.ahook_raise`) runs every hookimpl to completion and then
+raises the first failure, so a third-party hookimpl's raise arrives after
+`Agent.on_notify` already queued the real result. The Agent therefore records
+each result queued through `on_notify` as `(channel_id, tool_call_id)` in
+`_queued_tool_results` until the item is processed (dropped in the same step
+that discards the id from `pending_tool_call_ids`), and `deliver_tool_error`
+queues nothing if the result is already queued. It builds the item, and so
 makes the offer below, before it checks; an item a check refuses is dropped.
-The model never sees two results for one call. A task lost before it
-reaches `_on_task_complete` is not covered. The no-task-queue path in
-`_dispatch_tool_calls` uses the same fallback and guards.
 
 #### The offer, `on_agent_notify_received`
 
 The loop builds one queue item for every tool result and every notification
-(`Agent.on_notify` and `Agent.deliver_tool_error` share the builder) and
+(`Agent._run_call`, `Agent.on_notify` and `Agent.deliver_tool_error` share
+the builder) and
 offers it to the `agent` plugin's hook `on_agent_notify_received(channel,
 text, tool_call_id, tool_name, arguments)` before the item is queued. The item
 carries the text and the record of what the kernel observed; the hook lets a
@@ -1972,10 +1983,10 @@ row's role:
   answer to the offer, not something the loop observed;
 - tool result: the cut fields above when `spill` cut it (see [Tool
   results](#tool-results)); `tool` and `target`, the dispatched call's name and the first
-  argument naming another registered channel, set by `on_notify` with a
-  `tool_call_id` and by `deliver_tool_error` (the name from the dispatch
-  record when there is one, else the call's row; the target from the call's
-  row in the window); and `untrusted`, True when the tool declared its
+  argument naming another registered channel, set for any item with a
+  `tool_call_id`: the loop's own results, `on_notify` and `deliver_tool_error`
+  (the name from the dispatch record when there is one, else the call's row;
+  the target from the call's row in the window); and `untrusted`, True when the tool declared its
   output untrusted as of dispatch (see [Untrusted tool
   results](#untrusted-tool-results)), otherwise absent; and, on a result
   that read a spill file back, `spill_source`, the source recorded when the
@@ -2084,7 +2095,7 @@ whatever their senders wrote; #648). A tool nobody declares is unfenced.
 The declaration is evaluated when the call is dispatched, not when the
 result arrives. `_dispatch_tool_calls` writes `Agent._dispatched_calls`,
 `(channel id, call id)` -> `(tool name, untrusted)`, for every call before
-the task is enqueued (and before the no-task-queue path's `on_notify`).
+the call's task starts.
 Two things make the record necessary. Compaction can drop the call row
 while the tool runs (a user message can interleave and trigger it), so
 the window no longer names the call when the result arrives; and a registry
@@ -2092,9 +2103,9 @@ change between dispatch and result (an MCP server dropping, a rebuild) must
 not unfence a call that was declared when dispatched. `_tool_result_metadata`
 takes the name and `untrusted` from the record, then the window's call row
 for `target`; with the call row gone it returns the record's name, `untrusted`
-and no target. The record is removed in `_process_queue_item` where the
-`_queued_tool_results` entry is discarded, after `on_notify` computed the
-metadata. A repeat delivery enqueued after the first result for its id has
+and no target. The record is removed in `_process_queue_item` in the step that discards the
+result's id from `pending_tool_call_ids`, after the item's metadata was
+computed. A repeat delivery enqueued after the first result for its id has
 been processed, or one for a call the previous process dispatched (the restart
 plugin's result after a restart), finds no record: its name comes from the
 window and it is not stamped, so the rule is one: declared at dispatch, or not
@@ -2192,24 +2203,23 @@ can_read=...)` and answers with the first `max_result_chars` characters and
 the returned `Cut`'s values; the loop stores both on the row's `ItemMetadata`.
 The source is `tool result (<tool name>)`, or `tool result` when the loop
 could not name the tool. `spill` reads the cap from the tool collection each time it is
-handed a tool result and keeps no copy. Every tool result is offered, so task results, the
-no-task-queue error path and results a plugin delivers late are cut alike.
+handed a tool result and keeps no copy. Every tool result is offered, so a tool's output, its error text and results a
+plugin delivers late are cut alike.
 `cut` writes the file only when `can_read`, and returns the same
 pointer / "not saved" / plain cut the per-channel rows of `notify` get.
 With no `"spill"` plugin registered (a bare plugin manager, not the
 Runtime), no one answers and the result enters whole.
 
 `on_notify` listeners other than the Agent, and `transform_tool_result`,
-see the whole result, since both run before the cut. The text delivered is
-the task's `[Task <id>] <result>`, so the prefix counts toward the cap and is
-in the file.
+see the whole result, since `transform_tool_result` runs before the cut. The text offered is the
+tool's own, so the cap counts the tool's characters only and a spill file
+holds the tool's text.
 
-A task that answers no tool call has no `tool_call_id`, so `spill`'s offer
+A background task's result has no `tool_call_id`, so `spill`'s offer
 implementation does not cut it. The background tasks of `subagent` and `fork_self` are such tasks: the
 call is answered by the confirmation the tool returns, so the final report
-is a result with no call to answer. The Agent's own tool dispatch passes its
-call's id, `task_pipeline` runs inline inside its own call, and the cognition
-plugins' tasks are `deliver=False`. A plugin outside the tree that enqueues
+is a result with no call to answer. `task_pipeline` runs inline inside its
+own call, and the cognition plugins' tasks are `deliver=False`. A plugin outside the tree that enqueues
 `Task(work, channel)` with the defaults takes the same path.
 `TaskPlugin._on_task_complete` cuts such a result as the plugin that sends the
 notification (#744, PRD §3.3.11): it calls `spill.notify([channel],
@@ -2494,7 +2504,8 @@ The hook carries nothing. Each implementation decides for itself whether to
 act, from its own records and the time of the last logged message
 (`message_log`). Work can arrive as soon as the hook is dispatched, so an
 implementation that acts after an `await` and must not act while work waits
-re-checks with `Agent.waiting_work()`. A slow implementation delays the next
+re-checks with `Agent.waiting_work()`, which counts channel-queue items and tool
+calls, not background tasks. A slow implementation delays the next
 tick for every plugin, so long work runs in a task of the plugin's own.
 Upkeep (consolidation, retention, cache warming, index reconcile) never
 starts a turn or enqueues anything. The one agency implementation,
@@ -3102,7 +3113,9 @@ compaction fidelity) are benchmarks, not gates.
 
 ## Task System
 
-`task.py` — general-purpose async work dispatch.
+`task.py` — async dispatch of background work: `subagent` and `fork_self`
+runs, and the silent tasks of appraisal and critique. The agent loop runs tool
+calls itself (see [Tool call dispatch](#tool-call-dispatch)).
 
 **Task** — an async callable with delivery context:
 
@@ -3113,7 +3126,6 @@ class Task:
     channel: Channel
     task_id: str           # auto-generated 12-char hex
     created_at: float
-    tool_call_id: str | None = None
     description: str = ""
 ```
 
@@ -3126,7 +3138,7 @@ Tracks active tasks and completed results (bounded deque, last 100).
 `is_idle` property returns `True` when the queue has no pending items
 and no tasks are currently executing. `pending_by_channel()` returns the
 count of queued plus running tasks per `Task.channel.id`, read synchronously
-(it feeds `Agent.waiting_work`).
+(`limits` and the heartbeat read it beside `Agent.waiting_work()`).
 
 **TaskPlugin** — hookimpl that owns the TaskQueue. Reads
 `daemon.max_task_workers` from config (default 4) to set concurrency,
@@ -3134,8 +3146,7 @@ count of queued plus running tasks per `Task.channel.id`, read synchronously
 history bound, and `daemon.task_results_path` (unset by default) to enable
 JSONL result persistence. Starts/stops the worker on lifecycle hooks.
 Registers the `task_status` and `task_result` tools. On task completion,
-persists a JSONL record (when enabled) and fires `on_notify`; a result with
-no `tool_call_id` over `tools.max_result_chars` goes through the spill service
+persists a JSONL record (when enabled) and fires `on_notify`; a result over `tools.max_result_chars` goes through the spill service
 first (#744). Work-level cancellation falls through to that same tail, so a
 cancelled task still gets a terminal record and an `on_notify` of
 `Task <id> cancelled.` (#504-2). Delivery during shutdown is best-effort: the
@@ -3666,7 +3677,7 @@ if the task queue or channel context is unavailable.
 
 ### How it works
 
-Declares `depends_on = {"llm", "tools"}`.
+Declares `depends_on = {"llm", "tools", "task"}`.
 
 1. At tool-call time (not `on_start`), retrieves `ToolCollectionPlugin` via
    `get_dependency(self.pm, "tools", ToolCollectionPlugin)` and reads
@@ -3679,7 +3690,7 @@ Declares `depends_on = {"llm", "tools"}`.
    `work` coroutine that calls `run_agent_loop` with `channel` and `task_queue`
    from `_ctx` (enabling the subagent to enqueue nested tasks), then strips
    thinking from the result.
-5. Wraps `work` in a `Task` with no `tool_call_id` and enqueues it on
+5. Wraps `work` in a `Task` and enqueues it on
    `ctx.task_queue`. The confirmation the tool returns is the call's one
    result.
 6. Returns the confirmation immediately. When the background task finishes,
@@ -4447,9 +4458,8 @@ before it is rare, and persisting a message reference needs the kernel work
 tracked in #777. A turn with no entry (a reminder or heartbeat turn, a turn on
 another transport's channel, an evicted or pre-restart trace, an envelope whose
 timestamp was missing or not an `int`) gets an error saying there is no message
-to react to and suggesting a text reply; nothing is sent. A result a background
-task returns inherits the trace of the message that started it, so it reacts to
-that message. The local emoji check is non-empty and at most 16 code points;
+to react to and suggesting a text reply; nothing is sent. The local emoji check
+is non-empty and at most 16 code points;
 whether it is a real emoji is signal-cli's call, and its rejection text comes
 back in the tool's error. Any failure (daemon not connected, daemon rejection)
 is logged at WARNING with the traceback and returned as a "Could not react" or "Could not remove reaction"
@@ -4958,8 +4968,8 @@ progress or thinking drops that frame of the assistant row it follows
 ([The output gate](#the-output-gate)); assistant rows give `thinking` (from
 `reasoning_content`), then `progress` or `message` (text through
 `strip_thinking`), then a `dispatched` chip per tool call; tool rows give a
-`completed` chip, named via the call id, with task.py's `[Task <id>] `
-prefix removed. History favors duplicates over losses: a reply persisted
+`completed` chip, named via the call id, with the `[Task <id>] `
+prefix that older rows carry removed. History favors duplicates over losses: a reply persisted
 just before the read and broadcast while buffering can show twice until
 the next reload. The 200-row window counts rows that render as nothing
 (`context`), so visible history can be shorter. Without the persistence
@@ -5802,7 +5812,7 @@ WARNING for an impl of a hook owned by an absent optional dependency.
 ### Current dependency graph
 
 ```
-Agent               → "registry", "task", "llm", "tools", "clock"
+Agent               → "registry", "llm", "tools", "clock"
 HeldContext         → "registry", "spill", "clock"; optional "agent"
 NotificationSpill   → "clock", "tools"; optional "agent", "persistence"  (kernel object, registered as "spill")
 ShellToolPlugin     → (none)
@@ -5813,8 +5823,8 @@ CLIPlugin           → "registry"    (ChannelRegistry)
 IRCPlugin           → "registry"    (ChannelRegistry)
 WebPlugin           → "registry"    (ChannelRegistry); looks up "agent" and "persistence" lazily
 AcpPlugin           → "registry"    (ChannelRegistry)
-SubagentPlugin      → "llm", "tools"
-ForkToolPlugin      → "llm", "tools", "agent"
+SubagentPlugin      → "llm", "tools", "task"
+ForkToolPlugin      → "llm", "tools", "agent", "task"
 McpClientPlugin     → "clock"       (background reconnect loop)
 ForkPlugin          → "agent", "llm", "tools", "registry"
 CompactionPlugin    → "llm", "fork", "agent"
@@ -5826,7 +5836,7 @@ TracePlugin         → none; optional "outcome_log" (startup warning only)     
 OutcomeLogPlugin    → "persistence", "trace"                                      (cognition extra)
 AppraisalPlugin     → "persistence", "trace", "task", "held", "fork"  (cognition extra)
 SilencePlugin       → "trace"; declines are reported through it                  (cognition extra)
-HeartbeatPlugin     → "registry", "clock", "agent"; optional "persistence" (without it: ERROR, never beats); no hard dependency on "memory"  (cognition extra)
+HeartbeatPlugin     → "registry", "clock", "agent"; optional "persistence" (without it: ERROR, never beats), optional "task" (its queued and running tasks keep the beat off); no hard dependency on "memory"  (cognition extra)
 CacheWarmPlugin     → "clock", "llm", "tools", "agent"; optional "persistence" (without it: ERROR, inert)  (cognition extra)
 UsageLogPlugin      → "persistence"
 SchedulerPlugin     → "registry", "persistence", "clock"
@@ -5928,7 +5938,7 @@ packages/corvidae-cognition/   # the cognition extra (docs/cognition.md)
 ## Known Risks
 
 **Tool result ordering.** When the LLM requests multiple tool calls,
-results arrive independently as task completions. Tool results are
+results arrive independently as each call finishes. Tool results are
 batched via `channel.pending_tool_call_ids`: each result is appended
 to the conversation as it arrives, but the LLM call is deferred until
 the last pending result clears the set. This means the LLM sees all

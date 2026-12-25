@@ -1,5 +1,6 @@
 """Shared async helper functions for integration tests."""
 
+import asyncio
 import contextlib
 
 import logging
@@ -196,8 +197,11 @@ async def drain(plugin, channel):
 
 
 async def drain_task_queue(plugin):
-    """Wait for the task queue's ``join()``. ``TaskQueue._run_one_worker``
-    says when a task is marked done."""
+    """Wait until every tool call the agent dispatched so far has its result on
+    its channel's queue, then for the task queue's ``join()``, which
+    ``TaskQueue._run_one_worker`` completes when a background task is done."""
+    if plugin._calls:
+        await asyncio.wait(list(plugin._calls))
     task_plugin = plugin.pm.get_plugin("task")
     if task_plugin and task_plugin.task_queue:
         await task_plugin.task_queue.queue.join()

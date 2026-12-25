@@ -373,7 +373,6 @@ async def test_burst_during_tool_cycle_is_charged_to_the_cycle(make_env):
 
     # Both results arrive together in a single later call.
     assert len(llm.calls) == 3
-    # Background results carry task.py's "[Task <id>] " prefix; compare the rest.
     # Both land after the burst's reply, so they reach the model as system
     # frames (#346), not role: tool rows.
     frames = [

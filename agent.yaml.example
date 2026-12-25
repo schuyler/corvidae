@@ -59,7 +59,8 @@ llm:
 # Daemon settings (optional)
 daemon:
   session_db: sessions.db           # SQLite path for conversation history (a file; ':memory:' is refused)
-  # max_task_workers: 4             # concurrent background task workers
+  # max_concurrent_tool_calls: 4    # tool calls the loop runs at once, across all channels
+  # max_task_workers: 4             # concurrent background tasks (subagent, fork_self, silent appraisal and critique)
   # completed_task_buffer: 100      # completed tasks retained in memory
   # task_results_path: task-results.jsonl  # persist results to JSONL (off by default; survives deque eviction + restart)
   # idle_interval: 30       # seconds between the loop's on_idle checks (fires while no channel has work)

@@ -25,6 +25,7 @@ daemon:
   session_db: sessions.db
   metrics_jsonl: metrics.jsonl
   max_task_workers: 2
+  max_concurrent_tool_calls: 2
 
 agent:
   system_prompt: >

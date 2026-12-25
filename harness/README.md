@@ -20,7 +20,7 @@ tokens grepped from replies, or facts read straight out of `sessions.db`):
 | Probe | Channel | Checks |
 |---|---|---|
 | `smoke_echo` | `#p-smoke` | Basic round trip |
-| `tool_loop` | `#p-toolloop` | Multi-hop tool use through the task queue |
+| `tool_loop` | `#p-toolloop` | Multi-hop tool use |
 | `interleave` | `#p-interleave` | A second message gets answered while a slow tool call is in flight |
 | `result_turn` | `#p-resultturn` | A queued tool result processed after the agent answered an interleaved message gets no greeting/opener reply (#346) |
 | `burst` | `#p-burst` | Three messages sent during a slow model call get one reply after it, one model call for all three (#398) |

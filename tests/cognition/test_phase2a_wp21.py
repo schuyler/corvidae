@@ -28,7 +28,7 @@ instructions (no edits to shared conftest/other test files).
 import re
 from unittest.mock import AsyncMock, MagicMock
 
-from helpers import build_plugin_and_channel, drain, sent
+from helpers import build_plugin_and_channel, drain, drain_task_queue, sent
 from llm_response_fixtures import (
     _make_text_response,
     _make_tool_call,
@@ -102,6 +102,17 @@ class _KeyCapturePlugin:
         if trace_id is not None:
             self.seen_keys.append(trace_id)
         return False if self.reject else None
+
+
+class _TurnRecorderPlugin:
+    """Records the trace id and annotations each turn starts with."""
+
+    def __init__(self):
+        self.turns: list[tuple[str | None, dict]] = []
+
+    @hookimpl
+    async def before_agent_turn(self, channel, trace_id, annotations):
+        self.turns.append((trace_id, dict(annotations)))
 
 
 class _AdmissionRecorderPlugin:
@@ -365,29 +376,14 @@ class TestGateRejection:
 
 
 class TestToolCyclePropagation:
-    async def test_task_stamped_with_trace_id_and_meta(self):
-        """_dispatch_tool_calls must stamp Task.trace_id/annotations from the
-        current item so the tool cycle carries the exchange forward."""
+    async def test_tool_result_turn_carries_the_asking_turns_trace(self):
+        """The turn a tool result starts carries the asking turn's trace id
+        and annotations, and nothing else, so the tool cycle carries the
+        exchange forward."""
         plugin, channel, db = await build_plugin_and_channel()
 
-        captured_tasks = []
-        real_dispatch = plugin._dispatch_tool_calls
-
-        async def spy_dispatch(tool_calls, channel):
-            task_queue = plugin.pm.get_plugin("task").task_queue
-            orig_enqueue = task_queue.enqueue
-
-            async def capture_enqueue(task):
-                captured_tasks.append(task)
-                await orig_enqueue(task)
-
-            task_queue.enqueue = capture_enqueue
-            try:
-                await real_dispatch(tool_calls, channel)
-            finally:
-                task_queue.enqueue = orig_enqueue
-
-        plugin._dispatch_tool_calls = spy_dispatch
+        turns = _TurnRecorderPlugin()
+        plugin.pm.register(turns, name="turn_recorder")
 
         async def my_plugin_tool(query: str) -> str:
             """A plugin-provided tool."""
@@ -415,20 +411,21 @@ class TestToolCyclePropagation:
 
         await plugin.on_message(channel=channel, sender="user", text="use the tool", trace_id=mint_trace_id())
         await drain(plugin, channel)
-        task_plugin = plugin.pm.get_plugin("task")
-        await task_plugin.task_queue.queue.join()
+        await drain_task_queue(plugin)
         await drain(plugin, channel)
 
-        assert len(captured_tasks) == 1
-        task = captured_tasks[0]
-        assert task.trace_id is not None
-        assert task.trace_id == gate.seen_keys[0]
+        key = gate.seen_keys[0]
+        assert len(turns.turns) == 2, turns.turns
+        (asking_trace, asking_annotations), (result_trace, result_annotations) = turns.turns
+        assert asking_trace == key
+        assert result_trace == key
         # Core stamps only the attribution annotations forward; it carries no
         # 'user' origin string itself (R1 — origin is a plugin-side
         # convention over annotations["origin"], never set by core for USER items).
-        assert task.annotations == {}
+        assert asking_annotations == {}
+        assert result_annotations == {"trace_id": key}
 
-        await task_plugin.on_stop()
+        await plugin.pm.get_plugin("task").on_stop()
         await db.close()
 
     async def test_tool_result_turn_inherits_same_key_no_second_exchange_record(self, tmp_path):
@@ -462,8 +459,7 @@ class TestToolCyclePropagation:
 
         await plugin.on_message(channel=channel, sender="user", text="use the tool", trace_id=mint_trace_id())
         await drain(plugin, channel)
-        task_plugin = plugin.pm.get_plugin("task")
-        await task_plugin.task_queue.queue.join()
+        await drain_task_queue(plugin)
         await drain(plugin, channel)
 
         key = gate.seen_keys[0]
@@ -476,7 +472,7 @@ class TestToolCyclePropagation:
             "tool-result turn must not persist a second originating row"
         )
 
-        await task_plugin.on_stop()
+        await plugin.pm.get_plugin("task").on_stop()
         await db.close()
 
     async def test_final_on_agent_response_request_text_stays_last_turn_text(self):
@@ -514,8 +510,7 @@ class TestToolCyclePropagation:
 
         await plugin.on_message(channel=channel, sender="user", text="the original user text", trace_id=mint_trace_id())
         await drain(plugin, channel)
-        task_plugin = plugin.pm.get_plugin("task")
-        await task_plugin.task_queue.queue.join()
+        await drain_task_queue(plugin)
         await drain(plugin, channel)
 
         assert len(recorder.calls) == 1
@@ -525,7 +520,7 @@ class TestToolCyclePropagation:
         assert recorder.calls[0]["request_text"] != "the original user text"
         assert recorder.calls[0]["trace_id"] is not None
 
-        await task_plugin.on_stop()
+        await plugin.pm.get_plugin("task").on_stop()
         await db.close()
 
 
@@ -644,15 +639,14 @@ class TestStandaloneNotificationAndPersistedFiring:
 
         await plugin.on_message(channel=channel, sender="user", text="use two tools", trace_id=mint_trace_id())
         await drain(plugin, channel)
-        task_plugin = plugin.pm.get_plugin("task")
-        await task_plugin.task_queue.queue.join()
+        await drain_task_queue(plugin)
         await drain(plugin, channel)
 
         # Exactly one on_message_persisted firing for the whole exchange,
         # despite two tool-result notifications passing through the queue.
         assert len(recorder.persisted) == 1
 
-        await task_plugin.on_stop()
+        await plugin.pm.get_plugin("task").on_stop()
         await db.close()
 
 

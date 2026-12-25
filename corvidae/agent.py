@@ -19,7 +19,7 @@ on_agent_notify_received, and stores the answer it can use.
 
 Logging:
     - INFO: on_start complete, on_message received, agent response sent
-    - ERROR: LLM client not initialized, run_agent_turn failures, missing TaskQueue
+    - ERROR: LLM client not initialized, run_agent_turn failures
     - Latency is tracked via AgentTurnResult.latency_ms
 """
 
@@ -89,7 +89,6 @@ from corvidae.outbound import (
     OutboundToolStatus,
 )
 from corvidae.queue import SerialQueue
-from corvidae.task import Task
 from corvidae.tool import (
     DEFAULT_TOOL_TIMEOUTS,
     ToolTimeouts,
@@ -194,9 +193,9 @@ class QueueItem:
         content: The text content to process.
         channel: The Channel this item belongs to.
         sender: For user messages, the sender identity; None for notifications.
-        source: For notifications, the origin (e.g. "task"); None for user messages.
+        source: For notifications, the origin (e.g. "heartbeat"); None for user messages.
             A log label only; the model sees ``metadata``.
-        tool_call_id: For deferred tool results (background task completions).
+        tool_call_id: For tool results: the call the item answers.
         annotations: Extensible annotations, opaque to core. Plugins stamp their own
             keys (e.g. ``annotations["origin"]``) and read them back downstream.
         trace_id: The trace this item belongs to. None for
@@ -273,6 +272,28 @@ DEFAULT_IDLE_INTERVAL = 30.0
 
 #: Daemon keys that no longer exist; rejected naming the key and the fix.
 _REMOVED_DAEMON_KEYS = ("idle_cooldown_seconds", "idle_poll_interval")
+
+
+#: Tool calls the loop runs at once when ``daemon.max_concurrent_tool_calls``
+#: is unset.
+DEFAULT_MAX_CONCURRENT_TOOL_CALLS = 4
+
+
+def parse_max_concurrent_tool_calls(daemon: dict | None) -> int:
+    """Return ``daemon.max_concurrent_tool_calls``, or raise ValueError.
+
+    ``daemon`` is the raw ``daemon:`` section, already known to be a mapping
+    or None. The value is a whole number of at least 1.
+    """
+    if daemon is None or "max_concurrent_tool_calls" not in daemon:
+        return DEFAULT_MAX_CONCURRENT_TOOL_CALLS
+    value = daemon["max_concurrent_tool_calls"]
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(
+            f"daemon.max_concurrent_tool_calls: got {value!r}; expected a whole "
+            f"number of at least 1 (default {DEFAULT_MAX_CONCURRENT_TOOL_CALLS})"
+        )
+    return value
 
 
 def parse_idle_interval(daemon: dict | None) -> float:
@@ -371,8 +392,8 @@ class AgentPluginSpec:
         Fires once for each queue item the loop builds for a tool result or a
         notification, before the item is queued. An offer is not a promise of
         a row: ``deliver_tool_error`` builds its item, and so offers, before
-        it checks whether a result for the call is already queued or the call
-        is still pending, and drops an item those checks refuse. A result
+        it checks whether a result for the call is already queued, and drops
+        an item that check refuses. A result
         that reaches both ``on_notify`` and ``deliver_tool_error`` is offered
         by each. An item that is queued was offered exactly once, before its
         row was built. Not fired for an inbound message, nor again for an
@@ -412,7 +433,7 @@ class Agent(CorvidaePlugin):
         _registry: ChannelRegistry, resolved in on_start via get_dependency
     """
 
-    depends_on = frozenset({"registry", "task", "llm", "tools", "clock"})
+    depends_on = frozenset({"registry", "llm", "tools", "clock"})
 
     def __init__(self, pm=None) -> None:
         if pm is not None:
@@ -425,8 +446,9 @@ class Agent(CorvidaePlugin):
         self._tools_plugin: "ToolCollectionPlugin | None" = None
         self._tools_generation: int = 0
         self.queues: dict[str, SerialQueue[QueueItem]] = {}
-        # (channel_id, tool_call_id) of tool results queued but not yet
-        # processed, so deliver_tool_error never adds a second result (#173).
+        # (channel_id, tool_call_id) of tool results queued through on_notify
+        # or deliver_tool_error and not yet processed; deliver_tool_error queues
+        # nothing for an id in it (#173).
         self._queued_tool_results: set[tuple[str, str]] = set()
         # (channel id, call id) -> (tool name, declared untrusted), recorded at
         # dispatch so a registry change before the result cannot unfence it.
@@ -454,20 +476,22 @@ class Agent(CorvidaePlugin):
         self._idle_interval: float = DEFAULT_IDLE_INTERVAL
         # The armed idle tick; None before start and after stop.
         self._idle_timer: Timer | None = None
+        # Tool calls the loop runs at once, across all channels. on_init
+        # replaces it with one of the configured size.
+        self._call_slots = asyncio.Semaphore(DEFAULT_MAX_CONCURRENT_TOOL_CALLS)
+        # Each unfinished tool call's task -> its channel id.
+        self._calls: dict[asyncio.Task[None], str] = {}
 
     def waiting_work(self) -> dict[str, int]:
         """Accepted, unfinished work per channel id (zero entries omitted).
 
-        Per channel: items on its SerialQueue (queued or in flight) plus
-        TaskQueue tasks, queued or running, whose ``Task.channel`` is it.
+        Per channel: items on its SerialQueue (queued or in flight) plus the
+        tool calls it dispatched whose task has not ended, running or waiting
+        for a slot. Background tasks are not counted here.
         """
-        # Channel queues: queued items plus the turn in flight.
         counts = {cid: len(q.pending_items()) for cid, q in self.queues.items()}
-        # TaskQueue: tasks each channel started, queued or running.
-        task_queue = getattr(self.pm.get_plugin("task"), "task_queue", None)
-        if task_queue is not None:
-            for cid, n in task_queue.pending_by_channel().items():
-                counts[cid] = counts.get(cid, 0) + n
+        for cid in self._calls.values():
+            counts[cid] = counts.get(cid, 0) + 1
         return {cid: n for cid, n in counts.items() if n}
 
     def waiting_messages(self) -> dict[str, int]:
@@ -571,6 +595,9 @@ class Agent(CorvidaePlugin):
         # Role for non-leading system messages at prompt build (issue #49).
         self._mid_conversation_system_role = _resolve_mid_conversation_system_role(agent_config)
         self._idle_interval = parse_idle_interval(config.get("daemon"))
+        self._call_slots = asyncio.Semaphore(
+            parse_max_concurrent_tool_calls(config.get("daemon"))
+        )
 
     async def on_start(self, config: dict) -> None:
         await self._start_plugin(config)
@@ -687,8 +714,6 @@ class Agent(CorvidaePlugin):
         tool_call_id: str,
         text: str,
         annotations: dict | None,
-        *,
-        known_pending: bool = False,
     ) -> bool:
         """Queue an error tool result when on_notify failed to deliver one (#173).
 
@@ -696,23 +721,13 @@ class Agent(CorvidaePlugin):
         on_notify broadcast that just failed. Builds the item, and so offers
         its text to ``on_agent_notify_received``, first; then queues nothing
         when a result for ``tool_call_id`` is already queued (another plugin's
-        hookimpl raised after this Agent's succeeded) or the id is no longer
-        pending, so the model never sees two results for one call. Returns
-        True if it queued.
-
-        ``known_pending`` is for a caller answering a call the process before
-        this one dispatched, which is the restart plugin's case (#1102): a
-        fresh channel has an empty ``pending_tool_call_ids`` by construction,
-        so the pending check would drop exactly the result that caller came to
-        deliver. Only the already-queued check still applies, and it is the one
-        that stops a second result.
+        hookimpl raised after this Agent's succeeded). Returns True if it
+        queued.
         """
         item = await self._notification_item(
-            channel, "task", text, tool_call_id, annotations
+            channel, "tool", text, tool_call_id, annotations
         )
         if (channel.id, tool_call_id) in self._queued_tool_results:
-            return False
-        if not known_pending and tool_call_id not in channel.pending_tool_call_ids:
             return False
         queue = self._get_or_create_queue(channel)
         await queue.enqueue(item)
@@ -1431,7 +1446,7 @@ class Agent(CorvidaePlugin):
 
         ``item`` provides the current turn's trace id/annotations (for the
         enriched on_agent_response call and the send gate) and, via
-        _dispatch_tool_calls, stamps the tool cycle's Tasks with the same
+        _dispatch_tool_calls, carries the tool cycle's results on the same
         trace. ``display_text`` is the text the step-7 final gate already
         resolved and checked (None resolves it here); ``unsent`` is that
         gate's veto, which skips the transport send but still fires
@@ -1543,9 +1558,8 @@ class Agent(CorvidaePlugin):
         channel's serial queue:
 
             _process_queue_item (LLM call, tool calls detected)
-              → _dispatch_tool_calls (enqueue Tasks on TaskQueue)
-              → TaskQueue.run_worker (execute tool in background)
-              → _on_task_complete → on_notify (enqueue notification)
+              → _dispatch_tool_calls (start one _run_call per tool call)
+              → _run_call (execute the tool, enqueue its result)
               → _process_queue_item again (with tool result)
 
         This re-entrant design keeps the serial queue unblocked during tool
@@ -1582,8 +1596,8 @@ class Agent(CorvidaePlugin):
                     item = following[-1]
             # Trace resolution MUST happen here, before the
             # set_attribution call below, so the widened attribution carries
-            # the id into every LLM call in the turn (including tool Tasks
-            # created during dispatch, which snapshot the context at creation).
+            # the id into every LLM call in the turn (including tool calls
+            # started during dispatch, which copy the context at creation).
             # If resolution ran inside _process_queue_item_attributed instead
             # (after attribution is set), usage_log.trace_id would be null
             # for the whole turn.
@@ -1605,8 +1619,8 @@ class Agent(CorvidaePlugin):
                     extra={"channel": channel.id, "trace_id": item.trace_id},
                 )
 
-            # Attribute all LLM activity in this turn (including tool Tasks
-            # created during dispatch, which capture the context at creation)
+            # Attribute all LLM activity in this turn (including tool calls
+            # started during dispatch, which copy the context at creation)
             # to the turn stage and this channel. Compaction re-labels itself
             # around its own LLM call and restores this attribution after.
             attribution_token = set_attribution(
@@ -1833,8 +1847,8 @@ class Agent(CorvidaePlugin):
                 # agent remains responsive while tools run.
                 if item.role == QueueItemRole.NOTIFICATION and item.tool_call_id:
                     channel.pending_tool_call_ids.discard(item.tool_call_id)
-                    # Same step as the discard: a result is either queued or no
-                    # longer pending, never neither (see deliver_tool_error).
+                    # Same step as the discard, so a queued result's record
+                    # never outlives its turn.
                     self._queued_tool_results.discard((channel.id, item.tool_call_id))
                     # The metadata was computed at enqueue; the record is spent.
                     self._dispatched_calls.pop((channel.id, item.tool_call_id), None)
@@ -2257,25 +2271,20 @@ class Agent(CorvidaePlugin):
     async def _dispatch_tool_calls(
         self, tool_calls: list[dict], channel: Channel
     ) -> None:
-        """Enqueue each tool call as a Task on the TaskQueue.
+        """Start each tool call of a reply and return; the turn ends while
+        they run.
 
-        Each task's work closure calls dispatch_tool_call(), which handles
-        JSON parsing, unknown-tool detection, invocation, error wrapping,
-        logging, and the transform_tool_result hook. Returns the result
-        string; the TaskPlugin delivers it via on_notify.
+        Each call runs as its own asyncio task (``_run_call``), bounded by
+        ``daemon.max_concurrent_tool_calls``, and queues its result on the
+        channel. The tasks are created here, under the turn's attribution,
+        so each one carries the asking turn's channel, trace, annotations and
+        lease key.
 
-        Logs an error and delivers an error tool result directly (via
-        on_notify) when the TaskQueue is unavailable (TaskPlugin not
-        registered), so the model can finish the turn instead of waiting
-        forever for a result that will never arrive.
-
-        Stamps each Task with the current turn's trace id/annotations, read
-        from the attribution contextvar set by _process_queue_item at
-        dequeue (this coroutine runs under that attribution). Every turn of
-        a tool cycle inherits its trace this way, however many hops.
+        The turn's trace id and annotations are read from the attribution
+        contextvar set by _process_queue_item at dequeue and go on each
+        result, so every turn of a tool cycle inherits its trace, however
+        many hops.
         """
-        task_queue = getattr(self.pm.get_plugin("task"), "task_queue", None)
-
         current_attribution = get_attribution()
         trace_id = current_attribution.get("trace_id")
         annotations = current_attribution.get("annotations") or {}
@@ -2294,104 +2303,88 @@ class Agent(CorvidaePlugin):
                 name, declares_untrusted_output(self._tools.get(name)),
             )
 
-        if task_queue is None:
-            logger.error(
-                "Tool calls %s requested on %s but no task queue is available "
-                "— the `task` plugin is registered but has no task_queue: check "
-                "that TaskPlugin.on_start ran before dispatch, and that the "
-                "plugin registered as 'task' is TaskPlugin",
-                [call["function"]["name"] for call in tool_calls],
-                channel.id,
-                extra={"channel": channel.id},
-            )
-            # No queue means no TaskPlugin to deliver results; inject an error
-            # result per call so the tool cycle can complete.
-            for call in tool_calls:
-                call_id = call["id"]
-                fn_name = call["function"]["name"]
-                text = (
-                    f"[Task unavailable] Error: tool '{fn_name}' was not "
-                    "executed because the task queue is unavailable"
-                )
-                notify_annotations = {"trace_id": trace_id, **annotations}
-                # One call's failed delivery must not stop the rest.
-                try:
-                    # ahook_raise, not the fail-soft ahook: the except below queues the error directly (#1094).
-                    await self.pm.ahook_raise.on_notify(
-                        channel=channel,
-                        source="task",
-                        text=text,
-                        tool_call_id=call_id,
-                        annotations=notify_annotations,
-                    )
-                except Exception:
-                    logger.warning(
-                        "on_notify failed delivering no-task-queue error for "
-                        "tool %s call %s on %s; queueing it directly",
-                        fn_name, call_id, channel.id,
-                        exc_info=True,
-                        extra={"channel": channel.id, "tool_call_id": call_id, "tool": fn_name},
-                    )
-                    # Safe after a partial broadcast: deliver_tool_error
-                    # skips ids already queued or no longer pending, so the
-                    # model never sees two results for one call.
-                    await self.deliver_tool_error(channel, call_id, text, notify_annotations)
-            return
-
         for call in tool_calls:
-            call_id = call["id"]
-            fn_name = call["function"]["name"]
-
-            async def make_work(call=call):
-                """Execute a single tool call via dispatch_tool_call, unless
-                the tool is disabled on this channel (issue #149)."""
-                # Checked when the task runs, against the conversation's
-                # view and the live config: hiding a tool is not access
-                # control, since the model can name one it saw earlier or
-                # one injected text names.
-                name = call["function"]["name"]
-                if name in disabled_on(channel):
-                    logger.warning(
-                        "refused tool %s on %s: disabled by %s",
-                        name, channel.id, ", ".join(disabling_keys(name, channel)),
-                        extra={"channel": channel.id, "tool": name, "tool_call_id": call["id"]},
-                    )
-                    return refusal_message(name, channel)
-                result = await dispatch_tool_call(
-                    call, self._tools,
-                    schemas=self._tool_arg_schemas(),
-                    channel=channel,
-                    task_queue=task_queue,
-                    pm=self.pm,
-                    call_timeouts=self._tool_call_timeouts,
-                    check=self.check_tool_call,
-                    trace_id=trace_id,
-                )
-                return result.content
-
             # Notify transports that a tool call has been dispatched
             try:
                 await self.pm.ahook.send(
                     channel=channel,
                     event=OutboundToolStatus(
-                        tool_name=fn_name,
+                        tool_name=call["function"]["name"],
                         status="dispatched",
                         args_summary=call["function"].get("arguments", "")[:200],
-                        tool_call_id=call_id,
+                        tool_call_id=call["id"],
                     ),
                 )
             except Exception:
                 logger.warning("send hook failed for tool status", exc_info=True, extra={"channel": channel.id})
 
-            task = Task(
-                work=make_work,
-                channel=channel,
-                tool_call_id=call_id,
-                description=f"tool:{fn_name}",
-                trace_id=trace_id,
-                annotations=annotations,
+            running = asyncio.create_task(
+                self._run_call(call, channel, trace_id, annotations)
             )
-            await task_queue.enqueue(task)
+            self._calls[running] = channel.id
+            running.add_done_callback(lambda done: self._calls.pop(done))
+
+    async def _run_call(
+        self, call: dict, channel: Channel, trace_id: str | None, annotations: dict
+    ) -> None:
+        """Run one tool call and queue its result on the channel.
+
+        Holds a slot from the start of the call until the result is queued.
+        A tool disabled on this channel gets its refusal text instead of a
+        run (issue #149), checked when the call starts, against the
+        conversation's view and the live config: hiding a tool is not access
+        control, since the model can name one it saw earlier or one injected
+        text names.
+        """
+        call_id = call["id"]
+        name = call["function"]["name"]
+        async with self._call_slots:
+            if name in disabled_on(channel):
+                logger.warning(
+                    "refused tool %s on %s: disabled by %s",
+                    name, channel.id, ", ".join(disabling_keys(name, channel)),
+                    extra={"channel": channel.id, "tool": name, "tool_call_id": call_id},
+                )
+                text = refusal_message(name, channel)
+            else:
+                try:
+                    result = await dispatch_tool_call(
+                        call, self._tools,
+                        schemas=self._tool_arg_schemas(),
+                        channel=channel,
+                        pm=self.pm,
+                        call_timeouts=self._tool_call_timeouts,
+                        check=self.check_tool_call,
+                        trace_id=trace_id,
+                    )
+                    text = result.content
+                except Exception:
+                    logger.warning(
+                        "tool %s call %s on %s raised out of dispatch",
+                        name, call_id, channel.id,
+                        exc_info=True,
+                        extra={"channel": channel.id, "tool": name, "tool_call_id": call_id},
+                    )
+                    text = (
+                        f"Error: tool '{name}' did not return a result; it may "
+                        "have run, so check its effects before retrying"
+                    )
+            try:
+                await self.pm.ahook.send(
+                    channel=channel,
+                    event=OutboundToolStatus(
+                        tool_name=name,
+                        status="completed",
+                        result_summary=text[:200] if text else None,
+                        tool_call_id=call_id,
+                    ),
+                )
+            except Exception:
+                logger.warning("send hook failed for tool status", exc_info=True, extra={"channel": channel.id})
+            item = await self._notification_item(
+                channel, "tool", text, call_id, {"trace_id": trace_id, **annotations}
+            )
+            await self._get_or_create_queue(channel).enqueue(item)
 
     async def on_stop(self) -> None:
         # Stop advertising readiness first, so producers stop injecting
@@ -2410,6 +2403,11 @@ class Agent(CorvidaePlugin):
         # Cancel all channel queue consumers.
         for queue in self.queues.values():
             await queue.stop()
+        # With the consumers stopped no turn can dispatch another call.
+        running = list(self._calls)
+        for call in running:
+            call.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
 
         await self._stop_plugin()
 

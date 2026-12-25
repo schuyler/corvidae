@@ -3,8 +3,7 @@
 Scope (per plans/implementation/phase-2.md, "Phase 2A — Design" section,
 WP2.2, as corrected by Design Review finding 1 / Fixes Applied / Re-review #1):
 
-1. Task.deliver: bool = True + __post_init__ raising ValueError when
-   deliver=False and tool_call_id is not None (trap #5).
+1. Task.deliver: bool = True.
    TaskPlugin._on_task_complete returns immediately for deliver=False tasks
    -- no OutboundToolStatus, no on_notify, no main-model turn.
 2. run_agent_turn extracts response["choices"][0].get("logprobs") before
@@ -30,8 +29,6 @@ exist yet.
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from corvidae.trace import mint_trace_id
 from corvidae.channel import Channel, ChannelConfig
 from corvidae.hooks import create_plugin_manager
@@ -48,7 +45,7 @@ def _make_channel(transport="test", scope="scope1") -> Channel:
 
 
 # ---------------------------------------------------------------------------
-# 1a. Task.deliver field + __post_init__ guard (trap #5)
+# 1a. Task.deliver field
 # ---------------------------------------------------------------------------
 
 
@@ -63,8 +60,8 @@ class TestTaskDeliverField:
         task = Task(work=work, channel=channel)
         assert task.deliver is True
 
-    def test_deliver_false_without_tool_call_id_is_allowed(self):
-        """deliver=False with no tool_call_id constructs cleanly."""
+    def test_deliver_false_is_allowed(self):
+        """deliver=False constructs cleanly."""
         channel = _make_channel()
 
         async def work():
@@ -72,31 +69,6 @@ class TestTaskDeliverField:
 
         task = Task(work=work, channel=channel, deliver=False)
         assert task.deliver is False
-        assert task.tool_call_id is None
-
-    def test_deliver_false_with_tool_call_id_raises_value_error(self):
-        """deliver=False AND tool_call_id set is invalid (trap #5): a silent
-        task holding a tool-call id would leave pending_tool_call_ids never
-        clearing, stalling the channel's tool batch forever."""
-        channel = _make_channel()
-
-        async def work():
-            return "done"
-
-        with pytest.raises(ValueError):
-            Task(work=work, channel=channel, deliver=False, tool_call_id="call_1")
-
-    def test_deliver_true_with_tool_call_id_is_allowed(self):
-        """deliver=True (the default/existing behavior) with a tool_call_id
-        is unaffected by the new guard."""
-        channel = _make_channel()
-
-        async def work():
-            return "done"
-
-        task = Task(work=work, channel=channel, deliver=True, tool_call_id="call_2")
-        assert task.deliver is True
-        assert task.tool_call_id == "call_2"
 
 
 # ---------------------------------------------------------------------------

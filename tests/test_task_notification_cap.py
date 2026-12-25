@@ -1,10 +1,10 @@
 """A background task's notification is cut at tools.max_result_chars and spilled (#744).
 
 ``TaskPlugin._on_task_complete`` sends ``source="task"`` notifications with no
-``tool_call_id`` for a task that answers no tool call. The cut a result gets
-when the Agent offers it covers only results that answer a call (#575), so the
-task plugin cuts its own notification through the spill service, as PRD
-§3.3.11 says a sending plugin does.
+``tool_call_id``. The cut a result gets when the Agent offers it covers only
+results that answer a call (#575), so the task plugin cuts its own
+notification through the spill service, as PRD §3.3.11 says a sending plugin
+does.
 """
 
 from __future__ import annotations
@@ -98,13 +98,13 @@ async def rig(tmp_path):
         await clock.close()
 
 
-def make_task(*, tool_call_id: str | None = None) -> Task:
+def make_task() -> Task:
     async def work() -> str:
         return ""
 
     return Task(
         work=work, channel=Channel(transport="test", scope="s", config=ChannelConfig()),
-        tool_call_id=tool_call_id, description="background work",
+        description="background work",
     )
 
 
@@ -137,33 +137,6 @@ async def test_result_within_the_cap_is_unchanged(rig):
     assert call["text"] == f"[Task {task.task_id}] short"
     assert call["cut"] is None
     assert not directory.exists() or not list(directory.iterdir())
-    await plugin.on_stop()
-
-
-async def test_a_result_that_answers_a_tool_call_is_cut_once_when_offered(rig):
-    """With a tool_call_id the plugin delivers the result whole, and it is cut
-    when the Agent offers it (#575), so it is not cut twice."""
-    pm, plugin, _, recorder, _ = await rig()
-    task = make_task(tool_call_id="call_1")
-    await plugin._on_task_complete(task, BIG)
-
-    [call] = recorder.calls
-    full = f"[Task {task.task_id}] {BIG}"
-    assert call["text"] == full
-    assert call["tool_call_id"] == "call_1"
-    assert (call["cut"].cut_shown, call["cut"].cut_total) == (LIMIT, len(full))
-    await plugin.on_stop()
-
-
-async def test_an_empty_call_id_is_no_call_id(rig):
-    """The Agent treats "" as no id, so the plugin cuts the result as it would for None."""
-    pm, plugin, _, recorder, _ = await rig()
-    task = make_task(tool_call_id="")
-    await plugin._on_task_complete(task, BIG)
-
-    [call] = recorder.calls
-    assert len(call["text"]) == LIMIT
-    assert call["cut"] is not None
     await plugin.on_stop()
 
 

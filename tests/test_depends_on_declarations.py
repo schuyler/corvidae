@@ -14,14 +14,27 @@ import pytest
 
 
 # ---------------------------------------------------------------------------
-# 1. Agent.depends_on must include "task"
+# 1. The tool plugins that only enqueue background tasks declare "task"
 # ---------------------------------------------------------------------------
 
-def test_agent_plugin_depends_on_includes_task():
-    from corvidae.agent import Agent
-    assert "task" in Agent.depends_on, (
-        "Agent.depends_on should include 'task' — see plans/declare-deps-clean-reexports.md §2.1"
-    )
+@pytest.mark.parametrize("dotted_name", [
+    "corvidae.tools.subagent.SubagentPlugin",
+    "corvidae.tools.fork_tool.ForkToolPlugin",
+])
+def test_startup_without_task_names_the_tool_plugin_that_needs_it(dotted_name):
+    """With every dependency registered but ``task``, dependency validation
+    stops and names the plugin and ``'task'``."""
+    from corvidae.hooks import create_plugin_manager, validate_dependencies
+
+    module_path, class_name = dotted_name.rsplit(".", 1)
+    cls = getattr(importlib.import_module(module_path), class_name)
+    pm = create_plugin_manager()
+    pm.register(cls(), name="dependent")
+    for dep in sorted(cls.depends_on - {"task"}):
+        pm.register(type(f"Stub_{dep}", (), {})(), name=dep)
+
+    with pytest.raises(RuntimeError, match=rf"Plugin {class_name} depends on 'task'"):
+        validate_dependencies(pm)
 
 
 # ---------------------------------------------------------------------------
@@ -115,24 +128,8 @@ def test_subagent_plugin_depends_on_includes_llm():
 
 
 # ---------------------------------------------------------------------------
-# 8. SubagentPlugin.depends_on is {"llm", "tools"} with no "agent_loop" (Part 4 red phase)
+# 8. SubagentPlugin.depends_on has no "agent_loop"
 # ---------------------------------------------------------------------------
-
-
-def test_subagent_plugin_depends_on_is_llm_and_tools():
-    """SubagentPlugin.depends_on must be exactly {"llm", "tools"} after Part 4.
-
-    After Part 4, SubagentPlugin accesses the tool registry directly via
-    ToolCollectionPlugin, removing the "agent_loop" dependency entirely.
-
-    See plans/agent-decomposition-parts-3-4.md §Part 4.
-    """
-    from corvidae.tools.subagent import SubagentPlugin
-
-    assert SubagentPlugin.depends_on == {"llm", "tools"}, (
-        f"SubagentPlugin.depends_on should be {{'llm', 'tools'}}, got {SubagentPlugin.depends_on!r} — "
-        "see plans/agent-decomposition-parts-3-4.md §Part 4"
-    )
 
 
 def test_subagent_plugin_depends_on_excludes_agent_loop():

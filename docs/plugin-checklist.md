@@ -30,7 +30,7 @@ file is the short path; it does not replace either.
 3. Decide where the code goes. Default: **a plugin, never the kernel.**
    - Principle 1: every capability is an optional plugin. The kernel is only the
      agent loop, queues, context window, channels, hooks, tools, LLM client,
-     task queue, clock and persistence.
+     clock and persistence.
    - If the feature needs a change that "Who decides" in
      `docs/kernel-contract.md` sends to the owner, **stop and ask the
      owner.** Say what you tried first and what you could not express with
