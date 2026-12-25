@@ -24,7 +24,7 @@ Build the simplest thing that meets the requirement. A reviewer rates each of th
 * A branch, guard, retry or fallback for a value no real source delivers (see "Severity"). Values from the kernel are what their types say: don't check them for a Mock, a bool posing as an int, NaN, overflow or a non-mapping. Validate where untrusted or operator-written data enters (config, the wire, tool arguments), against the types YAML or the protocol actually yields.
 * A `try`/`except` around calls that can't raise on real input. If only a test that injects the fault reaches a handler, delete the handler.
 * A public method, hook parameter, table column or config key with no production caller in the same change.
-* Product code that exists to accommodate tests: a guard for a stub, a path for a manager only tests build. Fix the test instead.
+* Product code added to accommodate tests: a guard for a stub, a path for a manager only tests build. Fix the test instead. A product signal that is wrong (it reports done, idle or ready before that is true) is a product defect, not an accommodation: fix it in the product, even when a test is the only thing that noticed.
 * Code a comment calls "defensive", "belt and braces" or "not a live path". If it isn't live, delete it.
 * A second helper that does what an existing one does. Reuse the existing one.
 
