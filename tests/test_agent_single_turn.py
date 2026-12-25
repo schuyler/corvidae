@@ -780,7 +780,7 @@ class TestChannelProfileClient:
         profile_client.chat.assert_awaited_once()
         main_client.chat.assert_not_awaited()
 
-    async def test_unknown_profile_falls_back_to_main_client(self, plugin_and_channel, monkeypatch):
+    async def test_unknown_profile_falls_back_to_main_client(self, plugin_and_channel, monkeypatch, caplog):
         plugin, channel, db = plugin_and_channel
 
         main_client = MagicMock()
@@ -803,4 +803,86 @@ class TestChannelProfileClient:
         await drain(plugin, channel)
 
         main_client.chat.assert_awaited_once()
+        # The consult happened (path pinned, heartbeat-lane adjudication 09:02Z)
+        # and the fallback was loud, not silent.
+        import logging
         fake_llm.client_for_profile.assert_called_once_with("turbo")
+        assert any(
+            r.levelno == logging.WARNING and "turbo" in r.getMessage()
+            for r in caplog.records
+        ), "expected a warning naming the profile"
+
+    async def test_no_llm_plugin_falls_back_to_main(self, plugin_and_channel):
+        """Defensive branch: profile set but the pm has no llm plugin —
+        the lookup is impossible, so the turn warns and runs main.
+        (Production-unreachable: one process ships the accessor with the
+        core that parses the key; an older core rejects `profile:` as an
+        unknown key at parse time.)"""
+        plugin, channel, db = plugin_and_channel
+        assert plugin.pm.get_plugin("llm") is None, "fixture precondition"
+
+        main_client = MagicMock()
+        main_client.chat = AsyncMock(return_value=_make_text_response("main"))
+        plugin._client = main_client
+        plugin._mark_started()
+        channel.config = ChannelConfig(profile="snap")
+
+        await plugin.on_message(
+            channel=channel, sender="user", text="hello", trace_id=mint_trace_id())
+        await drain(plugin, channel)
+
+        main_client.chat.assert_awaited_once()
+
+    async def test_llm_without_accessor_falls_back_to_main(self, plugin_and_channel, monkeypatch):
+        """hasattr guard: an llm plugin object predating client_for_profile
+        takes the same warn-and-main path instead of raising."""
+        plugin, channel, db = plugin_and_channel
+
+        class _LegacyLLM:
+            pass
+
+        main_client = MagicMock()
+        main_client.chat = AsyncMock(return_value=_make_text_response("main"))
+        plugin._client = main_client
+        plugin._mark_started()
+        channel.config = ChannelConfig(profile="snap")
+
+        orig = plugin.pm.get_plugin
+        monkeypatch.setattr(
+            plugin.pm, "get_plugin",
+            lambda name: _LegacyLLM() if name == "llm" else orig(name),
+        )
+
+        await plugin.on_message(
+            channel=channel, sender="user", text="hello", trace_id=mint_trace_id())
+        await drain(plugin, channel)
+
+        main_client.chat.assert_awaited_once()
+
+    async def test_default_path_never_consults_llm(self, plugin_and_channel, monkeypatch):
+        """profile unset: the resolved-site block is skipped entirely —
+        client_for_profile is never called and the main client serves the
+        turn, so the default path behaves exactly as before this diff."""
+        plugin, channel, db = plugin_and_channel
+        assert channel.config.profile is None, "fixture precondition"
+
+        main_client = MagicMock()
+        main_client.chat = AsyncMock(return_value=_make_text_response("main"))
+        plugin._client = main_client
+        plugin._mark_started()
+
+        boom = MagicMock()
+        boom.client_for_profile = MagicMock(
+            side_effect=AssertionError("default path consulted the llm plugin"))
+        orig = plugin.pm.get_plugin
+        monkeypatch.setattr(
+            plugin.pm, "get_plugin",
+            lambda name: boom if name == "llm" else orig(name),
+        )
+
+        await plugin.on_message(
+            channel=channel, sender="user", text="hello", trace_id=mint_trace_id())
+        await drain(plugin, channel)
+
+        main_client.chat.assert_awaited_once()
+        boom.client_for_profile.assert_not_called()

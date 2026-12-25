@@ -671,6 +671,17 @@ class TestChannelProfileOverride:
         assert "turbo" in msg
         assert "snap" in msg
 
+    def test_non_string_profile_key_rejected_with_value_error(self):
+        config = {
+            "llm": {"profiles": {123: {}, "snap": {}}},
+            "channels": {"phone:call-1": {"profile": "turbo"}},
+        }
+        with pytest.raises(ValueError) as excinfo:
+            parse_channel_config(config)
+        msg = str(excinfo.value)
+        assert "turbo" in msg
+        assert "snap" in msg
+
     @pytest.mark.parametrize("bad", [5, True, "", " snap "])
     def test_bad_profile_value_rejected(self, bad):
         config = {"channels": {"phone:call-1": {"profile": bad}}}

@@ -691,7 +691,7 @@ def parse_channel_config(config: dict) -> ParsedChannels:
                 raise ValueError(
                     f"channels.{channel_id}.profile={raw_profile!r} is not "
                     f"an llm.profiles entry; accepted: "
-                    f"{', '.join(sorted(known_profiles))}"
+                    f"{', '.join(sorted(map(str, known_profiles)))}"
                 )
         channel_config = ChannelConfig(
             register_prompt=overrides.get("register_prompt"),
