@@ -314,3 +314,40 @@ def test_the_search_starts_a_minute_after_the_real_time_across_a_fall_back():
     start = _search_start(after)
 
     assert start == datetime(2026, 11, 1, 6, 11, tzinfo=UTC)
+
+
+class TestNextFireWallClockSkips:
+    """#1251: the hour and day skips step wall-clock targets into UTC.
+
+    The arithmetic resets `fold`, so correctness must not ride on a carried
+    flag: the loop re-derives local fields fresh each iteration and the guard
+    compares real time. These cases pin the exact instants the hour skip
+    produces across the fall-back (both passes) and that seconds do not
+    survive the search start; the spring-forward side is pinned in TestDST.
+    The pinned instants are checked against hand-computed zoneinfo
+    conversions. A future change that moves any pinned instant is a behaviour
+    change, not a refactor.
+    """
+
+    def test_fallback_first_pass(self):
+        tz = ZoneInfo("America/Los_Angeles")
+        after = datetime(2026, 10, 31, 23, 0, tzinfo=tz)
+        r = next_fire(parse_cron("30 1 * * *"), after, tz)
+        assert r.isoformat() == "2026-11-01T01:30:00-07:00"
+        assert r.fold == 0
+        assert r.astimezone(UTC).isoformat() == "2026-11-01T08:30:00+00:00"
+
+    def test_fallback_second_pass_after_fold1_anchor(self):
+        tz = ZoneInfo("America/Los_Angeles")
+        after = datetime(2026, 11, 1, 1, 10, tzinfo=tz).replace(fold=1)
+        r = next_fire(parse_cron("30 1 * * *"), after, tz)
+        assert r.isoformat() == "2026-11-01T01:30:00-08:00"
+        assert r.fold == 1
+        assert r.astimezone(UTC).isoformat() == "2026-11-01T09:30:00+00:00"
+
+    def test_seconds_do_not_survive_the_search_start(self):
+        tz = ZoneInfo("America/Los_Angeles")
+        after = datetime(2026, 10, 15, 10, 30, 45, tzinfo=tz)
+        r = next_fire(parse_cron("0 * * * *"), after, tz)
+        assert r.isoformat() == "2026-10-15T11:00:00-07:00"
+
