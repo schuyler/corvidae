@@ -648,7 +648,9 @@ class TestChannelProfileOverride:
 
     def test_explicit_null_profile_means_unset(self):
         # YAML `profile:` (null) and a missing key are the same reading:
-        # unset, main serves the turn. The design doc pins None = unset.
+        # unset — this test pins the parse-level half; the turn-level
+        # consequence (unset serves main) is pinned by
+        # test_default_path_never_consults_llm.
         config = {
             "llm": {"profiles": {"main": {}, "snap": {}}},
             "channels": {"phone:call-1": {"profile": None}},
