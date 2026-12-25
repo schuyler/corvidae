@@ -1448,6 +1448,16 @@ class AgentSpec:
         wrappers above it compose in LIFO order, so a later wrapper's text
         lands after an earlier one's.
 
+        Declare the arguments you read by name — pluggy delivers a
+        hookspec argument only to a positional-or-keyword parameter of
+        that name (corvidae's kernel call sites pass argument names,
+        measured). A ``**kwargs`` parameter receives an empty mapping even beside named params (measured: the named param delivers, ``**kwargs`` stays {});
+        keyword-only parameters are never delivered — a required one
+        raises (measured: the TypeError reaches the caller on wrapper
+        and firstresult hooks; on fail-soft observe hooks the exception
+        is logged against the plugin and the impl is skipped) and a
+        defaulted one silently takes the default value (#1487).
+
         Example::
 
             @hookimpl(wrapper=True)
@@ -1483,14 +1493,24 @@ class AgentSpec:
         to wrap the chain result. The seed plugin returns the input unchanged;
         wrappers above it compose transforms in LIFO order.
 
+        Declare the arguments you read by name — pluggy delivers a
+        hookspec argument only to a positional-or-keyword parameter of
+        that name (corvidae's kernel call sites pass argument names,
+        measured). A ``**kwargs`` parameter receives an empty mapping even beside named params (measured: the named param delivers, ``**kwargs`` stays {});
+        keyword-only parameters are never delivered — a required one
+        raises (measured: the TypeError reaches the caller on wrapper
+        and firstresult hooks; on fail-soft observe hooks the exception
+        is logged against the plugin and the impl is skipped) and a
+        defaulted one silently takes the default value (#1487).
+
         Example::
 
             @hookimpl(wrapper=True)
-            def transform_tool_result(self, **kwargs):
-                result = yield
-                if result is not None:
-                    return result.upper()
-                return result
+            def transform_tool_result(self, tool_name, result, channel):
+                transformed = yield
+                if transformed is not None:
+                    return transformed.upper()
+                return transformed
 
         Fires when execute_tool_call was invoked (success or exception).
         Pre-dispatch errors (JSON parse failure, unknown tool) skip this hook.
@@ -1868,10 +1888,20 @@ class AgentSpec:
         to wrap the chain result. The seed plugin returns the input text
         unchanged; wrappers above it compose transforms in LIFO order.
 
+        Declare the arguments you read by name — pluggy delivers a
+        hookspec argument only to a positional-or-keyword parameter of
+        that name (corvidae's kernel call sites pass argument names,
+        measured). A ``**kwargs`` parameter receives an empty mapping even beside named params (measured: the named param delivers, ``**kwargs`` stays {});
+        keyword-only parameters are never delivered — a required one
+        raises (measured: the TypeError reaches the caller on wrapper
+        and firstresult hooks; on fail-soft observe hooks the exception
+        is logged against the plugin and the impl is skipped) and a
+        defaulted one silently takes the default value (#1487).
+
         Example::
 
             @hookimpl(wrapper=True)
-            def transform_display_text(self, **kwargs):
+            def transform_display_text(self, channel, text, result_message):
                 result = yield
                 if result is not None:
                     return result.upper()

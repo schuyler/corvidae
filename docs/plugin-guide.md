@@ -2244,18 +2244,23 @@ For hooks with `firstresult=True` (`resolve_compaction`, `resolve_conversation`,
 result = await pm.ahook.resolve_conversation(channel=channel)
 ```
 
-For `transform_display_text` and `transform_tool_result`, use `@hookimpl(wrapper=True)` to participate in the wrapper chain. The seed plugin returns the input value unchanged as the innermost result; each wrapper receives that result, optionally transforms it, and returns the modified value:
+For `transform_display_text` and `transform_tool_result`, use `@hookimpl(wrapper=True)` to participate in the wrapper chain. The seed plugin returns the input value unchanged as the innermost result; each wrapper receives that result, optionally transforms it, and returns the modified value. Declare the spec arguments you read by name — pluggy delivers an argument only to a positional-or-keyword parameter of that name (corvidae's kernel call sites pass argument names, measured). A `**kwargs` parameter receives an empty mapping even beside named params (measured: the named param delivers, `**kwargs` stays empty); keyword-only parameters are never delivered — a required one raises (measured: on wrapper and firstresult hooks the TypeError reaches the caller; on fail-soft observe (broadcast) hooks the exception is logged against the plugin and the impl is skipped, so the result list carries on without it — an only impl leaves it empty) and a defaulted one silently takes the default value.
 
 ```python
 from corvidae.hooks import hookimpl
 
+# transform_display_text's spec args; transform_tool_result
+# takes tool_name, result, channel instead.
+
 @hookimpl(wrapper=True)
-def transform_display_text(self, **kwargs):
+def transform_display_text(self, channel, text, result_message):
     result = yield
     if result is not None:
         return my_transform(result)
     return result
 ```
+
+This snippet is for `transform_display_text`, whose spec carries no `result` argument, so `result = yield` rebinds only a local. A `transform_tool_result` wrapper's spec args are `tool_name`, `result`, `channel`: copying this snippet's `text`/`result_message` names fails registration with a PluginValidationError (measured), and the hooks.py example for that hook renames the yielded local to `transformed` so it does not rebind the `result` argument.
 
 For the `should_process_message` broadcast hook, call `pm.ahook.<hook>(...)` and pass the result list to `resolve_reject_wins`:
 
