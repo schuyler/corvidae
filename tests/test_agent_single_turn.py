@@ -776,6 +776,7 @@ class TestChannelProfileClient:
             channel=channel, sender="user", text="hello", trace_id=mint_trace_id())
         await drain(plugin, channel)
 
+        fake_llm.client_for_profile.assert_called_once_with("snap")
         profile_client.chat.assert_awaited_once()
         main_client.chat.assert_not_awaited()
 
@@ -802,3 +803,4 @@ class TestChannelProfileClient:
         await drain(plugin, channel)
 
         main_client.chat.assert_awaited_once()
+        fake_llm.client_for_profile.assert_called_once_with("turbo")
