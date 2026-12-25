@@ -216,8 +216,12 @@ async def run_window_replay(
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    # The request exactly as sent.
-    (out_dir / "input.txt").write_text(json.dumps(prompt, indent=2))
+    # The rendered request — one serialization feeds input.txt and
+    # prompt_sha256, so the hash matches the file's bytes by construction.
+    # (chat() takes the prompt object; the wire body is the client's own
+    # serialization, not necessarily these bytes.)
+    request_bytes = json.dumps(prompt, indent=2).encode("utf-8")
+    (out_dir / "input.txt").write_bytes(request_bytes)
 
     meta = {
         "channel": channel_id,
@@ -226,7 +230,13 @@ async def run_window_replay(
         "window_len": len(window),
         "pending_ids": sorted(pending),
         "prompt_path": prompt_path,
-        "prompt_sha256": hashlib.sha256(instruction.encode()).hexdigest(),
+        # corvidae#1480: each hash names what it hashes — the instruction's
+        # own raw text (input.txt holds the escaped envelope, so this hash
+        # is not directly hashable from the file's bytes; recovering the
+        # instruction requires parsing the envelope), and the rendered
+        # request's bytes (what input.txt holds).
+        "instruction_sha256": hashlib.sha256(instruction.encode("utf-8")).hexdigest(),
+        "prompt_sha256": hashlib.sha256(request_bytes).hexdigest(),
         "model": client.model,
         "base_url": client.base_url,
     }
@@ -282,11 +292,19 @@ async def _main_async(args: argparse.Namespace) -> int:
         print(f"--trials must be >= 1, got {args.trials}", file=sys.stderr)
         return 1
 
-    # Operator files: named failures before anything else runs.
+    # Operator files: named failures before anything else runs. The decode
+    # is explicit utf-8, not the locale default: the same file could hash
+    # differently under another reader's locale, and instruction_sha256 and
+    # the system prompt feed the replay's attribution (sibling fix, #1484).
+    # The catch joins UnicodeDecodeError to OSError: with the decode explicit,
+    # a file a permissive locale would have decoded now raises, and the
+    # named-failure promise covers that path too — #1484's (OSError, ValueError)
+    # covers it by subclass; this try body is reads-only, so the subclass
+    # names it precisely.
     try:
-        instruction = Path(args.instruction_file).read_text()
-        system_prompt = Path(args.system_prompt_file).read_text()
-    except OSError as e:
+        instruction = Path(args.instruction_file).read_text(encoding="utf-8")
+        system_prompt = Path(args.system_prompt_file).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
         print(
             f"cannot read the operator files ({type(e).__name__}: {e}); check "
             f"--instruction-file {args.instruction_file} and "
