@@ -769,7 +769,7 @@ class TestChannelProfileClient:
         orig_get_plugin = plugin.pm.get_plugin
         monkeypatch.setattr(
             plugin.pm, "get_plugin",
-            lambda name: fake_llm if name == "llm" else orig_get_plugin(name),
+            lambda name, *a, **kw: fake_llm if name == "llm" else orig_get_plugin(name, *a, **kw),
         )
 
         await plugin.on_message(
@@ -795,7 +795,7 @@ class TestChannelProfileClient:
         orig_get_plugin = plugin.pm.get_plugin
         monkeypatch.setattr(
             plugin.pm, "get_plugin",
-            lambda name: fake_llm if name == "llm" else orig_get_plugin(name),
+            lambda name, *a, **kw: fake_llm if name == "llm" else orig_get_plugin(name, *a, **kw),
         )
 
         await plugin.on_message(
@@ -812,7 +812,7 @@ class TestChannelProfileClient:
             for r in caplog.records
         ), "expected a warning naming the profile"
 
-    async def test_no_llm_plugin_falls_back_to_main(self, plugin_and_channel):
+    async def test_no_llm_plugin_falls_back_to_main(self, plugin_and_channel, caplog):
         """Defensive branch: profile set but the pm has no llm plugin —
         the lookup is impossible, so the turn warns and runs main.
         (Production-unreachable: one process ships the accessor with the
@@ -832,8 +832,13 @@ class TestChannelProfileClient:
         await drain(plugin, channel)
 
         main_client.chat.assert_awaited_once()
+        import logging
+        assert any(
+            r.levelno == logging.WARNING and "snap" in r.getMessage()
+            for r in caplog.records
+        ), "expected a warning naming the profile"
 
-    async def test_llm_without_accessor_falls_back_to_main(self, plugin_and_channel, monkeypatch):
+    async def test_llm_without_accessor_falls_back_to_main(self, plugin_and_channel, monkeypatch, caplog):
         """hasattr guard: an llm plugin object predating client_for_profile
         takes the same warn-and-main path instead of raising."""
         plugin, channel, db = plugin_and_channel
@@ -850,7 +855,7 @@ class TestChannelProfileClient:
         orig = plugin.pm.get_plugin
         monkeypatch.setattr(
             plugin.pm, "get_plugin",
-            lambda name: _LegacyLLM() if name == "llm" else orig(name),
+            lambda name, *a, **kw: _LegacyLLM() if name == "llm" else orig(name, *a, **kw),
         )
 
         await plugin.on_message(
@@ -858,6 +863,11 @@ class TestChannelProfileClient:
         await drain(plugin, channel)
 
         main_client.chat.assert_awaited_once()
+        import logging
+        assert any(
+            r.levelno == logging.WARNING and "snap" in r.getMessage()
+            for r in caplog.records
+        ), "expected a warning naming the profile"
 
     async def test_default_path_never_consults_llm(self, plugin_and_channel, monkeypatch):
         """profile unset: the resolved-site block is skipped entirely —
@@ -877,7 +887,7 @@ class TestChannelProfileClient:
         orig = plugin.pm.get_plugin
         monkeypatch.setattr(
             plugin.pm, "get_plugin",
-            lambda name: boom if name == "llm" else orig(name),
+            lambda name, *a, **kw: boom if name == "llm" else orig(name, *a, **kw),
         )
 
         await plugin.on_message(

@@ -635,6 +635,27 @@ class TestChannelProfileOverride:
         assert parsed.exact[0][3].profile is None
         assert ChannelConfig().resolve({})["profile"] is None
 
+    def test_wide_entry_profile_name_rejected(self):
+        # The parse loop iterates every channels entry, wide included:
+        # validation is uniform across entry kinds (cp2 adjudication).
+        config = {
+            "llm": {"profiles": {"main": {}, "snap": {}}},
+            "channels": {"phone:*": {"profile": "turbo"}},
+        }
+        with pytest.raises(ValueError) as excinfo:
+            parse_channel_config(config)
+        assert "turbo" in str(excinfo.value)
+
+    def test_explicit_null_profile_means_unset(self):
+        # YAML `profile:` (null) and a missing key are the same reading:
+        # unset, main serves the turn. The design doc pins None = unset.
+        config = {
+            "llm": {"profiles": {"main": {}, "snap": {}}},
+            "channels": {"phone:call-1": {"profile": None}},
+        }
+        parsed = parse_channel_config(config)
+        assert parsed.exact[0][3].profile is None
+
     def test_wide_entry_overlays_dynamic_channel(self):
         config = {
             "llm": {"profiles": {"main": {}, "snap": {}}},
