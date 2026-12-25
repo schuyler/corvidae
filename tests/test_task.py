@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -59,18 +58,6 @@ class TestTask:
         assert task.channel is channel
         assert task.task_id == "abc123def456"
         assert task.description == "fetch data"
-
-    def test_created_at_auto_set(self):
-        """created_at is set to a timestamp between before/after construction."""
-        channel = _make_channel()
-
-        async def work():
-            return "done"
-
-        before = time.time()
-        task = Task(work=work, channel=channel)
-        after = time.time()
-        assert before <= task.created_at <= after
 
     def test_description_defaults_empty(self):
         """description defaults to empty string."""

@@ -93,7 +93,6 @@ class TestTaskStructure:
         from corvidae.task import Task
 
         names = {f.name for f in dataclasses.fields(Task)}
-        assert "trace_id" in names
         assert "annotations" in names
         assert "exchange_key" not in names
         assert "correlation_id" not in names
@@ -259,7 +258,7 @@ class TestAttributionCarriesTraceAndMeta:
 
 
 class TestTaskPluginMetaRoundTrip:
-    async def test_on_task_complete_merges_task_meta_into_notify_meta(self):
+    async def test_on_task_complete_delivers_task_annotations_without_trace_id(self):
         from corvidae.channel import Channel
         from corvidae.task import Task, TaskPlugin
 
@@ -275,15 +274,14 @@ class TestTaskPluginMetaRoundTrip:
             return "result"
 
         task = Task(
-            work=work, channel=channel, trace_id="tid-1",
-            annotations={"origin": "critique"},
+            work=work, channel=channel,
+            annotations={"origin": "critique", "trace_id": "tid-1"},
         )
         await plugin._on_task_complete(task, "the result")
 
         call_kwargs = pm.ahook_raise.on_notify.call_args.kwargs
         assert call_kwargs["annotations"] == {
             "task_id": task.task_id,
-            "trace_id": "tid-1",
             "origin": "critique",
         }
 

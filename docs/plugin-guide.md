@@ -593,7 +593,7 @@ await self.pm.ahook.on_notify(
 )
 ```
 
-and core carries `annotations` untouched to `on_message_persisted`, `before_agent_turn`, `on_agent_response`, every tool call in the cycle, and the usage-log attribution. A notification like this, with no inherited `annotations["trace_id"]`, originates its own trace, so it also gets a fresh `max_turns` budget (reset only when no tool cycle is in flight).
+and core carries `annotations` untouched to `on_message_persisted`, `before_agent_turn`, `on_agent_response`, every tool call in the cycle, and the usage-log attribution. A notification like this, with no inherited `annotations["trace_id"]`, originates its own trace, so it also gets a fresh `max_turns` budget (reset only when no tool cycle is in flight). The report of a `subagent` or `fork_self` run is such a notification: it carries its launching turn's annotations, less `trace_id`, and `task_id`.
 
 Producers that start a background task in `on_start` and inject notifications should wait until the Agent's `started` property is true before calling `on_notify`: `on_start` is broadcast to every plugin concurrently, and `Agent` starts after the broadcast. The Agent is a kernel plugin, so name it in `depends_on` and resolve it typed ([Plugin boundaries](#plugin-boundaries)): `get_dependency(self.pm, "agent", Agent).started`, with `Agent` from `corvidae.agent`.
 
@@ -862,6 +862,7 @@ class MyPlugin:
         async def enqueue_work(instructions: str, _ctx: ToolContext) -> str:
             """Enqueue background work."""
             from corvidae.task import Task
+            from corvidae.attribution import get_attribution
 
             async def work():
                 return await do_something(instructions)
@@ -870,6 +871,7 @@ class MyPlugin:
                 work=work,
                 channel=_ctx.channel,
                 description=instructions[:80],
+                annotations=get_attribution().get("annotations") or {},
             )
             await _ctx.task_queue.enqueue(task)
             return f"Enqueued task {task.task_id}"
@@ -882,7 +884,7 @@ class MyPlugin:
 - `tool_call_id: str` — the LLM-assigned call ID for this invocation
 - `task_queue: TaskQueue | None` — the queue of the plugin registered as `task`, for background work (None if `task` is not registered). A plugin whose tool uses it declares `task` in `depends_on`, so that disabling `task` stops startup naming the plugin instead of leaving a tool that answers with an error
 
-The example returns before its background work finishes, so it has already answered its call: the `Task` carries no call id, and its result arrives as a notification on the channel.
+The example returns before its background work finishes, so it has already answered its call: the `Task` carries no call id, and its result arrives as a notification on the channel. A `Task` given the launching turn's annotations delivers them, less `trace_id`, on that notification; a `Task` without them delivers `task_id` alone.
 
 ## Avoid blocking the event loop
 
@@ -1538,7 +1540,7 @@ class ReviewerPlugin(CorvidaePlugin):
 ```
 
 - Both are `async`; `entries` are pre-formatted lines, admitted as one frame in the order given. An empty list does nothing. `hold` wakes nothing.
-- `hold_and_wake` holds the entries for the channel's turn *of that origin*, and fires one `on_notify` stub (`tool_call_id=None`) to start it. While a stub for a `(channel, origin)` is pending, later batches for the pair queue behind it and fire no second stub, and the first stub's text stands: a wake notification keeps the text it was queued with, so a batch queued behind another's stub does not choose what the woken turn is told. With `stub_text=None` the stub reads `<n> pending <source> item(s)`. The stub's annotations are `{"origin": origin, "held_stub": True}`; `corvidae.held.STUB_ANNOTATION` is that key, and `held` recognises a stub by it, never by origin (task completions and cross-channel notes carry origins too). Keep `origin` short: it shows in the notification header.
+- `hold_and_wake` holds the entries for the channel's turn *of that origin*, and fires one `on_notify` stub (`tool_call_id=None`) to start it. While a stub for a `(channel, origin)` is pending, later batches for the pair queue behind it and fire no second stub, and the first stub's text stands: a wake notification keeps the text it was queued with, so a batch queued behind another's stub does not choose what the woken turn is told. With `stub_text=None` the stub reads `<n> pending <source> item(s)`. The stub's annotations are `{"origin": origin, "held_stub": True}`; `corvidae.held.STUB_ANNOTATION` is that key, and `held` recognises a stub by it (cross-channel notes carry origins too). A turn whose annotations hold `task_id`, a background report, has no origin for `held`, so it takes no wake's entries even when its annotations carry a stub's. Keep `origin` short: it shows in the notification header.
 - A stub whose turn cannot append (a tool call is outstanding) is deferred, not lost: `held` re-fires it from `on_agent_response` once the channel's pending set is empty. A stub that fails to fire is retried the same way, logged at WARNING. A stub whose turn raises before its batches are admitted is not retried by anyone: the pair stays pending, and later batches for it queue until a turn of that origin admits them.
 - Kept batches keep their keys and creation time when a policy leaves some of their entries out.
 - An entry over `agent.held_entry_max_chars` (default 8000) is cut to that many characters and the rest goes to the notification spill, with a line saying where. It is never dropped.

@@ -743,8 +743,6 @@ class AppraisalPlugin(CorvidaePlugin):
                 work=_work,
                 channel=channel,
                 description="appraisal:stage2",
-                trace_id=trace_id,
-                annotations=annotations,
                 deliver=False,
             ))
         except Exception:

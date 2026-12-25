@@ -61,7 +61,8 @@ reach ``on_agent_response``, so they are never judged. The recursion brake is
 delivery, not eligibility (Critique 4): non-empty findings on a
 ``critique``-origin turn never wake a turn; they wait as CONTEXT for the
 channel's next turn, so no chain of corrections forms. The origin propagates
-through tool cycles and onto notes (§3.5.10), so tool use can't bypass it. A
+through tool cycles, onto notes (§3.5.10) and onto a ``subagent`` or
+``fork_self`` report, so tool use can't bypass it. A
 response another gate withheld stays eligible (a hold for revision is not such a gate) — the agent thought it, so
 critique may still object. A decline (an unsent ``NO_REPLY`` or empty final,
 ``silence.is_decline``) is not a response and is never judged (#420).
@@ -1506,7 +1507,7 @@ class CritiquePlugin(CorvidaePlugin):
         text = self._originating_texts.get(trace_id)
         return text if text is not None else fallback
 
-    async def _enqueue(self, channel, trace_id, annotations, description, work) -> None:
+    async def _enqueue(self, channel, trace_id, description, work) -> None:
         """Enqueue one silent critique task (deliver=False), fail-soft."""
         queue = get_dependency(self.pm, "task", TaskPlugin).task_queue
         if queue is None:
@@ -1517,8 +1518,6 @@ class CritiquePlugin(CorvidaePlugin):
                 work=work,
                 channel=channel,
                 description=description,
-                trace_id=trace_id,
-                annotations=annotations,
                 deliver=False,
             ))
         except Exception:
@@ -1542,7 +1541,7 @@ class CritiquePlugin(CorvidaePlugin):
                 origin=origin)
             return ""
 
-        await self._enqueue(channel, trace_id, annotations, "critique", _work)
+        await self._enqueue(channel, trace_id, "critique", _work)
 
     def _random_lens(self, offered: list[str]) -> str:
         """One of the offered lens names, drawn with the injectable RNG."""
@@ -1679,7 +1678,7 @@ class CritiquePlugin(CorvidaePlugin):
                     channel, trace_id, text_in, response_text, claims, origin=origin)
                 return ""
 
-            await self._enqueue(channel, trace_id, annotations, "critique:provenance", _work)
+            await self._enqueue(channel, trace_id, "critique:provenance", _work)
 
         # The lens: chosen from THIS exchange's vector, after provenance so a
         # problem choosing can't cost the provenance check its turn.

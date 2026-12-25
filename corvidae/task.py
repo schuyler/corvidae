@@ -20,7 +20,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 if TYPE_CHECKING:
     from corvidae.channel import Channel
@@ -37,6 +37,8 @@ TASK_FAILURE_TEMPLATE = "Task {task_id} failed: {error}"
 # from the failure template so a cancel is never mistaken for a crash.
 # Format with task_id=<str>.
 TASK_CANCELLED_TEMPLATE = "Task {task_id} cancelled."
+# The annotation key that marks a notification as a task's report.
+REPORT_ANNOTATION: Final = "task_id"
 # Number of completed task records shown in TaskQueue.status() output.
 STATUS_HISTORY_COUNT = 3
 
@@ -52,18 +54,15 @@ class Task:
         work: Async callable returning a result string.
         channel: Channel to deliver results to.
         task_id: Unique identifier (auto-generated 12-char hex).
-        created_at: Unix timestamp of creation.
         description: Human-readable label for status display.
         ctx: contextvars.Context captured at Task creation time (i.e. in
             the enqueuing caller's context). The worker runs the work
             inside this context so attribution set by the enqueuer is
             visible to the task body — worker coroutines are created once
             at startup and would otherwise never see it.
-        trace_id: The trace this task belongs to, set by the plugin that
-            builds the task.
-        annotations: Extensible annotations, opaque to core. Set alongside
-            trace_id and merged into the completion notification's
-            annotations by TaskPlugin.
+        annotations: The launching turn's annotations, opaque to core.
+            TaskPlugin delivers them, less ``trace_id``, on the completion
+            notification.
         deliver: When False, the task is silent: completion fires no
             on_notify, and therefore no main-model turn. Failures are still logged by the worker.
     """
@@ -71,10 +70,8 @@ class Task:
     work: Callable[[], Awaitable[str]]
     channel: Channel
     task_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
-    created_at: float = field(default_factory=time)
     description: str = ""
     ctx: contextvars.Context = field(default_factory=contextvars.copy_context)
-    trace_id: str | None = None
     annotations: dict = field(default_factory=dict)
     deliver: bool = True
 
@@ -534,10 +531,11 @@ class TaskPlugin(CorvidaePlugin):
         if not task.deliver:
             return
         text = f"[Task {task.task_id}] {result}"
+        # The loop continues a trace from a ``trace_id`` annotation; the report
+        # starts its own exchange, so that key is left out.
         annotations = {
-            "task_id": task.task_id,
-            "trace_id": task.trace_id,
-            **task.annotations,
+            REPORT_ANNOTATION: task.task_id,
+            **{k: v for k, v in task.annotations.items() if k != "trace_id"},
         }
         try:
             # A background result is cut here when a spill service can (#744).

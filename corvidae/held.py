@@ -54,15 +54,17 @@ from corvidae.hooks import (
 )
 from corvidae.provenance import cut_text
 from corvidae.spill import NotificationSpill
+from corvidae.task import REPORT_ANNOTATION
 
 logger = logging.getLogger(__name__)
 
 #: ``agent.held_entry_max_chars`` when unset: one held entry's character ceiling.
 DEFAULT_HELD_ENTRY_MAX_CHARS = 8000
 
-#: The annotation key ``held`` stamps on every stub it fires, so it can tell a
-#: held-text stub from a task completion or a note that carries the same
-#: origin: a stub is recognised by this key, never by its origin.
+#: The annotation key ``held`` stamps on every stub it fires. A turn that
+#: carries it and an origin is a wake's turn, unless it also carries
+#: ``REPORT_ANNOTATION``: a background report carries its launching turn's
+#: annotations, so it can carry this key, and is not a wake.
 STUB_ANNOTATION = "held_stub"
 
 #: The mandatory injection-defense frame around every admitted batch. Policy
@@ -400,7 +402,9 @@ class HeldContext(CorvidaePlugin):
 
         With no call outstanding the turn admits the due held text and the
         in-time answers. Otherwise the answers are held for the next turn that
-        can take them, and a wake that arrived is marked for a re-fire.
+        can take them, and a wake that arrived is marked for a re-fire. A turn
+        that carries ``REPORT_ANNOTATION`` has no origin for this purpose, so it
+        takes no pair's entries and marks no wake.
         """
 
         async def on_late(plugin_name: str, answer: object) -> bool:
@@ -431,7 +435,7 @@ class HeldContext(CorvidaePlugin):
                 contributions.append(answer)
             elif answer is not None:
                 self._warn_stray("a before_held_compose implementation", answer, channel)
-        origin = annotations.get("origin")
+        origin = None if REPORT_ANNOTATION in annotations else annotations.get("origin")
         if not channel.pending_tool_call_ids:
             await self.admit_for_turn(
                 channel, channel.conversation, trace_id=trace_id, origin=origin,
@@ -440,8 +444,8 @@ class HeldContext(CorvidaePlugin):
             return
         for contribution in contributions:
             await self._hold_contribution(channel, contribution, trace_id=trace_id)
-        # A wake, recognised by the stub key and never by its origin, has
-        # spent its turn without being admitted: re-fire it when the cycle ends.
+        # A wake has spent its turn without being admitted: re-fire it when the
+        # cycle ends.
         if STUB_ANNOTATION in annotations and origin is not None:
             pair = (channel.id, origin)
             self._stub_pending.discard(pair)

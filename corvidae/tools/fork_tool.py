@@ -103,6 +103,8 @@ class ForkToolPlugin(CorvidaePlugin):
 
         The messages list is ``[my prompt, the task]`` — a fresh window with no
         channel history. That's the freshness that gives the fork fresh eyes.
+        The task carries the launching turn's annotations, which its report
+        delivers.
         """
         task_queue = ctx.task_queue
         if task_queue is None:
@@ -199,6 +201,7 @@ class ForkToolPlugin(CorvidaePlugin):
             work=work,
             channel=channel,
             description=f"fork: {task[:80]}",
+            annotations=attr.get("annotations") or {},
         )
         await task_queue.enqueue(fork_task)
         return f"Fork task {fork_task.task_id} enqueued: {task[:80]}"

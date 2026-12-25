@@ -269,7 +269,8 @@ class SubagentPlugin(CorvidaePlugin):
         excludes the subagent tool from the set, uses the shared subagent-stage client
         from LLMPlugin, and enqueues the task. Returns immediately; the result
         arrives as a notification on the calling channel
-        (TaskPlugin -> on_notify -> Agent).
+        (TaskPlugin -> on_notify -> Agent). The task carries the launching
+        turn's annotations, which its report delivers.
 
         Args:
             instructions: The user-provided instructions for the subagent.
@@ -378,6 +379,7 @@ class SubagentPlugin(CorvidaePlugin):
             work=work,
             channel=channel,
             description=description,
+            annotations=attr.get("annotations") or {},
         )
         await task_queue.enqueue(task)
         return f"Subagent task {task.task_id} enqueued: {description}"

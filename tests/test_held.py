@@ -615,6 +615,33 @@ class TestStubLifecycle:
 
         assert failing.calls == 2
 
+    async def test_a_report_turn_with_a_call_outstanding_does_not_refire_the_wake(
+        self, store
+    ):
+        """A background report's turn carries its launching wake's annotations
+        and a ``task_id``. Arriving with a call outstanding while a second
+        wake is pending, it fires no extra wake, and the second wake's entry
+        is admitted at the second wake's turn."""
+        held, channel = store.held, store.channel
+        await held.hold_and_wake(channel, "critique", "critique", ["one"])
+        first = store.notify.await_args_list[0].kwargs["annotations"]
+        await held.before_agent_turn(channel=channel, trace_id="t-wake", annotations=first)
+        await held.hold_and_wake(channel, "critique", "critique", ["two"])
+
+        channel.pending_tool_call_ids = {"c1"}
+        await held.before_agent_turn(
+            channel=channel, trace_id="t-report", annotations={**first, "task_id": "abc"}
+        )
+        channel.pending_tool_call_ids = set()
+        await held.on_agent_response(channel=channel)
+        assert store.notify.await_count == 2
+
+        second = store.notify.await_args_list[1].kwargs["annotations"]
+        before = store.context_rows()
+        await held.before_agent_turn(channel=channel, trace_id="t-wake-2", annotations=second)
+        assert not any("two" in row for row in before), before
+        assert any("two" in row for row in store.context_rows()[len(before):])
+
     async def test_the_stub_text_carries_the_pending_count(self, store):
         """With no ``stub_text``, the stub says how many entries are held."""
         await store.held.hold_and_wake(

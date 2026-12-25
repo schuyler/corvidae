@@ -2259,7 +2259,7 @@ silence default holds for every waking lens however the stubs coalesce. A
 funnel keeps one stub per drain, so a note cannot say which lens woke the
 turn: both notes open on "your critique left findings in the critique
 context" and describe each remedy conditionally (#1134).
-On a critique-origin turn (a correction, or a turn a note from one woke)
+On a critique-origin turn (a correction, a turn a note from one woke, or the report of a `subagent` or `fork_self` run that such a turn launched)
 nothing wakes: its provenance, proactivity, retention and other waking findings all wait
 for the channel's next turn, so a correction never starts another (PRD
 §3.7 Critique 4). Retention findings then wait without the filing stub. The plugin's
@@ -2609,7 +2609,8 @@ when a producer stamped one (the scheduler stamps `reminder`,
 plugin saw in `on_message_admitted` (a bounded LRU of 1024), else the origin `resolve_trace_origin` returns for the trace (so a user exchange whose trace
 fell out of the LRU during a long tool cycle is still `user`), else `task`.
 Tool cycles carry the item's annotations forward, so an exchange keeps its origin
-through its tool calls. The gate reports with `origin=None`, so it can't relabel a trace. The origin is looked up only
+through its tool calls. The report of a `subagent` or `fork_self` run carries its
+launching turn's annotations, less `trace_id`. The gate reports with `origin=None`, so it can't relabel a trace. The origin is looked up only
 when a quiet origin is configured.
 
 **The decide gate** (`should_send_response`):
@@ -2640,7 +2641,7 @@ turn; the kernel logs the exception at ERROR, with its traceback, before this
 hook runs, and records `error fallback not sent: vetoed by should_send_response`
 at INFO. Neither kernel line names the origin, so what ties the missing message
 to it is this row: `outcomes.suppressed = {"error": true}` together with
-`quiet_origin`. `user` and
+`quiet_origin`. A `subagent` or `fork_self` report carries the `origin` annotation of the turn that launched it, so a quiet origin stays quiet on the report's turn; a report launched from a turn without one has origin `task`. `user` and
 `reminder` are never quiet; listing either is ignored with a warning, and a
 value that is not a list of strings fails open with a warning naming the
 channel. The list resolves like any tunable: a channel's `set_settings`

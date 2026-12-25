@@ -261,7 +261,7 @@ class TestOriginatingTextLRU:
 
 
 class TestTrigger:
-    async def test_one_silent_task_enqueued_and_stamped(self, tmp_path):
+    async def test_one_silent_task_enqueued(self, tmp_path):
         env = await build_env(tmp_path)
         await env.appraisal.on_agent_response(
             channel=env.channel, request_text="req", response_text="resp",
@@ -272,8 +272,6 @@ class TestTrigger:
         assert queue.queue.qsize() == 1
         task = queue.queue.get_nowait()
         assert task.deliver is False
-        assert task.trace_id == "k1"
-        assert task.annotations == {}
         assert "appraisal" in task.description
         await _teardown(env)
 
