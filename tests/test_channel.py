@@ -805,11 +805,16 @@ class TestChannelProfileOverride:
             },
             "channels": {},
         }
-        for value in ("snap", 5, ["main"]):
+        # a defined name is refused too: the key itself is the problem
+        for value in ("snap", "main", 5, ["main"]):
             config = dict(base, agent={"profile": value})
             with pytest.raises(ValueError) as excinfo:
                 parse_channel_config(config)
             assert "llm.defaults.chat" in str(excinfo.value)
+        # the refusal is independent of the llm section: the minimal path
+        # does not swallow it
+        with pytest.raises(ValueError, match="llm.defaults.chat"):
+            parse_channel_config({"channels": {}, "agent": {"profile": "snap"}})
         # null reads as unset — the repo-wide idiom — and passes
         parse_channel_config(dict(base, agent={"profile": None}))
         # the agent section without the key passes untouched
