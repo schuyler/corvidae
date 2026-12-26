@@ -766,6 +766,10 @@ class TestChannelProfileOverride:
         with pytest.raises(ValueError) as excinfo:
             parse_channel_config(config)
         assert "unknown profile" in str(excinfo.value)
+        # the other half: an unreferenced null block is absorbed by the
+        # parser and must not disturb a valid reference
+        config["channels"] = {"phone:call-1": {"profile": "main"}}
+        assert parse_channel_config(config).exact[0][3].profile == "main"
 
     def test_agent_profile_validated(self):
         # mutation: dropping the agent-level validation lets a list value
