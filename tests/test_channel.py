@@ -610,13 +610,25 @@ class TestChannelsShapeAndScalarTypes:
 # Section 6.x — Channel-scoped profile override (channels.<id>.profile)
 # ---------------------------------------------------------------------------
 
+def _llm_profiles_section(*names):
+    """A minimal valid llm section: one provider, one chat profile per name.
+
+    parse_channel_config validates profile names against the PARSED llm
+    section, so test configs carry what production configs carry.
+    """
+    return {
+        "providers": {"main": {"base_url": "http://localhost:1"}},
+        "profiles": {n: {"model": f"{n}-model"} for n in names},
+    }
+
+
 class TestChannelProfileOverride:
     """A channel can name an llm.profiles entry; that channel's turns run the
-    profile's client instead of the agent-wide main one (phone-line latency)."""
+    profile's client instead of the agent-wide main one."""
 
     def test_profile_accepted_in_exact_and_wide_entries(self):
         config = {
-            "llm": {"profiles": {"main": {}, "snap": {}, "quick": {}}},
+            "llm": _llm_profiles_section("main", "snap", "quick"),
             "channels": {
                 "signal:1234": {"profile": "snap"},
                 "phone:*": {"profile": "quick"},
@@ -637,9 +649,9 @@ class TestChannelProfileOverride:
 
     def test_wide_entry_profile_name_rejected(self):
         # The parse loop iterates every channels entry, wide included:
-        # validation is uniform across entry kinds (cp2 adjudication).
+        # validation is uniform across entry kinds.
         config = {
-            "llm": {"profiles": {"main": {}, "snap": {}}},
+            "llm": _llm_profiles_section("main", "snap"),
             "channels": {"phone:*": {"profile": "turbo"}},
         }
         with pytest.raises(ValueError) as excinfo:
@@ -652,7 +664,7 @@ class TestChannelProfileOverride:
         # consequence (unset serves main) is pinned by
         # test_default_path_never_consults_llm.
         config = {
-            "llm": {"profiles": {"main": {}, "snap": {}}},
+            "llm": _llm_profiles_section("main", "snap"),
             "channels": {"phone:call-1": {"profile": None}},
         }
         parsed = parse_channel_config(config)
@@ -660,7 +672,7 @@ class TestChannelProfileOverride:
 
     def test_wide_entry_overlays_dynamic_channel(self):
         config = {
-            "llm": {"profiles": {"main": {}, "snap": {}}},
+            "llm": _llm_profiles_section("main", "snap"),
             "channels": {"phone:*": {"profile": "snap"}},
         }
         registry = ChannelRegistry({})
@@ -670,7 +682,7 @@ class TestChannelProfileOverride:
 
     def test_exact_entry_wins_over_wide(self):
         config = {
-            "llm": {"profiles": {"main": {}, "snap": {}, "quick": {}}},
+            "llm": _llm_profiles_section("main", "snap", "quick"),
             "channels": {
                 "phone:*": {"profile": "snap"},
                 "phone:call-9": {"profile": "quick"},
@@ -685,7 +697,7 @@ class TestChannelProfileOverride:
 
     def test_unknown_profile_name_rejected_with_accepted_list(self):
         config = {
-            "llm": {"profiles": {"main": {}, "snap": {}}},
+            "llm": _llm_profiles_section("main", "snap"),
             "channels": {"phone:call-1": {"profile": "turbo"}},
         }
         with pytest.raises(ValueError) as excinfo:
@@ -695,16 +707,16 @@ class TestChannelProfileOverride:
         assert "snap" in msg
 
     def test_non_string_profile_key_rejected_with_value_error(self):
+        # The rendering pin moved: parse_llm_config rejects non-string
+        # profile names (#471) before channel validation builds any list,
+        # so the accepted-list message can no longer carry an int key.
         config = {
             "llm": {"profiles": {123: {}, "snap": {}}},
             "channels": {"phone:call-1": {"profile": "turbo"}},
         }
         with pytest.raises(ValueError) as excinfo:
             parse_channel_config(config)
-        msg = str(excinfo.value)
-        assert "turbo" in msg
-        assert "123" in msg  # the int key str-rendered into the accepted list
-        assert "snap" in msg
+        assert "123" in str(excinfo.value)
 
     @pytest.mark.parametrize("bad", [5, True, "", " snap "])
     def test_bad_profile_value_rejected(self, bad):
@@ -718,3 +730,57 @@ class TestChannelProfileOverride:
         config = {"channels": {"phone:call-1": {"profile": "anything"}}}
         parsed = parse_channel_config(config)
         assert parsed.exact[0][3].profile == "anything"
+
+    def test_embedding_profile_rejected(self):
+        # mutation: dropping the kind check lets an embedding profile through
+        # — every turn on the channel would then send chat requests to an
+        # embedding model and fail. This test fails.
+        config = {
+            "llm": {
+                "providers": {"main": {"base_url": "http://localhost:1"}},
+                "profiles": {
+                    "main": {"model": "m"},
+                    "emb": {"model": "e", "kind": "embedding",
+                            "dimensions": 4},
+                },
+            },
+            "channels": {"phone:call-1": {"profile": "emb"}},
+        }
+        with pytest.raises(ValueError) as excinfo:
+            parse_channel_config(config)
+        assert "embedding profile" in str(excinfo.value)
+        config["channels"] = {"phone:call-1": {"profile": "main"}}
+        assert parse_channel_config(config).exact[0][3].profile == "main"
+
+    def test_null_profile_block_name_rejected(self):
+        # mutation: validating against the raw llm.profiles keys instead of
+        # the parsed ones accepts a name parse_llm_config absorbed as absent
+        # — the turn would warn and fall back on a config that parses clean.
+        config = {
+            "llm": {
+                "providers": {"main": {"base_url": "http://localhost:1"}},
+                "profiles": {"main": {"model": "m"}, "ghost": None},
+            },
+            "channels": {"phone:call-1": {"profile": "ghost"}},
+        }
+        with pytest.raises(ValueError) as excinfo:
+            parse_channel_config(config)
+        assert "unknown profile" in str(excinfo.value)
+
+    def test_agent_profile_validated(self):
+        # mutation: dropping the agent-level validation lets a list value
+        # reach client_for_profile's dict.get — an unhashable TypeError
+        # outside the turn's error handling, zero requests, no reply.
+        base = {
+            "llm": {
+                "providers": {"main": {"base_url": "http://localhost:1"}},
+                "profiles": {"main": {"model": "m"}},
+            },
+            "channels": {},
+        }
+        for bad in (["snap"], 5, "ghost"):
+            config = dict(base, agent={"profile": bad})
+            with pytest.raises(ValueError):
+                parse_channel_config(config)
+        config = dict(base, agent={"profile": "main"})
+        parse_channel_config(config)  # a defined chat profile passes

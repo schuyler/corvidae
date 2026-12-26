@@ -22,6 +22,7 @@ from time import time
 from typing import TYPE_CHECKING
 
 from corvidae.fork import parse_forks_config
+from corvidae.llm_plugin import parse_llm_config
 from corvidae.prompts import read_prompt_files
 from corvidae.tool_policy import parse_channel_tools
 # Transport/session metadata parked on Channel.runtime_overrides — never
@@ -182,9 +183,10 @@ class ChannelConfig:
     check_allowance: float | None = None
     # Parallel tool calls allowed per turn; None = no limit (#285).
     max_tool_calls_per_turn: int | None = None
-    # An llm.profiles entry whose client runs this channel's turns instead
-    # of the agent-wide main profile; None = main. Channel-scoped so a
-    # latency-sensitive line (phone) can run a fast profile alone.
+    # An llm.profiles entry (kind chat) whose client runs this channel's
+    # turns instead of the agent-wide main profile; None = main.
+    # Channel-scoped: one channel can run a fast profile alone without
+    # moving the agent-wide default.
     profile: str | None = None
     # channels.<id>.tools.disabled, layered on the global tools.disabled
     # (issue #149). Unlike the fields above it is not merged by resolve():
@@ -239,6 +241,9 @@ class ChannelConfig:
                 if self.max_tool_calls_per_turn is not None
                 else agent_defaults.get("max_tool_calls_per_turn")
             ),
+            # The wide-entry overlay lands in agent_defaults before this
+            # fallback runs (resolve_config), so this line serves wide
+            # entries and the agent section alike — not just agent.profile.
             "profile": (
                 self.profile if self.profile is not None
                 else agent_defaults.get("profile")
@@ -520,6 +525,38 @@ def _short_repr(value: object) -> str:
     return text
 
 
+def _check_profile_name(value, chat_profiles, parsed_profiles, where):
+    """Raise unless value is None or names a chat-kind llm.profiles entry.
+
+    Checked against the PARSED profiles: parse_llm_config has absorbed null
+    blocks and resolved extends, so the accepted set is what a turn can
+    actually run on. parsed_profiles empty means the config carries no llm
+    section — the minimal case, where any unadorned string is accepted and
+    the turn path warns and falls back when the name has no client. Messages
+    follow llm_plugin's _profile_name and defaults-kind patterns.
+    """
+    if value is None:
+        return
+    if not isinstance(value, str) or not value or value != value.strip():
+        raise ValueError(
+            f"{where} must be a non-empty unadorned string naming an "
+            f"llm.profiles entry; got {_short_repr(value)}"
+        )
+    if not parsed_profiles:
+        return
+    if value not in parsed_profiles:
+        raise ValueError(
+            f"{where} names unknown profile {value!r}; defined chat "
+            f"profiles: {', '.join(sorted(chat_profiles))}"
+        )
+    if value not in chat_profiles:
+        kind = parsed_profiles[value].get("kind", "chat")
+        raise ValueError(
+            f"{where} names {value!r}, a {kind} profile; name a profile "
+            f"of kind chat"
+        )
+
+
 def parse_positive_int(value: object, key: str) -> int:
     """Return ``value`` as a positive integer, or raise ValueError.
 
@@ -604,13 +641,20 @@ def parse_channel_config(config: dict) -> ParsedChannels:
             f"{_short_repr(channels_config)} ({type(channels_config).__name__})"
         )
     parsed: list[tuple[str, str, str, ChannelConfig]] = []
-    # Known llm.profiles names for entry validation; empty when the config
-    # carries no llm.profiles block (minimal configs accept any string —
-    # the turn path warns and falls back when the name has no client).
-    _llm = config.get("llm") if isinstance(config, dict) else None
-    _profiles = _llm.get("profiles") if isinstance(_llm, dict) else None
-    known_profiles = (
-        frozenset(_profiles) if isinstance(_profiles, dict) else frozenset()
+    # Profile names for entry validation come from the PARSED llm section:
+    # parse_llm_config absorbs null blocks, resolves extends, and fills
+    # kind, so the accepted set is exactly the chat-kind profiles a turn can
+    # run on. Startup and reload parse llm before channels (runtime.py,
+    # config_watcher.py), so a config reaching here with an llm section is
+    # already valid. No llm section is the minimal case: any unadorned string
+    # is accepted, and the turn path warns and falls back when the name has
+    # no client.
+    _llm_section = config.get("llm") if isinstance(config, dict) else None
+    _llm_cfg = parse_llm_config(_llm_section) if _llm_section is not None else None
+    parsed_profiles = _llm_cfg.profiles if _llm_cfg is not None else {}
+    chat_profiles = frozenset(
+        name for name, block in parsed_profiles.items()
+        if block.get("kind", "chat") == "chat"
     )
 
     wide: list[WideEntry] = []
@@ -678,21 +722,10 @@ def parse_channel_config(config: dict) -> ParsedChannels:
             f"channels.{channel_id}.max_tool_calls_per_turn",
             minimum=1,
         )
-        raw_profile = overrides.get("profile")
-        if raw_profile is not None:
-            if (not isinstance(raw_profile, str) or not raw_profile
-                    or raw_profile != raw_profile.strip()):
-                raise ValueError(
-                    f"channels.{channel_id}.profile must be a non-empty "
-                    f"unadorned string naming an llm.profiles entry; got "
-                    f"{_short_repr(raw_profile)}"
-                )
-            if known_profiles and raw_profile not in known_profiles:
-                raise ValueError(
-                    f"channels.{channel_id}.profile={raw_profile!r} is not "
-                    f"an llm.profiles entry; accepted: "
-                    f"{', '.join(sorted(map(str, known_profiles)))}"
-                )
+        _check_profile_name(
+            overrides.get("profile"), chat_profiles, parsed_profiles,
+            f"channels.{channel_id}.profile",
+        )
         channel_config = ChannelConfig(
             register_prompt=overrides.get("register_prompt"),
             max_context_tokens=overrides.get("max_context_tokens"),
@@ -709,6 +742,17 @@ def parse_channel_config(config: dict) -> ParsedChannels:
             wide.append(WideEntry(key=channel_id, prefix=prefix, config=channel_config))
         else:
             parsed.append((channel_id, transport, scope, channel_config))
+
+    # agent.profile is the channel key's fallback layer (resolve_config
+    # overlays agent defaults under wide entries), so it carries the same
+    # rules — validated here, where the parsed profiles are at hand.
+    _agent = config.get("agent") if isinstance(config, dict) else None
+    if isinstance(_agent, dict):
+        _check_profile_name(
+            _agent.get("profile"), chat_profiles, parsed_profiles,
+            "agent.profile",
+        )
+
     return ParsedChannels(exact=tuple(parsed), wide=tuple(wide))
 
 
