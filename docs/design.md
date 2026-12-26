@@ -3230,7 +3230,7 @@ hook (`stages[name] = kind`, kind `"chat"` or `"embedding"`), which
 profiles. A stage resolves to the profile `llm.stages` maps it to; a stage
 the map doesn't name uses its kind's default profile (`LLMConfig.profile_for`).
 There are no fallback chains. Main turns are not a stage: they use the
-default chat profile.
+default chat profile, unless their channel names one (`channels.<id>.profile`).
 
 `LLMPlugin.get_client()` returns the default chat profile's client (main
 turns). `get_client(stage)` returns the client for a registered stage, or

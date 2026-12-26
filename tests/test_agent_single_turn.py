@@ -746,3 +746,96 @@ class TestCompactionFailureResilience:
             "Expected a WARNING log about compaction failure; "
             "exceptions must not be silently swallowed"
         )
+
+
+class TestChannelProfileClient:
+    """A channel-scoped profile routes the turn's LLM call to that profile's
+    client; the agent-wide main client is untouched for other channels."""
+
+    async def test_turn_uses_channel_profile_client(self, plugin_and_channel, monkeypatch):
+        plugin, channel, db = plugin_and_channel
+
+        main_client = MagicMock()
+        main_client.chat = AsyncMock(return_value=_make_text_response("main"))
+        profile_client = MagicMock()
+        profile_client.chat = AsyncMock(return_value=_make_text_response("snap"))
+        plugin._client = main_client
+        plugin._mark_started()
+
+        channel.config = ChannelConfig(profile="snap")
+
+        fake_llm = MagicMock()
+        fake_llm.client_for_profile = MagicMock(return_value=profile_client)
+        orig_get_plugin = plugin.pm.get_plugin
+        monkeypatch.setattr(
+            plugin.pm, "get_plugin",
+            lambda name, *a, **kw: fake_llm if name == "llm" else orig_get_plugin(name, *a, **kw),
+        )
+
+        await plugin.on_message(
+            channel=channel, sender="user", text="hello", trace_id=mint_trace_id())
+        await drain(plugin, channel)
+
+        fake_llm.client_for_profile.assert_called_once_with("snap")
+        profile_client.chat.assert_awaited_once()
+        main_client.chat.assert_not_awaited()
+
+    async def test_unknown_profile_falls_back_to_main_client(self, plugin_and_channel, monkeypatch, caplog):
+        plugin, channel, db = plugin_and_channel
+
+        main_client = MagicMock()
+        main_client.chat = AsyncMock(return_value=_make_text_response("main"))
+        plugin._client = main_client
+        plugin._mark_started()
+
+        channel.config = ChannelConfig(profile="turbo")
+
+        fake_llm = MagicMock()
+        fake_llm.client_for_profile = MagicMock(return_value=None)
+        orig_get_plugin = plugin.pm.get_plugin
+        monkeypatch.setattr(
+            plugin.pm, "get_plugin",
+            lambda name, *a, **kw: fake_llm if name == "llm" else orig_get_plugin(name, *a, **kw),
+        )
+
+        await plugin.on_message(
+            channel=channel, sender="user", text="hello", trace_id=mint_trace_id())
+        await drain(plugin, channel)
+
+        main_client.chat.assert_awaited_once()
+        # The consult happened (path pinned) and the fallback was loud,
+        # not silent.
+        import logging
+        fake_llm.client_for_profile.assert_called_once_with("turbo")
+        assert any(
+            r.levelno == logging.WARNING and "turbo" in r.getMessage()
+            for r in caplog.records
+        ), "expected a warning naming the profile"
+
+    async def test_default_path_never_consults_llm(self, plugin_and_channel, monkeypatch):
+        """profile unset: the resolved-site block is skipped entirely —
+        client_for_profile is never called and the main client serves the
+        turn, so the no-profile path is untouched."""
+        plugin, channel, db = plugin_and_channel
+        assert channel.config.profile is None, "fixture precondition"
+
+        main_client = MagicMock()
+        main_client.chat = AsyncMock(return_value=_make_text_response("main"))
+        plugin._client = main_client
+        plugin._mark_started()
+
+        boom = MagicMock()
+        boom.client_for_profile = MagicMock(
+            side_effect=AssertionError("default path consulted the llm plugin"))
+        orig = plugin.pm.get_plugin
+        monkeypatch.setattr(
+            plugin.pm, "get_plugin",
+            lambda name, *a, **kw: boom if name == "llm" else orig(name, *a, **kw),
+        )
+
+        await plugin.on_message(
+            channel=channel, sender="user", text="hello", trace_id=mint_trace_id())
+        await drain(plugin, channel)
+
+        main_client.chat.assert_awaited_once()
+        boom.client_for_profile.assert_not_called()

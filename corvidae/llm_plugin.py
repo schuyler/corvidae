@@ -764,6 +764,16 @@ class LLMPlugin(CorvidaePlugin):
         profile = self.resolve_profile(stage)
         return self._clients[profile] if profile is not None else None
 
+    def client_for_profile(self, profile: str) -> LLMClient | None:
+        """The client for a profile named directly, or None when it has none.
+
+        Stage-based lookup maps through llm.stages; a channel config names
+        a profile directly, so the caller needs the profile-keyed surface.
+        Unknown names return None — the turn path warns and falls back to
+        the main client.
+        """
+        return self._clients.get(profile)
+
     def profile_config(self, stage: str | None = None) -> dict:
         """The resolved settings of ``stage``'s profile, or {} when it has
         none. Read-only: the dict is the plugin's own."""

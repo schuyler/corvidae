@@ -22,6 +22,7 @@ from time import time
 from typing import TYPE_CHECKING
 
 from corvidae.fork import parse_forks_config
+from corvidae.llm_plugin import parse_llm_config
 from corvidae.prompts import read_prompt_files
 from corvidae.tool_policy import parse_channel_tools
 # Transport/session metadata parked on Channel.runtime_overrides — never
@@ -106,6 +107,7 @@ def validate_agent_config(agent: dict) -> None:
 CHANNEL_ENTRY_KEYS: tuple[str, ...] = (
     "register_prompt", "max_context_tokens", "max_turns",
     "max_tool_calls_per_turn", "tool_turn_text", "tools", "check_allowance",
+    "profile",
 )
 
 #: Channel key replaced by ``register_prompt`` (#316): the identity is
@@ -181,6 +183,11 @@ class ChannelConfig:
     check_allowance: float | None = None
     # Parallel tool calls allowed per turn; None = no limit (#285).
     max_tool_calls_per_turn: int | None = None
+    # An llm.profiles entry (kind chat) whose client runs this channel's
+    # turns instead of the agent-wide main profile; None = main.
+    # Channel-scoped: one channel can run a fast profile alone without
+    # moving the agent-wide default.
+    profile: str | None = None
     # channels.<id>.tools.disabled, layered on the global tools.disabled
     # (issue #149). Unlike the fields above it is not merged by resolve():
     # the Agent snapshots it per conversation (corvidae/tool_policy.py),
@@ -234,6 +241,15 @@ class ChannelConfig:
                 if self.max_tool_calls_per_turn is not None
                 else agent_defaults.get("max_tool_calls_per_turn")
             ),
+            # The wide-entry overlay lands in agent_defaults before this
+            # fallback runs (resolve_config), so this line is how a
+            # transport-wide entry's profile reaches the channel. There is
+            # no agent-level profile key: llm.defaults.chat sets the
+            # agent-wide profile, and agent.profile is refused at parse.
+            "profile": (
+                self.profile if self.profile is not None
+                else agent_defaults.get("profile")
+            ),
         }
 
         if runtime_overrides:
@@ -260,7 +276,7 @@ class ChannelConfig:
 #: is unioned by Channel.disabled_tools instead).
 _SCALAR_FIELDS = (
     "register_prompt", "max_context_tokens", "tool_turn_text", "max_turns",
-    "max_tool_calls_per_turn",
+    "max_tool_calls_per_turn", "profile",
 )
 
 #: The suffix that turns a ``channels:`` key into a transport-wide entry.
@@ -511,6 +527,38 @@ def _short_repr(value: object) -> str:
     return text
 
 
+def _check_profile_name(value, chat_profiles, parsed_profiles, where):
+    """Raise unless value is None or names a chat-kind llm.profiles entry.
+
+    Checked against the PARSED profiles: parse_llm_config has absorbed null
+    blocks and resolved extends, so the accepted set is what a turn can
+    actually run on. parsed_profiles empty means the config carries no llm
+    section — the minimal case, where any unadorned string is accepted and
+    the turn path warns and falls back when the name has no client. Messages
+    follow llm_plugin's _profile_name and defaults-kind patterns.
+    """
+    if value is None:
+        return
+    if not isinstance(value, str) or not value or value != value.strip():
+        raise ValueError(
+            f"{where} must be a non-empty unadorned string naming an "
+            f"llm.profiles entry; got {_short_repr(value)}"
+        )
+    if not parsed_profiles:
+        return
+    if value not in parsed_profiles:
+        raise ValueError(
+            f"{where} names unknown profile {value!r}; defined chat "
+            f"profiles: {', '.join(sorted(chat_profiles))}"
+        )
+    if value not in chat_profiles:
+        kind = parsed_profiles[value].get("kind", "chat")
+        raise ValueError(
+            f"{where} names {value!r}, a {kind} profile; name a profile "
+            f"of kind chat"
+        )
+
+
 def parse_positive_int(value: object, key: str) -> int:
     """Return ``value`` as a positive integer, or raise ValueError.
 
@@ -595,6 +643,22 @@ def parse_channel_config(config: dict) -> ParsedChannels:
             f"{_short_repr(channels_config)} ({type(channels_config).__name__})"
         )
     parsed: list[tuple[str, str, str, ChannelConfig]] = []
+    # Profile names for entry validation come from the PARSED llm section:
+    # parse_llm_config absorbs null blocks, resolves extends, and fills
+    # kind, so the accepted set is exactly the chat-kind profiles a turn can
+    # run on. Startup and reload parse llm before channels (runtime.py,
+    # config_watcher.py), so a config reaching here with an llm section is
+    # already valid. No llm section is the minimal case: any unadorned string
+    # is accepted, and the turn path warns and falls back when the name has
+    # no client.
+    _llm_section = config.get("llm") if isinstance(config, dict) else None
+    _llm_cfg = parse_llm_config(_llm_section) if _llm_section is not None else None
+    parsed_profiles = _llm_cfg.profiles if _llm_cfg is not None else {}
+    chat_profiles = frozenset(
+        name for name, block in parsed_profiles.items()
+        if block.get("kind", "chat") == "chat"
+    )
+
     wide: list[WideEntry] = []
     for channel_id, overrides in channels_config.items():
         # YAML permits non-string keys (123:, true:); reject them by name.
@@ -660,6 +724,10 @@ def parse_channel_config(config: dict) -> ParsedChannels:
             f"channels.{channel_id}.max_tool_calls_per_turn",
             minimum=1,
         )
+        _check_profile_name(
+            overrides.get("profile"), chat_profiles, parsed_profiles,
+            f"channels.{channel_id}.profile",
+        )
         channel_config = ChannelConfig(
             register_prompt=overrides.get("register_prompt"),
             max_context_tokens=overrides.get("max_context_tokens"),
@@ -667,6 +735,7 @@ def parse_channel_config(config: dict) -> ParsedChannels:
             max_turns=overrides.get("max_turns"),
             check_allowance=overrides.get("check_allowance"),
             max_tool_calls_per_turn=overrides.get("max_tool_calls_per_turn"),
+            profile=overrides.get("profile"),
             disabled_tools=parse_channel_tools(
                 overrides.get("tools"), f"channels.{channel_id}"
             ),
@@ -675,6 +744,18 @@ def parse_channel_config(config: dict) -> ParsedChannels:
             wide.append(WideEntry(key=channel_id, prefix=prefix, config=channel_config))
         else:
             parsed.append((channel_id, transport, scope, channel_config))
+
+    # There is no agent-level profile key: llm.defaults.chat already sets
+    # the agent-wide profile (#1516). A value here is refused at load —
+    # null reads as unset, the repo-wide idiom. The resolve() fallback
+    # line stays: transport-wide entries arrive through the same dict.
+    _agent = config.get("agent")
+    if isinstance(_agent, dict) and _agent.get("profile") is not None:
+        raise ValueError(
+            "agent.profile is not a config key; llm.defaults.chat sets the "
+            "agent-wide profile"
+        )
+
     return ParsedChannels(exact=tuple(parsed), wide=tuple(wide))
 
 

@@ -531,6 +531,10 @@ channels:
   # irc:#lex:
   #   register_prompt: "This is #lex, a small channel of regulars; keep it brief."
   #   max_context_tokens: 8000
+  #   profile: fast               # this channel's turns run on the named llm.profiles
+  #                               # entry (kind chat); unset uses the default chat
+  #                               # profile (llm.defaults.chat). A name added after
+  #                               # startup needs a restart for its client.
   #   tools:
   #     disabled: [shell, web_fetch]  # on top of tools.disabled; task_pipeline goes with
   #                                   # shell; refused at dispatch, not just hidden.
