@@ -242,8 +242,10 @@ class ChannelConfig:
                 else agent_defaults.get("max_tool_calls_per_turn")
             ),
             # The wide-entry overlay lands in agent_defaults before this
-            # fallback runs (resolve_config), so this line serves wide
-            # entries and the agent section alike — not just agent.profile.
+            # fallback runs (resolve_config), so this line is how a
+            # transport-wide entry's profile reaches the channel. There is
+            # no agent-level profile key: llm.defaults.chat sets the
+            # agent-wide profile, and agent.profile is refused at parse.
             "profile": (
                 self.profile if self.profile is not None
                 else agent_defaults.get("profile")
@@ -743,14 +745,15 @@ def parse_channel_config(config: dict) -> ParsedChannels:
         else:
             parsed.append((channel_id, transport, scope, channel_config))
 
-    # agent.profile is the channel key's fallback layer (resolve_config
-    # overlays agent defaults under wide entries), so it carries the same
-    # rules — validated here, where the parsed profiles are at hand.
-    _agent = config.get("agent") if isinstance(config, dict) else None
-    if isinstance(_agent, dict):
-        _check_profile_name(
-            _agent.get("profile"), chat_profiles, parsed_profiles,
-            "agent.profile",
+    # There is no agent-level profile key: llm.defaults.chat already sets
+    # the agent-wide profile (#1516). A value here is refused at load —
+    # null reads as unset, the repo-wide idiom. The resolve() fallback
+    # line stays: transport-wide entries arrive through the same dict.
+    _agent = config.get("agent")
+    if isinstance(_agent, dict) and _agent.get("profile") is not None:
+        raise ValueError(
+            "agent.profile is not a config key; llm.defaults.chat sets the "
+            "agent-wide profile"
         )
 
     return ParsedChannels(exact=tuple(parsed), wide=tuple(wide))

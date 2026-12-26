@@ -14,6 +14,19 @@ from corvidae.channel import (
 )
 
 
+def _llm_profiles_section(*names):
+    """A minimal valid llm section: one provider, one chat profile per name.
+
+    parse_channel_config validates profile names against the PARSED llm
+    section, so test configs carry what production configs carry.
+    """
+    return {
+        "providers": {"main": {"base_url": "http://localhost:1"}},
+        "profiles": {n: {"model": f"{n}-model"} for n in names},
+    }
+
+
+
 # ---------------------------------------------------------------------------
 # Section 6.1 — ChannelConfig.resolve tests
 # ---------------------------------------------------------------------------
@@ -105,18 +118,20 @@ class TestMaxToolCallsPerTurnConfig:
 
     @pytest.mark.parametrize("value", [1, 3, 10])
     def test_parse_accepts_positive_int(self, value):
-        parsed = parse_channel_config({"channels": {
-            "irc:#a": {"max_tool_calls_per_turn": value},
-        }})
+        parsed = parse_channel_config({
+            "llm": _llm_profiles_section("main"),
+            "channels": {"irc:#a": {"max_tool_calls_per_turn": value}},
+        })
         (cid, transport, scope, config), = parsed.exact
         assert config.max_tool_calls_per_turn == value
 
     @pytest.mark.parametrize("value", [0, -1, "3", True, 2.5])
     def test_parse_rejects_non_positive_or_non_int(self, value):
         with pytest.raises(ValueError, match="max_tool_calls_per_turn"):
-            parse_channel_config({"channels": {
-                "irc:#a": {"max_tool_calls_per_turn": value},
-            }})
+            parse_channel_config({
+                "llm": _llm_profiles_section("main"),
+                "channels": {"irc:#a": {"max_tool_calls_per_turn": value}},
+            })
 
 
 class TestValidateAgentConfig:
@@ -129,7 +144,8 @@ class TestValidateAgentConfig:
 
     def test_channel_entry_rejects_invalid_tool_turn_text(self):
         with pytest.raises(ValueError, match="tool_turn_text must be one of progress, reasoning; got 'sometimes'"):
-            parse_channel_config({"channels": {"irc:#a": {"tool_turn_text": "sometimes"}}})
+            parse_channel_config({"llm": _llm_profiles_section("main"),
+                                  "channels": {"irc:#a": {"tool_turn_text": "sometimes"}}})
 
     # #1257: agent.max_tool_calls_per_turn reaches every channel that sets no
     # value of its own (agent_defaults, #850), so a value that would drop every
@@ -304,10 +320,11 @@ class TestLoadChannelConfig:
     def test_load_channel_config_basic(self):
         """Pre-registers channels from config."""
         config = {
+            "llm": _llm_profiles_section("main"),
             "channels": {
                 "irc:#lex": {"register_prompt": "IRC prompt.", "max_context_tokens": 8000},
                 "signal:+15551234567": {"tool_turn_text": "progress"},
-            }
+            },
         }
         registry = ChannelRegistry({})
         load_channel_config(config, registry)
@@ -326,7 +343,7 @@ class TestLoadChannelConfig:
         wide entries and makes no call on any registry."""
         from unittest.mock import MagicMock
 
-        config = {"channels": {
+        config = {"llm": _llm_profiles_section("main"), "channels": {
             "irc:#lex": {"max_turns": 3},
             "signal:*": {"tools": {"disabled": ["shell"]}},
         }}
@@ -340,10 +357,11 @@ class TestLoadChannelConfig:
         registry.set_wide_entries.assert_called_once()
 
     @pytest.mark.parametrize("config", [
-        {"channels": {"nocolon": {}}},
-        {"channels": {"irc:#a": "text"}},
-        {"channels": {"irc:#a": {"tools": ["shell"]}}},
-        {"channels": {"signal:*x*": {}}},
+        {"llm": _llm_profiles_section("main"), "channels": {"nocolon": {}}},
+        {"llm": _llm_profiles_section("main"), "channels": {"irc:#a": "text"}},
+        {"llm": _llm_profiles_section("main"),
+         "channels": {"irc:#a": {"tools": ["shell"]}}},
+        {"llm": _llm_profiles_section("main"), "channels": {"signal:*x*": {}}},
     ])
     def test_parse_channel_config_raises_on_malformed(self, config):
         """#208 R3: parse_channel_config rejects what load_channel_config did."""
@@ -354,10 +372,13 @@ class TestLoadChannelConfig:
         """#208 risk: apply on parsed input cannot fail validation, so a reload
         that parsed cleanly cannot half-apply."""
         registry = ChannelRegistry({})
-        parsed = parse_channel_config({"channels": {
-            "irc:#a": {"max_turns": 2}, "irc:*": {"max_turns": 4},
-            "signal:+1555": None,
-        }})
+        parsed = parse_channel_config({
+            "llm": _llm_profiles_section("main"),
+            "channels": {
+                "irc:#a": {"max_turns": 2}, "irc:*": {"max_turns": 4},
+                "signal:+1555": None,
+            },
+        })
         apply_channel_config(parsed, registry)
         apply_channel_config(parsed, registry)  # a reload over existing channels
         assert registry.get("irc:#a") is not None
@@ -366,7 +387,7 @@ class TestLoadChannelConfig:
     def test_unknown_entry_key_is_rejected(self, key):
         """#205 R1: an unknown key in an exact or wide entry raises, naming
         channels.<id>.<key>, the value and every accepted key."""
-        config = {"channels": {key: {"max_turn": 5}}}
+        config = {"llm": _llm_profiles_section("main"), "channels": {key: {"max_turn": 5}}}
         with pytest.raises(ValueError) as excinfo:
             load_channel_config(config, ChannelRegistry({}))
         msg = str(excinfo.value)
@@ -378,7 +399,8 @@ class TestLoadChannelConfig:
 
     def test_several_unknown_entry_keys_named_sorted_once(self):
         """#205 R1: all unknown keys appear in one message, sorted."""
-        config = {"channels": {"irc:#a": {"zeta": 1, "max_tokens": 200, "max_turns": 3}}}
+        config = {"llm": _llm_profiles_section("main"),
+                  "channels": {"irc:#a": {"zeta": 1, "max_tokens": 200, "max_turns": 3}}}
         with pytest.raises(ValueError) as excinfo:
             parse_channel_config(config)
         msg = str(excinfo.value)
@@ -387,7 +409,8 @@ class TestLoadChannelConfig:
 
     def test_unknown_entry_key_value_is_truncated(self):
         """#205: a long rejected value is repr-truncated, not dumped."""
-        config = {"channels": {"irc:#a": {"bogus": "x" * 5000}}}
+        config = {"llm": _llm_profiles_section("main"),
+                  "channels": {"irc:#a": {"bogus": "x" * 5000}}}
         with pytest.raises(ValueError) as excinfo:
             parse_channel_config(config)
         assert "channels.irc:#a.bogus" in str(excinfo.value)
@@ -432,32 +455,36 @@ class TestLoadChannelConfig:
             lines.append(line)
         doc = yaml.safe_load("\n".join(lines))
         assert doc["channels"], path
-        parse_channel_config({"channels": doc["channels"]})
+        # "fast" is the profile name the shipped example references; a
+        # rename there fails here until the list follows it.
+        parse_channel_config({"llm": _llm_profiles_section("main", "fast"),
+                              "channels": doc["channels"]})
 
     def test_load_channel_config_no_channels_section(self):
         """Missing 'channels' key is a no-op."""
-        config = {"agent": {"system_prompt": "Hello."}}
+        config = {"llm": _llm_profiles_section("main"),
+                  "agent": {"system_prompt": "Hello."}}
         registry = ChannelRegistry({})
         load_channel_config(config, registry)
         assert registry.all() == []
 
     def test_load_channel_config_empty_channels(self):
         """Empty channels dict is a no-op."""
-        config = {"channels": {}}
+        config = {"llm": _llm_profiles_section("main"), "channels": {}}
         registry = ChannelRegistry({})
         load_channel_config(config, registry)
         assert registry.all() == []
 
     def test_load_channel_config_invalid_key_no_colon(self):
         """Key without colon raises ValueError."""
-        config = {"channels": {"nocolon": {}}}
+        config = {"llm": _llm_profiles_section("main"), "channels": {"nocolon": {}}}
         registry = ChannelRegistry({})
         with pytest.raises(ValueError, match="nocolon"):
             load_channel_config(config, registry)
 
     def test_load_channel_config_colon_in_scope(self):
         """Key like 'signal:+1:555' splits correctly on first colon only."""
-        config = {"channels": {"signal:+1:555": {}}}
+        config = {"llm": _llm_profiles_section("main"), "channels": {"signal:+1:555": {}}}
         registry = ChannelRegistry({})
         load_channel_config(config, registry)
         ch = registry.get("signal:+1:555")
@@ -467,7 +494,7 @@ class TestLoadChannelConfig:
 
     def test_load_channel_config_null_overrides(self):
         """Null YAML value for a channel is treated as empty config."""
-        config = {"channels": {"irc:#lex": None}}
+        config = {"llm": _llm_profiles_section("main"), "channels": {"irc:#lex": None}}
         registry = ChannelRegistry({})
         load_channel_config(config, registry)
         ch = registry.get("irc:#lex")
@@ -571,7 +598,8 @@ class TestChannelsShapeAndScalarTypes:
         """An empty (null) channels: section means no channels."""
         from corvidae.channel import parse_channel_config
 
-        parsed = parse_channel_config({"channels": None})
+        parsed = parse_channel_config({"llm": _llm_profiles_section("main"),
+                                       "channels": None})
         assert parsed.exact == () and parsed.wide == ()
 
     def test_non_string_key_rejected(self):
@@ -579,7 +607,8 @@ class TestChannelsShapeAndScalarTypes:
         from corvidae.channel import parse_channel_config
 
         with pytest.raises(ValueError) as exc:
-            parse_channel_config({"channels": {123: {}}})
+            parse_channel_config({"llm": _llm_profiles_section("main"),
+                                  "channels": {123: {}}})
         msg = str(exc.value)
         assert "channels.123" in msg and "int" in msg and "string" in msg
 
@@ -590,7 +619,8 @@ class TestChannelsShapeAndScalarTypes:
         from corvidae.channel import parse_channel_config
 
         with pytest.raises(ValueError) as exc:
-            parse_channel_config({"channels": {"irc:#x": {key: bad}}})
+            parse_channel_config({"llm": _llm_profiles_section("main"),
+                                  "channels": {"irc:#x": {key: bad}}})
         msg = str(exc.value)
         assert f"channels.irc:#x.{key}" in msg
         assert repr(bad) in msg
@@ -600,26 +630,16 @@ class TestChannelsShapeAndScalarTypes:
         """Integers and null (inherit) still parse."""
         from corvidae.channel import parse_channel_config
 
-        parsed = parse_channel_config(
-            {"channels": {"irc:#x": {"max_turns": 5, "max_context_tokens": None}}}
-        )
+        parsed = parse_channel_config({
+            "llm": _llm_profiles_section("main"),
+            "channels": {"irc:#x": {"max_turns": 5, "max_context_tokens": None}},
+        })
         assert parsed.exact[0][3].max_turns == 5
 
 
 # ---------------------------------------------------------------------------
 # Section 6.x — Channel-scoped profile override (channels.<id>.profile)
 # ---------------------------------------------------------------------------
-
-def _llm_profiles_section(*names):
-    """A minimal valid llm section: one provider, one chat profile per name.
-
-    parse_channel_config validates profile names against the PARSED llm
-    section, so test configs carry what production configs carry.
-    """
-    return {
-        "providers": {"main": {"base_url": "http://localhost:1"}},
-        "profiles": {n: {"model": f"{n}-model"} for n in names},
-    }
 
 
 class TestChannelProfileOverride:
@@ -643,7 +663,8 @@ class TestChannelProfileOverride:
         assert wide[0].config.profile == "quick"
 
     def test_profile_resolves_none_by_default(self):
-        parsed = parse_channel_config({"channels": {"irc:#a": {"max_turns": 3}}})
+        parsed = parse_channel_config({"llm": _llm_profiles_section("main"),
+                                       "channels": {"irc:#a": {"max_turns": 3}}})
         assert parsed.exact[0][3].profile is None
         assert ChannelConfig().resolve({})["profile"] is None
 
@@ -773,10 +794,10 @@ class TestChannelProfileOverride:
         config["channels"] = {"phone:call-1": {"profile": "main"}}
         assert parse_channel_config(config).exact[0][3].profile == "main"
 
-    def test_agent_profile_validated(self):
-        # mutation: dropping the agent-level validation lets a list value
-        # reach client_for_profile's dict.get — an unhashable TypeError
-        # outside the turn's error handling, zero requests, no reply.
+    def test_agent_profile_refused(self):
+        # mutation: accepting the key instead of refusing it keeps two
+        # sources of truth for the agent-wide profile — llm.defaults.chat
+        # and agent.profile — the layering #1516 removes.
         base = {
             "llm": {
                 "providers": {"main": {"base_url": "http://localhost:1"}},
@@ -784,9 +805,12 @@ class TestChannelProfileOverride:
             },
             "channels": {},
         }
-        for bad in (["snap"], 5, "ghost"):
-            config = dict(base, agent={"profile": bad})
-            with pytest.raises(ValueError):
+        for value in ("snap", 5, ["main"]):
+            config = dict(base, agent={"profile": value})
+            with pytest.raises(ValueError) as excinfo:
                 parse_channel_config(config)
-        config = dict(base, agent={"profile": "main"})
-        parse_channel_config(config)  # a defined chat profile passes
+            assert "llm.defaults.chat" in str(excinfo.value)
+        # null reads as unset — the repo-wide idiom — and passes
+        parse_channel_config(dict(base, agent={"profile": None}))
+        # the agent section without the key passes untouched
+        parse_channel_config(dict(base, agent={"register_prompt": "hi"}))
