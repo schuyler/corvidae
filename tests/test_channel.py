@@ -752,10 +752,12 @@ class TestChannelProfileOverride:
         config["channels"] = {"phone:call-1": {"profile": "main"}}
         assert parse_channel_config(config).exact[0][3].profile == "main"
 
-    def test_null_profile_block_name_rejected(self):
+    def test_null_profile_block_absorption(self):
         # mutation: validating against the raw llm.profiles keys instead of
         # the parsed ones accepts a name parse_llm_config absorbed as absent
         # — the turn would warn and fall back on a config that parses clean.
+        # Both halves pin the absorption: naming the absorbed block rejects;
+        # an unreferenced block does not disturb a valid reference.
         config = {
             "llm": {
                 "providers": {"main": {"base_url": "http://localhost:1"}},
