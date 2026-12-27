@@ -13,8 +13,8 @@ Config:
         enabled: true                 # default; false makes every live-window stage but compaction skip
         stages: null                  # null = every stage; or a list of names
 
-A fork dispatches tools only when its caller passes ``max_tool_calls`` > 0,
-and then only tools declared read-only (#1190).
+A fork is one model request and dispatches no tool; a caller that offers tools
+(``offer_tools``) answers the calls itself.
 
 Stage names are opaque here: core never names the cognition plugins
 (tests/test_trace_core.py), so each plugin passes its own stage name to
@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Sequence
 from itertools import count
 
 from corvidae.agent import Agent
@@ -50,10 +50,6 @@ from corvidae.fork import (
 )
 from corvidae.hooks import CorvidaePlugin, get_dependency, hookimpl
 from corvidae.llm_plugin import LLMPlugin
-from corvidae.provenance import PROVENANCE_KEY, ItemMetadata, encode, frame
-from corvidae.tool import declares_read_only, dispatch_tool_call
-from corvidae.tool_collection import ToolCollectionPlugin
-from corvidae.tool_policy import disabled_on
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +57,7 @@ logger = logging.getLogger(__name__)
 class ForkPlugin(CorvidaePlugin):
     """Runs forks of a channel's window and builds the inputs of a view call."""
 
-    depends_on = frozenset({"agent", "llm", "tools", "registry"})
+    depends_on = frozenset({"agent", "llm", "registry"})
     reloadable_keys = ("agent.forks",)
 
     def __init__(self) -> None:
@@ -83,7 +79,6 @@ class ForkPlugin(CorvidaePlugin):
     async def on_start(self, config: dict) -> None:
         self._agent = get_dependency(self.pm, "agent", Agent)
         self._llm = get_dependency(self.pm, "llm", LLMPlugin)
-        self._tools = get_dependency(self.pm, "tools", ToolCollectionPlugin)
         self._registry = get_dependency(self.pm, "registry", ChannelRegistry)
 
     @hookimpl
@@ -134,20 +129,22 @@ class ForkPlugin(CorvidaePlugin):
         cut: int | None = None,
         extra_body: dict | None = None,
         snapshot: WindowSnapshot | None = None,
-        max_tool_calls: int = 0,
-        yield_to_caller: Callable[[], Awaitable[None]] | None = None,
+        continuation: Sequence[dict] = (),
+        offer_tools: bool = False,
     ) -> ForkResult:
-        """Run one fork of the channel's window (GitHub issue #51).
+        """Run one fork of the channel's window: one model request (GitHub
+        issue #51).
 
         The prompt is ``build_prompt(window[:cut])`` plus ``instruction`` as
-        a user turn, built with what step 7 of the agent loop uses (the
-        window's tool schemas, pending ids, mid-conversation role, override
-        filter, reasoning effort untouched), so the server reuses the cached
-        prefix when the stage's profile shares the main turn's. ``cut`` None
-        forks from the whole window. With ``snapshot`` (#628) the prompt is
-        rendered from that copy of the window, as it stood when it was taken,
-        instead of the live window (compaction's consolidation forks after the
-        turn), and carries the tool schemas that window had.
+        a user turn, then ``continuation`` as given, built with what step 7 of
+        the agent loop uses (the window's tool schemas, pending ids,
+        mid-conversation role, override filter, reasoning effort untouched), so
+        the server reuses the cached prefix when the stage's profile shares the
+        main turn's. ``cut`` None forks from the whole window. With ``snapshot``
+        (#628) the prompt is rendered from that copy of the window, as it stood
+        when it was taken, instead of the live window (compaction's
+        consolidation forks after the turn), and carries the tool schemas that
+        window had.
 
         The window's tool view is sent as it stands: a fork does not refresh
         it against the tool registry and never writes the window, so after a
@@ -160,37 +157,18 @@ class ForkPlugin(CorvidaePlugin):
         so the profile wins (see :func:`corvidae.fork.fork_body`). A fork
         also sends ``extra_body`` (a stage's ``response_format``) and a
         ``tool_choice`` applied last so ``set_settings`` can't re-enable tool
-        calls: ``"auto"`` while ``max_tool_calls`` calls remain, else
-        ``"none"``.
+        calls: ``"auto"`` when ``offer_tools``, else ``"none"``.
 
-        Mutates nothing, persists nothing, fires no hooks, and dispatches
-        only tools declared read-only (``reads_only = True``), and only when
-        ``max_tool_calls`` > 0 (the default 0 dispatches none and refuses any
-        tool-call reply). Every call counts against the cap, refused or not.
-        A call to a tool that is missing, disabled on the channel, or not
-        declared read-only gets a refusal result instead of a dispatch. Each
-        result reaches the model framed as untrusted data, whatever the tool
-        declares, and runs with no hooks (``pm=None``). Attribution gains
-        ``mode="fork"`` for the whole loop; the caller sets ``stage``.
-
-        ``yield_to_caller`` is a cooperative yield for a caller that must keep
-        the fork off the model while something else needs it (a stage waits
-        for a user message on the channel, #1190). It is awaited at each round
-        boundary of the tool loop, after the round's tool results and before
-        the next model request, outside ``lease_scope``; never before the
-        first request (the render and that request have no await between) and
-        never after the final reply. The fork continues when it returns; an
-        exception it raises propagates out of ``fork`` (``stage done`` then
-        logs ``ok=False``). It is a callback, not a hook: the fork still fires
-        no hooks.
-        ``ForkResult.usage`` is the last request's only; every request is
-        metered at the client regardless.
+        Mutates nothing, persists nothing, fires no hooks and dispatches no
+        tool. With ``offer_tools`` a reply that carries tool calls is returned
+        in ``ForkResult.message`` for the caller to answer and send back as
+        ``continuation``; the calls are not validated here. Attribution gains
+        ``mode="fork"`` for the request; the caller sets ``stage``.
 
         Raises:
             ForkUnavailable: no live window or no client for ``stage``.
-            ForkRefused: the model answered with a tool call it may not make
-                (cap reached or 0), a malformed or repeated-id call, or tool
-                calls written out as text.
+            ForkRefused: the model answered with a tool call when none was
+                offered, or wrote tool calls out as text.
         """
         # The window to render: a snapshot's copy, else the live window.
         conv = snapshot.conv if snapshot is not None else channel.conversation
@@ -216,7 +194,7 @@ class ForkPlugin(CorvidaePlugin):
             instruction,
             pending,
             self._agent.mid_conversation_system_role,
-        )
+        ) + list(continuation)
 
         # The client was bound above, so a plugin stop that clears LLMPlugin's
         # clients during the await can't change the model this stamp names.
@@ -242,127 +220,27 @@ class ForkPlugin(CorvidaePlugin):
         # cost its time without producing one, so it is not ok either.
         ok = False
         try:
-            # Calls dispatched or refused so far, whether the cap warning has
-            # fired, and every call id seen in this fork (ids must be unique).
-            used = 0
-            warned = False
-            seen_ids: set[str] = set()
-            while True:
-                # Offer calls while any remain; the request after the cap
-                # sends "none" so the fork must give its verdict.
-                body = fork_body(
-                    self._agent._llm_overrides(channel), profile_body, extra_body,
-                    tool_choice="auto" if used < max_tool_calls else "none",
+            body = fork_body(
+                self._agent._llm_overrides(channel), profile_body, extra_body,
+                tool_choice="auto" if offer_tools else "none",
+            )
+            # A fork extends this channel's prefix, so it takes the channel's
+            # key whatever key the caller holds (#363).
+            with lease_scope(channel.id):
+                # The window's own schemas: a fork must share the turn's prefix.
+                response = await client.chat(
+                    messages,
+                    tools=conv.tool_view.schemas or None,
+                    extra_body=body,
                 )
-                # A fork extends this channel's prefix, so it takes the
-                # channel's key whatever key the caller holds (#363). The
-                # lease covers the request only, not tool dispatch.
-                with lease_scope(channel.id):
-                    # The window's own schemas: a fork must share the turn's prefix.
-                    response = await client.chat(
-                        messages,
-                        tools=conv.tool_view.schemas or None,
-                        extra_body=body,
-                    )
-                message = response["choices"][0]["message"]
-                tool_calls = message.get("tool_calls")
-                if not tool_calls:
-                    break
-                # A call while none remain (cap 0, or after the cap) is refused.
-                if used >= max_tool_calls:
-                    raise ForkRefused(
-                        f"fork on {channel.id} answered with "
-                        f"{len(tool_calls)} tool call(s)"
-                    )
-                # The whole reply is checked before any call runs: a malformed
-                # call, or an id seen before in this fork, voids the reply.
-                for call in tool_calls:
-                    fn = call.get("function") if isinstance(call, dict) else None
-                    call_id = call.get("id") if isinstance(call, dict) else None
-                    if (
-                        not isinstance(call, dict)
-                        or not isinstance(call_id, str) or not call_id
-                        or call_id in seen_ids
-                        or not isinstance(fn, dict)
-                        or not isinstance(fn.get("name"), str)
-                        or not isinstance(fn.get("arguments"), str)
-                    ):
-                        raise ForkRefused(
-                            f"fork on {channel.id} answered with a malformed or "
-                            f"repeated tool call (stage {stage})"
-                        )
-                    seen_ids.add(call_id)
-                # The assistant turn goes into the fork's private list only.
-                messages.append(message)
-                for call in tool_calls:
-                    name = call["function"]["name"]
-                    view = conv.tool_view
-                    if used >= max_tool_calls:
-                        # Over the cap: not dispatched.
-                        result = "Error: tool-call limit reached in this fork"
-                        dispatched = False
-                    elif (
-                        name in disabled_on(channel)
-                        or name not in view.tools
-                        or not declares_read_only(view.tools[name])
-                    ):
-                        # Missing, disabled live, or not declared read-only.
-                        result = (
-                            f"Error: {name} is not available in a fork; only "
-                            "tools declared read-only can be called"
-                        )
-                        dispatched = False
-                    else:
-                        # No pm and no task queue: no hooks fire.
-                        result = (await dispatch_tool_call(
-                            call, view.tools,
-                            schemas={
-                                spec["name"]: spec["parameters"]
-                                for schema in view.schemas
-                                if (spec := schema.get("function")) and spec.get("parameters")
-                            },
-                            channel=channel,
-                            task_queue=None,
-                            pm=None,
-                            call_timeouts=self._tools.call_timeouts,
-                        )).content
-                        dispatched = True
-                    used += 1
-                    logger.info(
-                        "fork tool call",
-                        extra={
-                            "channel": channel.id, "stage": stage,
-                            "trace_id": trace_id, "tool": name,
-                            "dispatched": dispatched,
-                        },
-                    )
-                    # Frame every result as untrusted data with the main
-                    # loop's own renderer, whatever the tool declares.
-                    row = {
-                        "role": "tool", "tool_call_id": call["id"],
-                        "content": result,
-                        PROVENANCE_KEY: encode(
-                            ItemMetadata(tool=name, untrusted=True), {}
-                        ),
-                    }
-                    messages.append(
-                        frame(row, row, channel.id, conv.fence_key)[1]
-                    )
-                # Say once that the cap was reached.
-                if used >= max_tool_calls and not warned:
-                    warned = True
-                    logger.warning(
-                        "fork tool-call limit reached",
-                        extra={
-                            "channel": channel.id, "stage": stage,
-                            "trace_id": trace_id, "max_tool_calls": max_tool_calls,
-                        },
-                    )
-                # Round boundary: hand control to the caller before the next
-                # request (it may pause the fork or raise to end it).
-                if yield_to_caller is not None:
-                    await yield_to_caller()
-            if looks_like_tool_call(message.get("content") or ""):
+            message = response["choices"][0]["message"]
+            tool_calls = message.get("tool_calls")
+            if tool_calls and not offer_tools:
+                raise ForkRefused(
+                    f"fork on {channel.id} answered with "
+                    f"{len(tool_calls)} tool call(s)"
+                )
+            if not tool_calls and looks_like_tool_call(message.get("content") or ""):
                 raise ForkRefused(f"fork on {channel.id} wrote a tool call as text")
             ok = True
         finally:

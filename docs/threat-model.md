@@ -817,18 +817,19 @@ or objection in the outcome log.
 
 What bounds it:
 
-- A fork dispatches no tool unless its caller passes `max_tool_calls` above
-  0, and then only tools whose plugin declares them read-only (see "Read-only
-  tool calls in a fork" below). Otherwise it sends `tool_choice: "none"`
-  after the runtime overrides (so a `set_settings` `tool_choice` can't undo
-  it), and a reply that carries `tool_calls` anyway, or writes a call out as
-  text, raises `ForkRefused`.
+- A fork dispatches no tool: it is one model request. Unless its caller
+  offers tools (see "Read-only tool calls in a fork" below), it sends
+  `tool_choice: "none"` after the runtime overrides (so a `set_settings`
+  `tool_choice` can't undo it), and a reply that carries `tool_calls`
+  anyway, or writes a call out as text, raises `ForkRefused`.
 
-**Read-only tool calls in a fork (#1190).** A caller can let a fork make up
-to `max_tool_calls` calls. Critique's after-the-exchange lens fork is that
-caller: it passes `critique.max_tool_calls` (default 3; static config, so the
-agent can't raise it) and runs under `critique.fork_timeout` (default 120 s,
-wall clock). The before-send fork and provenance pass none. The fork dispatches only tools whose registering plugin sets
+**Read-only tool calls in a fork (#1190).** A caller can offer a fork's
+tools and answer the calls itself. Critique's after-the-exchange lens run is
+the only caller that does: it runs up to `critique.max_tool_calls` calls
+(default 3; static config, so the agent can't raise it) between the run's
+requests, and the run is bound by `critique.fork_timeout` (default 120 s, wall
+clock). The before-send fork and provenance offer none. Critique, not the fork,
+dispatches the calls, and only tools whose registering plugin sets
 `reads_only = True`: tools that change no stored state, access statistics
 included, and send nothing anywhere but the operator's configured model
 providers. In this tree that is `search_memory` and `search_transcripts`.
@@ -837,7 +838,7 @@ never declared, and markdown_recall's search is reached through
 `resolve_markdown_recall_search`.
 
 - *What changes:* the window, which participants wrote, can now steer which
-  searches a fork makes and what it searches for. Those searches reach
+  searches the run makes and what it searches for. Those searches reach
   every channel's stored memory and transcripts, which a main turn's
   `search_memory` already reaches, so this opens no new store. It does open
   a new path to them that **no refusal plugin sees**. Fork calls are not
@@ -847,12 +848,12 @@ never declared, and markdown_recall's search is reached through
   critique (#1190, 7092516304), and is open to revisiting.
 - *What bounds it:*
   - A non-read-only call is never run; its result is a refusal.
-  - Every result, refusal or not, reaches the fork in the kernel's untrusted
+  - Every result, refusal or not, reaches the model in the kernel's untrusted
     fence, whatever the tool declares.
-  - Calls are capped per fork, and the request after the cap sends
+  - Calls are capped per run, and the request after the cap sends
     `tool_choice: "none"`.
-  - Each call is logged at INFO (`fork tool call`) with its stage, channel,
-    trace and tool, and metered under the fork's stage.
+  - Each call is logged at INFO (`fork tool call`, from critique's logger)
+    with its stage, channel, trace and tool, and metered under critique's stage.
   - The fork's output is still a verdict that code parses, and it reaches a
     channel only as framed CONTEXT or a wake (PRD §3.7 Critique 4).
 - *The trust a declaration carries:* the plugin author's, which is the

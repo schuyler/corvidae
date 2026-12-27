@@ -1221,7 +1221,7 @@ MCP tools are declared by the client for every server, with no setting. See
 
 ### Declaring a tool read-only
 
-A tool that a fork may call declares itself read-only on the registered
+A tool that critique's after-the-exchange run may call on the model's behalf declares itself read-only on the registered
 callable:
 
 ```python
@@ -1237,11 +1237,11 @@ included, and sends nothing anywhere but the operator's
 configured model providers (an embedding call is fine; a web request is
 not). No tool is read-only by default, and the kernel takes your word for
 it: `corvidae.tool.declares_read_only(fn)` reads the attribute, and only
-`True` counts. MCP tools are never declared. A fork calls such a tool only
-when its caller passes `max_tool_calls` above 0 (see
-[Forking the window](#forking-the-window)). The call is not offered to
-the pre-tool-use check (`should_execute_tool`, once built) and fires no tool hook, and its result reaches the
-fork fenced as untrusted whatever `returns_untrusted` says. A tool that
+`True` counts. MCP tools are never declared. Critique calls such a tool only
+after the exchange (see [Forking the window](#forking-the-window)). The call
+is not offered to the pre-tool-use check (`should_execute_tool`, once built)
+and fires no tool hook, and its result reaches the
+model fenced as untrusted whatever `returns_untrusted` says. A tool that
 writes on some path (lazy schema creation, a statistics bump) is not
 read-only on that path, so guard the path or don't declare it.
 `docs/threat-model.md` ("Read-only tool calls in a fork") records what a
@@ -1693,12 +1693,12 @@ class MyPlugin(CorvidaePlugin):
         return result.text
 ```
 
-- `ForkPlugin.fork(channel, instruction, *, stage, cut=None, extra_body=None, snapshot=None, max_tool_calls=0, yield_to_caller=None)` returns
-  `ForkResult(text, message, usage, model, latency_ms)`. `model` is the model the fork
+- `ForkPlugin.fork(channel, instruction, *, stage, cut=None, extra_body=None, snapshot=None, continuation=(), offer_tools=False)` makes one model
+  request and returns `ForkResult(text, message, usage, model, latency_ms)`. `model` is the model the fork
   request was sent with (`LLMClient.request_model(body)`, so an
   `extra_body["model"]` override shows), for plugins that record how their
   output was made; `ForkPlugin.fork` always sets it, so it is None only when a
-  `ForkResult` is built without it. `latency_ms` is the fork's own elapsed
+  `ForkResult` is built without it. `latency_ms` is that request's elapsed
   time, as the `stage done` line logs it. `fork_enabled(stage)` says whether
   `agent.forks` enables a stage. `snapshot` (a `WindowSnapshot` from
   `snapshot_window`) renders that copy of the window instead of the live one,
@@ -1714,7 +1714,7 @@ class MyPlugin(CorvidaePlugin):
 - It sends the rendered window's tool schemas, as they stand (a fork never
   refreshes or writes the window's tool view, so after a registry change it
   keeps the old list until the channel's next turn), with `tool_choice: "none"` (`"auto"`
-  while `max_tool_calls` leaves calls) and the
+  when you pass `offer_tools`) and the
   channel's runtime overrides, so the render matches the main turn; the
   prefix is cached only if the stage's profile is the main turn's, or
   differs from it in sampler-side keys. Don't pass `reasoning_effort` or
@@ -1724,26 +1724,20 @@ class MyPlugin(CorvidaePlugin):
   `reasoning_budget_tokens` and `max_tokens` in its profile's `extra_body`.
   Where a runtime override and the stage profile set the same key, the
   profile wins on a fork (the override is not sent); your `extra_body` beats
-  the profile, and `tool_choice` (`"none"`, or `"auto"` while `max_tool_calls` leaves calls) beats everything (design.md,
+  the profile, and `tool_choice` (`"none"`, or `"auto"` with `offer_tools`) beats everything (design.md,
   "Body precedence").
-- `max_tool_calls` (default 0) lets the fork call tools declared read-only
-  ([Declaring a tool read-only](#declaring-a-tool-read-only)), up to that
-  many calls in all. A call to any other tool is answered with a refusal and
-  never run. Every result is fenced as untrusted. The request after the cap
-  sends `tool_choice: "none"`, and reaching the cap logs a warning. A
-  malformed call, or a call id the fork has already seen, raises
-  `ForkRefused`. `ForkResult.usage` covers only the last request; each
-  request is metered on its own.
-- `yield_to_caller` (keyword-only, default `None`) is an async callback the
-  fork awaits after each tool round, before its next model request, outside
-  the lease, so a caller can hold the fork off the model while something else
-  needs it (critique waits for a user message on the channel). It is never
-  awaited before the first request or after the final reply. Raise from it to
-  abandon the fork: the exception propagates out of `fork`. It is a callback,
-  not a hook.
-- It mutates nothing, persists nothing and fires no hooks. With
-  `max_tool_calls=0` it runs no tools: a reply with `tool_calls` (or a call
-  written out as text) raises `ForkRefused`; no window or no
+- `offer_tools` (default `False`) sends `tool_choice: "auto"`. A reply that
+  carries `tool_calls` then comes back in `ForkResult.message`, unvalidated;
+  `fork` never runs a call. Answer the calls yourself, append the reply and your
+  `tool` rows to a list, and pass it as `continuation` on the next call: it is
+  appended after the instruction, so the prefix still matches. You own
+  the checks, the cap and the framing; critique's after-the-exchange run is the
+  worked example (`_answer_tool_calls`, with the read-only rule in
+  [Declaring a tool read-only](#declaring-a-tool-read-only)). Without
+  `offer_tools`, a reply with `tool_calls` raises `ForkRefused`. Each call to
+  `fork` is metered and logged on its own.
+- It mutates nothing, persists nothing, fires no hooks and dispatches no
+  tool. A tool call written out as text raises `ForkRefused`; no window or no
   client for the stage raises `ForkUnavailable`. Treat these as a miss: skip the live-window work and log it. Keep a non-fork path only for windowless work (seeding, imports), and for a range that has left the window or a stage whose output can't be skipped, as compaction does: for those use the view call below, not a prompt that describes the conversation.
 - Set your own `stage` attribution around the call; `ForkPlugin.fork` adds
   `mode="fork"`. Tag any standalone call you keep `mode="standalone"`.
@@ -1763,7 +1757,7 @@ A plugin adds a critique lens by implementing CritiquePlugin's
 `on_critique_init(config, add_lens)` and calling
 `add_lens(Lens(name, fork_prompt, appraisal_question, wakes=False,
 before_send=False))`.
-`fork_prompt` is the brief only: critique puts it in the lens's `## Lens: <name>` section and appends the reply format itself, one JSON key per lens, because every lens selected at a point shares one fork. Don't end the brief with a reply format of your own or tell the fork not to call tools;
+`fork_prompt` is the brief only: critique puts it in the lens's `## Lens: <name>` section and appends the reply format itself, one JSON key per lens, because every lens selected at a point shares one instruction and reply. Don't end the brief with a reply format of your own or tell the fork not to call tools;
 `appraisal_question` is one line the appraisal fork answers to
 decide whether this lens is worth running on an exchange (every lens that beats "none" runs); `wakes`
 says whether its non-empty objections wake the channel (default no: they
@@ -1790,7 +1784,7 @@ A lens that needs live context implements `transform_critique_prompt(channel,
 trace_id, lens_name, instruction)` and returns `instruction` with its text
 appended, or `None` for every other lens. `instruction` is one lens's section
 (its `## Lens: <name>` heading and brief), not the whole fork instruction,
-because the lenses at a point share one fork; the exchange quote and the reply
+because the lenses at a point share one instruction; the exchange quote and the reply
 format follow the sections and are not passed. A result that is not a string is
 ignored with a warning, and the fork uses the untransformed section
 ([cognition.md](cognition.md#critiqueplugin-lens-context-from-other-plugins-transform_critique_prompt)).

@@ -19,7 +19,7 @@ the hookspecs installed, the way the daemon wires it, so a hook that is
 declared wrongly or never fired fails here.
 """
 
-from helpers import add_kernel_agent
+from helpers import add_kernel_agent, add_kernel_tools
 import inspect
 import json
 import logging
@@ -232,6 +232,7 @@ async def test_idle_offer_is_critiques_with_critique_loaded(tmp_path):
         }
         await critique.on_init(pm=env.pm, config=cfg)
         add_kernel_agent(env.pm)
+        await add_kernel_tools(env.pm)
         await critique.on_start(config=cfg)
         await _idle_exchange(env)
         # The offer was asked for through the hook, at the idle trigger.
@@ -269,6 +270,7 @@ async def test_before_send_reaches_critique_through_the_hooks(tmp_path):
         cfg = {"daemon": {"session_db": env.db_path}}
         await critique.on_init(pm=env.pm, config=cfg)
         add_kernel_agent(env.pm)
+        await add_kernel_tools(env.pm)
         await critique.on_start(config=cfg)
         await _originate(env, TRACE)
         await critique.on_message_persisted(

@@ -29,7 +29,7 @@ final's assistant row before ``on_agent_response`` fires, tagged
 import logging
 
 import pytest
-from helpers import add_kernel_registry, add_kernel_agent
+from helpers import add_kernel_registry, add_kernel_agent, add_kernel_tools
 
 from corvidae.context import MessageType, unsent_marker_text
 from corvidae.held import STUB_ANNOTATION, HeldContext
@@ -456,6 +456,7 @@ async def _with_critique(env):
     cfg = {"daemon": {"session_db": env.db_path}}
     await critique.on_init(pm=env.pm, config=cfg)
     add_kernel_agent(env.pm)
+    await add_kernel_tools(env.pm)
     await critique.on_start(config=cfg)
     critique._rng = FixedRng(value=0.99)
     return critique

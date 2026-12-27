@@ -453,6 +453,51 @@ async def test_tool_calls_raise_fork_refused(forking_plugin, response):
     assert channel.pending_tool_call_ids == set()
 
 
+async def test_offered_tools_return_the_call_reply_undispatched(forking_plugin):
+    """With tools offered, one request goes out with ``tool_choice`` "auto",
+    and a reply calling a read-only tool comes back to the caller with its
+    calls; the tool does not run."""
+    plugin, channel, client = forking_plugin
+    ran: list[str] = []
+
+    async def lookup() -> str:
+        """Read something."""
+        ran.append("lookup")
+        return "RAW"
+
+    lookup.reads_only = True
+    channel.conversation.tool_view = ToolView(
+        tools={"lookup": lookup},
+        schemas=[{"type": "function", "function": {"name": "lookup", "parameters": {}}}],
+    )
+    reply = _make_tool_call_response([_make_tool_call("c1", "lookup", {})])
+    client.chat = AsyncMock(return_value=reply)
+
+    result = await plugin.fork(channel, INSTRUCTION, stage="consolidation", offer_tools=True)
+
+    assert client.chat.await_count == 1
+    assert client.chat.call_args.kwargs["extra_body"]["tool_choice"] == "auto"
+    assert ran == []
+    assert result.message["tool_calls"] == reply["choices"][0]["message"]["tool_calls"]
+
+
+async def test_continuation_follows_the_instruction_in_order(forking_plugin):
+    """The request is the fork prompt, then the continuation as given."""
+    plugin, channel, client = forking_plugin
+    continuation = [
+        {"role": "assistant", "content": "", "tool_calls": [_call("c9")]},
+        {"role": "tool", "tool_call_id": "c9", "content": "nine"},
+        {"role": "assistant", "content": "", "tool_calls": [_call("c10")]},
+    ]
+
+    await plugin.fork(
+        channel, INSTRUCTION, stage="consolidation", cut=2, continuation=continuation)
+
+    expected = build_fork_prompt(
+        channel.conversation, 2, INSTRUCTION, frozenset(), "user") + continuation
+    assert client.chat.call_args.args[0] == expected
+
+
 @pytest.mark.parametrize("text", [
     '{"summary": "I helped", "topic_tags": []}', '{"objections": []}',
     "We debugged the name and arguments of a function.",

@@ -164,8 +164,8 @@ agent:
 #   cooldown: 30                      # seconds between searches per channel (mixin default)
 #   timeout: 20                       # seconds a search may run before it is cancelled (mixin default)
 
-# The cognition fork log (#1204, #1229): one row per fork the cognition stages
-# run, in the session database. Each row keeps the fork's instruction text, which
+# The cognition fork log (#1204, #1229): one row per recorded fork, in the
+# session database. Each row keeps the fork's instruction text, which
 # quotes conversation; every sample_every-th fork of each plugin also keeps its
 # window, compressed.
 # fork_log:
@@ -181,8 +181,8 @@ agent:
 # critique:
 #   provenance:
 #     fork_prompt: "..."              # prompts/critique_provenance_fork.md
-#   max_tool_calls: 3                 # read-only tool calls the after-the-exchange critique fork may make (0 = none; static, #1190)
-#   fork_timeout: 120                 # seconds the whole lens fork may take, pauses included; past it the lens is a logged miss (static, #1190)
+#   max_tool_calls: 3                 # read-only tool calls the after-the-exchange critique run may run (0 = none; static, #1190)
+#   fork_timeout: 120                 # seconds the whole lens run may take, pauses included; past it the lens is a logged miss (static, #1190)
 #   sample_below_rate: 0.05           # chance a random lens runs when "none" wins the critique vector
 #   fallback_rate: 0.25               # without the appraisal plugin: chance one random lens runs at each of the two points (before send, after the exchange)
 #   retention:                        # #742: defaults to markdown_recall's root

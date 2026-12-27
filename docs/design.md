@@ -2779,8 +2779,8 @@ written out); transport errors propagate.
 **The fork plugin's stage records (#469).** Every `ForkPlugin.fork` call logs
 `stage start` at entry and `stage done` when it returns or raises, each
 carrying `stage`, `channel`, `trace_id`, `seq` (a per-call counter on the
-plugin, so a trace that forks several times under one stage — critique's lenses
-do — gives each call its own pair), and — on the done record — `duration_ms`
+plugin, so a trace that forks several times under one stage — a critique run
+that answers tool calls does — gives each call its own pair), and — on the done record — `duration_ms`
 and `ok`. They are the fork plugin's records (logger `corvidae.fork_plugin`), not
 stage plugin ones, so a stage that later refuses (`ForkRefused`) still has a start; the pair is what makes a
 stage's duration derivable from the log without a clock. A stage run
@@ -2797,7 +2797,7 @@ conversation build, and `buffered` is not an outcome any record carries
 (#469 round 4).
 
 **Prefix parity.** `ForkPlugin.fork(channel, instruction, *, stage, cut=None,
-extra_body=None, snapshot=None, max_tool_calls=0, yield_to_caller=None)` renders with exactly what step 7 of the agent loop uses:
+extra_body=None, snapshot=None, continuation=(), offer_tools=False)` makes one model request, rendered with exactly what step 7 of the agent loop uses:
 the rendered
 window's tool schemas (`conv.tool_view.schemas`, per-channel since #149),
 `build_prompt(pending_ids, mid_conversation_system_role)`, and the same
@@ -2826,7 +2826,7 @@ is left alone, because Qwen 3.8/Swift's template renders the effort
 sentence first in the system block: a fork at a different effort would
 miss the cache from its first token.
 On top of that a fork sends `tool_choice: "none"` (tools stay in the
-render; `"auto"` while a fork with `max_tool_calls` has calls left) and the stage's own `extra_body` (`response_format`; consolidation
+render; `"auto"` when its caller passes `offer_tools`) and the stage's own `extra_body` (`response_format`; consolidation
 sends the memory-record schema). A reasoning budget is no longer a fork
 setting: put `reasoning_budget_tokens` in the `extra_body` of the profile the
 stage maps to, and a fork sends none when its profile has none.
@@ -2840,7 +2840,7 @@ body is built to give this order, later entries winning:
 3. The channel's runtime overrides, minus every key the stage profile's
    `extra_body` also sets.
 4. The stage's `extra_body` argument (`response_format`).
-5. `tool_choice: "none"` (`"auto"` while a fork with `max_tool_calls` still has calls left).
+5. `tool_choice: "none"` (`"auto"` when the caller passes `offer_tools`).
 
 So the profile beats `set_settings`: a channel's runtime `max_tokens: 200`
 against a stage profile with `extra_body.max_tokens: 4096` sends 4096. The
@@ -2862,60 +2862,62 @@ channel's main turns.
 **Invariants.** A fork mutates nothing, persists nothing and fires no
 hooks. (A cognition stage that runs a fork may record it afterwards — the fork
 log — but that write belongs to the plugin's recorder, not to `ForkPlugin.fork`; see
-[cognition.md](cognition.md#the-fork-log-1204-1229).) With `max_tool_calls=0` (the default) it never dispatches tools: a
-reply carrying `tool_calls`, or a tool call written out as text
-(`<tool_call>`, a `<function…>` tag, a bare `{"name", "arguments"}`
-object), raises `ForkRefused`.
+[cognition.md](cognition.md#the-fork-log-1204-1229).) A fork is one model
+request and dispatches no tool. A reply carrying `tool_calls` raises
+`ForkRefused` unless its caller passes `offer_tools`; a tool call written out
+as text (`<tool_call>`, a `<function…>` tag, a bare `{"name", "arguments"}`
+object) in a reply with no `tool_calls` raises it either way. No live window or no client for its stage
+raises `ForkUnavailable`.
 
-**Read-only tool calls (#1190).** With `max_tool_calls=N` above 0, a fork
-may call tools whose function declares `reads_only = True`
-(`corvidae.tool.declares_read_only`). It sends the window's tool schemas
-as before, so the prefix still matches, with `tool_choice: "auto"` while
-calls remain. On a reply with tool calls:
+**Read-only tool calls (#1190).** A caller that passes `offer_tools=True`
+gets `tool_choice: "auto"` and the window's tool schemas as before, so the
+prefix still matches. A reply that carries `tool_calls` comes back in
+`ForkResult.message`, unvalidated, for the caller to answer; the caller sends
+the reply and its answers back as `continuation`, which `fork` appends after
+the instruction, and calls `fork` again. Critique's after-the-exchange lens
+run is the only caller that does (`critique.max_tool_calls`), and it makes
+every check below in `_answer_tool_calls`:
 
 1. The whole reply is checked first. A call that is not a dict, whose `id`
-   is not a non-empty string or repeats an id seen earlier in the fork, or
+   is not a non-empty string or repeats an id seen earlier in the run, or
    whose `function` lacks a string `name` and `arguments`, raises
    `ForkRefused`.
-2. Each call, in order, is looked up in the rendered window's tool view and checked
+2. Each call, in order, is looked up in the window copy's tool view and checked
    against the live `disabled_on` list, as the main loop does.
    - A tool that is missing, disabled, or not declared read-only is not run;
      its result is a refusal naming it.
    - Otherwise the call goes through `dispatch_tool_call` with `pm=None`
      and no task queue, so no hook fires: no `transform_tool_result`, and no
      pre-tool-use check.
-   - Every call counts against N, and a call past the cap gets a "limit
+   - Every call counts against the cap, and a call past the cap gets a "limit
      reached" result.
 3. Each result, refusal or not, becomes a tool row carrying a provenance
    record `ItemMetadata(tool=name, untrusted=True)` and is rendered through
    `provenance.frame` with the window's fence key. So it reaches the model
    in the main loop's untrusted fence whatever the tool declares (PRD §3.8
    item 1).
-4. The assistant message and the framed results are appended to the fork's
-   private message list, and the loop repeats. Nothing is persisted, and
-   the window is untouched.
+4. The assistant message and the framed results are appended to the run's
+   `continuation`. Nothing is persisted, and the window is untouched. Every
+   request of the run renders from one `snapshot_window` copy, so a turn that
+   runs in between cannot move the cut.
 
-The request after the Nth call sends `tool_choice: "none"`, and reaching
-the cap logs WARNING `fork tool-call limit reached`. Each call logs INFO
-`fork tool call` with `stage`, `channel`, `trace_id`, `tool` and
-`dispatched`. The loop runs inside the fork's `set_attribution(mode="fork")`
-scope, so every request, and any embedding call a tool makes, is metered
-under the caller's stage. `lease_scope` wraps each request only. The
-`stage start`/`stage done` pair stays one pair per fork, and
-`ForkResult.usage` is the last request's. No live window or
-no client for its stage raises `ForkUnavailable`.
+The request after the cap sends `tool_choice: "none"` (`offer_tools` false),
+and a tool-call reply to it raises `ForkRefused`. Reaching the cap logs
+WARNING `fork tool-call limit reached`. Each call logs INFO `fork tool call`
+with `stage`, `channel`, `trace_id`, `tool` and `dispatched`. Both come from
+critique's logger (`corvidae.critique`). Critique dispatches each reply's
+calls under `mode="fork"` attribution, inside the stage it set for the run, so
+an embedding call a tool makes is metered under critique's stage.
+`lease_scope` wraps each request only. Between requests the
+run waits while a user message waits on the channel and misses if the channel
+compacted.
 
-**Yielding to the caller (#1190).** `ForkPlugin.fork` takes a keyword-only
-`yield_to_caller: Callable[[], Awaitable[None]] | None`, a cooperative yield:
-the loop awaits it after each tool round's results, before the next model
-request, outside `lease_scope`, and continues when it returns. It is never
-awaited before the first request (the render and that request have no await
-between) or after the final reply. If it raises, the exception propagates out
-of `fork` and `stage done` logs `ok=False`: raising abandons the fork. It is a
-caller callback, not a hook, so the fork still fires no hooks (PRD §3.8 item 1).
-Critique's after-the-exchange fork passes one that waits while a user message
-waits on the channel and raises if the channel compacted; nothing else passes
-it.
+Each request is one `fork` call and logs its own `stage start`/`stage done`
+pair under
+`stage=critique`; tool dispatch and the quiet wait are inside no pair.
+`ForkResult.usage` and `latency_ms` cover that one request. The corpus row
+(cognition.md, "The fork log") is built from the run's last result.
+
 Every caller treats any fork exception, or an empty or unparseable reply,
 as a miss: it logs at WARNING and the live-window stage skips, with no
 standalone call (PRD §3.8.5, #320). The exceptions are compaction, whose
@@ -2944,7 +2946,7 @@ Stage names are opaque to core (it never names cognition plugins).
 | `consolidation` (turn trigger) | window up to `range_end` (cut just past it, #622) | in the task `on_agent_response` spawns, once the new window tokens in `(watermark, range_end]` reach `memory.consolidate_after_tokens`; never attempted with forks off for `consolidation` (silent) | range wholly in the live window: skip with a warning, watermark unchanged, retried on the next turn trigger, until three consecutive failures back the trigger off for the channel (one warning) until the watermark moves or `memory.idle_consolidate_after` passes (#620); no registered channel or window, or a range row not in the window: skip at DEBUG, never catch-up (idle or compaction consolidates it) |
 | `appraisal` (before send) | full window at run time, plus the draft quoted whole in the instruction | inline in `should_send_response`, on a final that is not a decline and has a trace, unless a hold is outstanding on the channel; refuses the draft when peers object, which holds it for one revision | skip with a warning (forks off, originating text unknown, originating rowid out of the window, fork failed or unusable); `on_appraisal_before_send` still fires, with `lenses=None` |
 | `appraisal` (stage 2) | full window at run time | silent TaskQueue task | skip with a warning (forks off, originating rowid left the window or was never persisted, fork failed or unusable) |
-| `critique` (every lens chosen by the critique vector, in one fork) | after the exchange, the window cut at the reply; before send, the whole window | silent TaskQueue task, enqueued once stage 2 lands; before send, the lenses appraisal's draft scores chose (or the fallback draw), in one fork with no tools, run inline in the output gate, and its objections go back to appraisal (or, in the fallback, to critique's own refusal), which hold the draft for one revision (`critique_before_send`) | same as appraisal; a stage-2 miss also skips the lens (no vector, so the sampled draw is the only path); a fork that misses skips every lens in it, one that lacks a lens's key skips that lens alone; if no lens ran, no outcome is recorded beyond `lens_selection` |
+| `critique` (every lens chosen by the critique vector, on one instruction) | after the exchange, the window cut at the reply; before send, the whole window | silent TaskQueue task, enqueued once stage 2 lands; before send, the lenses appraisal's draft scores chose (or the fallback draw), in one fork with no tools, run inline in the output gate, and its objections go back to appraisal (or, in the fallback, to critique's own refusal), which hold the draft for one revision (`critique_before_send`) | same as appraisal; a stage-2 miss also skips the lens (no vector, so the sampled draw is the only path); a run that misses skips every lens in it, one that lacks a lens's key skips that lens alone; if no lens ran, no outcome is recorded beyond `lens_selection` |
 | `critique` (provenance) | prefix ending at the exchange's final reply | silent TaskQueue task | skip with a warning (forks off, no live window, reply not recorded or not in the window, a compaction since the reply, or a failed fork) |
 
 Seeding, imports and the `eval_*` scripts have no live window and always
@@ -5416,7 +5418,7 @@ A critique lens is `Lens(name, fork_prompt, appraisal_question, wakes=False, bef
 the earlier thresholds, reply patterns and sample rate: critique no longer
 decides from rules a lens carries. The appraisal fork scores each
 offered lens's `appraisal_question` and "none"; every lens whose share beats "none"'s runs and "none"
-wins ties; the lenses at a point share one fork (cognition.md, "How a lens is chosen"). Lenses are scored at two
+wins ties; the lenses at a point share one instruction and reply (cognition.md, "How a lens is chosen"). Lenses are scored at two
 points: after the exchange (stage 2) and, for a lens with
 `before_send=True` (default `False`; the built-ins except retention are
 always offered), on a final draft before it is sent. `wakes=True` makes the
@@ -5826,12 +5828,12 @@ AcpPlugin           → "registry"    (ChannelRegistry)
 SubagentPlugin      → "llm", "tools", "task"
 ForkToolPlugin      → "llm", "tools", "agent", "task"
 McpClientPlugin     → "clock"       (background reconnect loop)
-ForkPlugin          → "agent", "llm", "tools", "registry"
+ForkPlugin          → "agent", "llm", "registry"
 CompactionPlugin    → "llm", "fork", "agent"
 ThinkingPlugin      → (none)
 MemoryPlugin        → "persistence", "llm", "clock", "trace", "registry", "fork"; optional "heartbeat", "held"  (cognition extra)
 MemoryToolsPlugin   → "memory"      (MemoryPlugin)                                (cognition extra)
-CritiquePlugin      → "task", "llm", "trace", "held", "persistence", "fork", "agent"  (cognition extra)
+CritiquePlugin      → "task", "llm", "trace", "held", "persistence", "fork", "agent", "tools"  (cognition extra)
 TracePlugin         → none; optional "outcome_log" (startup warning only)          (cognition extra)
 OutcomeLogPlugin    → "persistence", "trace"                                      (cognition extra)
 AppraisalPlugin     → "persistence", "trace", "task", "held", "fork"  (cognition extra)
@@ -5857,7 +5859,7 @@ stops at startup, naming the dependent and `fork`. With forks off
 
 Transport plugins use `get_dependency(pm, "registry", ChannelRegistry)` in
 `on_start` to retrieve the shared `ChannelRegistry`. `ForkPlugin` does the same
-for `agent`, `llm`, `tools` and `registry`, and its callers for `fork`. `SubagentPlugin` calls
+for `agent`, `llm` and `registry`, and its callers for `fork`. `SubagentPlugin` calls
 `get_dependency(pm, "tools", ToolCollectionPlugin)` and
 `get_dependency(pm, "llm", LLMPlugin)` at tool-call time inside `_launch`.
 

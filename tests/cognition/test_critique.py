@@ -881,7 +881,7 @@ class RenderingForkAgent(FakeForkAgent):
         if channel.conversation is not None:
             self.requests.append(build_fork_prompt(
                 channel.conversation, cut, instruction, frozenset(), "system"))
-        # Whatever else the caller passes (max_tool_calls, yield_to_caller) goes on.
+        # Whatever else the caller passes (continuation, offer_tools) goes on.
         return await super().fork(
             channel, instruction, stage=stage, cut=cut, extra_body=extra_body,
             **kwargs)

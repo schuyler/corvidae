@@ -763,6 +763,5 @@ def declares_untrusted_output(tool_fn: Callable | None) -> bool:
 
 
 def declares_read_only(tool_fn: Callable | None) -> bool:
-    """True when the tool declares ``reads_only = True``: it changes nothing,
-    so a fork may call it (#1190). Nothing is read-only by default."""
+    """True when the tool declares ``reads_only = True``: it changes nothing. Nothing is read-only by default."""
     return getattr(tool_fn, "reads_only", False) is True
