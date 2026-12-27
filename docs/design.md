@@ -88,15 +88,11 @@ class AgentSpec:
     async def on_message_admitted(self, channel: Channel, trace_id: str, sender: str, text: str) -> None
     async def on_message_rejected(self, channel: Channel, trace_id: str, sender: str, text: str) -> None
     async def on_message_persisted(self, channel: Channel, trace_id: str, rowid: int | None, text: str, annotations: dict) -> None
-    async def resolve_llm_error(self, channel: Channel, error: Exception) -> str | None
-    async def resolve_compaction(self, channel: Channel, conversation: ContextWindow, max_tokens: int) -> None
     async def transform_tool_result(self, tool_name: str, result: str, channel: Channel | None) -> str | None
     async def before_agent_turn(self, channel: Channel, trace_id: str | None, annotations: dict) -> None
-    async def transform_display_text(self, channel: Channel, text: str, result_message: dict) -> str | None
     async def transform_system_prompt(self, channel: Channel, text: str) -> str | None
     async def resolve_conversation(self, channel: Channel) -> list[dict] | None
     async def resolve_channel(self, channel_id: str) -> Channel | None
-    async def resolve_register_prompt(self, channel: Channel) -> str | None
     async def persist_message(self, channel: Channel, message: dict, message_type: MessageType) -> int | None
     async def before_compaction(self, channel: Channel, compacted_ids: list[int], cut: int) -> None
     async def on_compaction(self, channel: Channel, summary_msg: dict, retain_count: int, compacted_ids: list[int]) -> None
@@ -239,12 +235,12 @@ implementation that raises is logged (`logger.exception`, naming the plugin,
 the kind and the channel) and counts as no opinion; the first `WorkRefusal`
 wins and later implementations are not called.
 
-Hooks marked `firstresult=True` in the hookspec (`resolve_llm_error`,
-`resolve_compaction`, `transform_tool_result`, `transform_display_text`,
+Hooks marked `firstresult=True` in the hookspec (`resolve_agent_turn_error`,
+`resolve_agent_compaction`, `transform_tool_result`, `transform_agent_display_text`,
 `transform_system_prompt`, `resolve_conversation`, `resolve_channel`) use pluggy's own first-non-None-wins dispatch — the
 first handler to return a non-None value stops the chain; no separate
 resolver function is involved. `transform_tool_result` and
-`transform_display_text` and `transform_system_prompt` are wrapper chains: `@hookimpl(wrapper=True)`
+`transform_agent_display_text` and `transform_system_prompt` are wrapper chains: `@hookimpl(wrapper=True)`
 implementations compose transforms over an identity seed.
 
 Pure broadcast hooks (e.g. `on_start`, `on_stop`) resolve neither way;
@@ -287,26 +283,26 @@ owner's plugin name after the prefix.
 | `on_message_admitted` | broadcast | `on_message`, after a USER message is admitted; fires exactly once per admitted message |
 | `on_message_rejected` | broadcast | `on_message`, after a USER message is vetoed; fires exactly once per rejected message |
 | `on_message_persisted` | broadcast | dequeue, after the trace-originating row is persisted; fires once per originating item regardless of outcome (`rowid` may be None). Each message of a coalesced burst fires it under its own trace, in arrival order, before the turn's model call |
-| `resolve_llm_error` | firstresult=True | `_run_turn`, after LLM exception; return error string or None for default |
-| `resolve_compaction` | firstresult=True | `_process_queue_item`, step 6; the first non-None return stops the chain (`CompactionPlugin` is `trylast`, so a default-priority replacement runs first); the caller ignores the value |
+| `resolve_agent_turn_error` | firstresult=True; declared by `agent` | `_run_turn`, after LLM exception; return error string or None for default |
+| `resolve_agent_compaction` | firstresult=True; declared by `agent` | `_process_queue_item`, step 6; the first non-None return stops the chain (`CompactionPlugin` is `trylast`, so a default-priority replacement runs first); the caller ignores the value |
 | `should_execute_tool` | broadcast / resolve_reject_wins, under the [check allowance](#the-check-allowance) | `dispatch_tool_call`, once a call's arguments parse and validate and before it runs, on every dispatch path (main turn, subagent, `fork_self`), with the calling channel, the tool name, the validated arguments and the trace id; any `False` or `Refusal` refuses and the [refusal text](#the-tool-veto) is the call's result; a raising implementation is no refusal; no kernel implementation, so with none registered nothing is refused (#148) |
 | `transform_tool_result` | firstresult=True wrapper chain | `dispatch_tool_call` (both subagent and main agent paths), after tool execution; return replacement string or None for default |
 | `before_agent_turn` | broadcast | `_process_queue_item`, before LLM call; plugins inject context into conversation log |
 | `before_held_compose` | gathered under the [check allowance](#the-check-allowance) by `corvidae.checks.gather` (`phase="before_compose"`), never through `pm.ahook`; declared by `held` | `HeldContext.before_agent_turn`, on every turn but a retry; each implementation returns a `corvidae.held.Contribution` or `None` and runs concurrently. An answer in time is admitted into this turn's prompt (or held for the next turn that can append, when a tool call is outstanding); a late one is held and wakes nothing. Anything else non-`None` is logged at WARNING and dropped. `MemoryPlugin` and `RecallSourceMixin` sources implement it. See [Held text](#held-text-and-before_held_compose) |
 | `transform_held_admission` | firstresult=True, with `held`'s own `trylast` seed; declared by `held` | `HeldContext.admit_for_turn`, once per admitting turn with every batch due; returns one `BatchPlan` per batch it decides on, and the order of the list is the order rows are appended. The seed admits every entry as offered. A policy plugin's plain hookimpl (the cognition `funnel`) runs before the seed, and its list wins; it dedupes, budgets and orders. A raise or a malformed plan is logged at WARNING and every entry is admitted. `held` frames what is admitted whatever this returns |
 | `on_held_admitted` | broadcast; declared by `held` | `HeldContext`, once per offered batch after its plan is applied and before the admitted row is logged, one with nothing admitted included, so a source can close its records; carries the batch's source, the producing `trace_id` and the admitted and duplicate keys. `MemoryPlugin` writes its retrieval records from it |
-| `transform_display_text` | firstresult=True wrapper chain | `_resolve_display_text`, before the reply is sent; return transformed text or None to leave unchanged |
+| `transform_agent_display_text` | firstresult=True wrapper chain, with `agent`'s own `trylast` seed; declared by `agent` | `_resolve_display_text`, before the reply is sent; return transformed text or None to leave unchanged |
 | `transform_system_prompt` | firstresult=True wrapper chain | `Agent.channel_system_prompt`, when the identity and register are composed: a new conversation, a restart, a compaction boundary, and the background views that share it. Return the transformed prompt or None to leave unchanged. A raising wrapper is logged at WARNING with the channel and the untransformed prompt is used. A transform that modifies the identity+register prefix is rejected with a WARNING; the untransformed prompt is used. Appending is the expected use. `SilencePlugin` appends its instruction on conversational channels |
 | `resolve_conversation` | firstresult=True | `_process_queue_item`, when `channel.conversation is None`; return list of tagged message dicts or None to defer |
-| `resolve_register_prompt` | firstresult=True | `Agent`, when a conversation starts on a channel with no `register_prompt` configured at any layer; the owning transport returns its default register text, others return None. `SignalPlugin`, `DiscordPlugin`, `ZulipPlugin` and `IRCPlugin` implement it, from fragments shipped in `corvidae/channels/registers/`. ACP, web and CLI return nothing. No answer means no register |
+| `resolve_agent_register_prompt` | firstresult=True; declared by `agent` | `Agent`, when a conversation starts on a channel with no `register_prompt` configured at any layer; the owning transport returns its default register text, others return None. `SignalPlugin`, `DiscordPlugin`, `ZulipPlugin` and `IRCPlugin` implement it, from fragments shipped in `corvidae/channels/registers/`. ACP, web and CLI return nothing. No answer means no register |
 | `resolve_channel` | firstresult=True | `SchedulerPlugin`, for a persisted channel id the registry does not hold (e.g. a reminder due after a restart); a transport returns the live Channel for ids it owns, created with transport-specific config, or None to defer. `SignalPlugin`, `DiscordPlugin` and `ZulipPlugin` implement it. A transport may also return None for an id it owns but cannot build yet (Signal before its first alias resolution). For an id whose prefix names a transport that implements the hook, the scheduler retries; for other ids, callers fall back to `registry.get_or_create` from the split id |
 | `persist_message` | broadcast (imperative) | `_process_queue_item` after every `conv.append()`, `held`'s CONTEXT rows included; every implementation runs (persistence, JSONL logging). `PersistencePlugin` returns the `message_log` rowid and the caller resolves the list with `resolve_single_result` into `_db_id` |
 | `before_compaction` | broadcast, awaited | `CompactionPlugin`, after the summary succeeded and before `replace_with_summary()`; the window still holds `messages[:cut]`, so a plugin can fork over the dropped prefix (see [Forks](#forks)); failures logged, never block compaction |
 | `on_compaction` | broadcast | `CompactionPlugin`, after `replace_with_summary()`; side effects only (persistence) |
-| `on_llm_request` | broadcast | `LLMClient.chat()` via LLMPlugin's injected observer, before the retry loop; side effects only (observability) |
-| `on_llm_response` | broadcast | `LLMClient.chat()` via the observer, exactly once per call (success or terminal failure); names the model the request was sent with (an `extra_body` override wins, #297) and carries llama-server's `timings` verbatim, plus the call's start time, total duration across retried attempts, attempts made, the request's message and tool counts, and its lease wait (`lease_wait_ms`, None when it took no lease); side effects only (metrics, usage log) |
+| `on_llm_request` | broadcast; declared by `llm` | `LLMClient.chat()` via LLMPlugin's injected observer, before the retry loop; side effects only (observability) |
+| `on_llm_response` | broadcast; declared by `llm` | `LLMClient.chat()` via the observer, exactly once per call (success or terminal failure); names the model the request was sent with (an `extra_body` override wins, #297) and carries llama-server's `timings` verbatim, plus the call's start time, total duration across retried attempts, attempts made, the request's message and tool counts, and its lease wait (`lease_wait_ms`, None when it took no lease); side effects only (metrics, usage log) |
 | `on_metrics` | broadcast | any plugin via `pm.ahook.on_metrics(...)`; built-in emission from `MetricsPlugin.on_llm_response` and, once per failed turn including a failed retry, from the first line of the `Agent`'s error path (`agent.turn.failed`, tags `channel` and `exception`, the TRD K10 name and keys, #1060); never emit from inside an `on_metrics` implementation (recursion) |
-| `on_config_reload` | broadcast | `ConfigWatcherPlugin`, when `agent.yaml`'s mtime changes; per-plugin error isolation |
+| `on_config_watcher_reloaded` | broadcast; declared by `config_watcher` | `ConfigWatcherPlugin`, when `agent.yaml`'s mtime changes; per-plugin error isolation |
 
 **Resolution at compaction.** `on_compaction` re-resolves the system prompt
 from config at every compaction boundary, not only when a runtime override
@@ -402,7 +398,7 @@ created (compaction and forks keep it), so a prompt edit at any layer
 reaches only conversations that start after the reload.
 
 **Live versus restart-only (#408, #473).** Each plugin declares the config-key
-prefixes its `on_config_reload` re-reads, as `reloadable_keys` on
+prefixes its `on_config_watcher_reloaded` re-reads, as `reloadable_keys` on
 `CorvidaePlugin`. Before dispatching the reload, `ConfigWatcherPlugin`
 compares the new config against the one the running daemon is using — not
 against the previous reload — and logs one WARNING per changed key that no
@@ -426,7 +422,7 @@ identity (`agent.system_prompt`, never set per channel; a channel-level
 channel's register, then passed through `transform_system_prompt`
 (below). `ChannelConfig.resolve` returns the register as
 `register_prompt`, or None when no layer sets it; `Agent` then asks the
-owning transport through `resolve_register_prompt`. An explicit `""` or
+owning transport through `resolve_agent_register_prompt`. An explicit `""` or
 `[]` is no register. A register file that can't be read (`OSError`,
 `UnicodeDecodeError`) is logged at WARNING and the conversation starts on
 the identity alone.
@@ -1098,7 +1094,7 @@ Old CONTEXT rows in the DB become invisible after the next compaction (their
 timestamps fall below the boundary), exactly as they leave the in-memory window.
 
 **Thinking token handling** — three layers:
-- Display: `ThinkingPlugin.transform_display_text` calls `strip_thinking()`
+- Display: `ThinkingPlugin.transform_agent_display_text` calls `strip_thinking()`
   to remove `<think>` blocks before text is sent to the channel
 - Persistent log: full message dict preserved (including `reasoning_content`)
 - Active prompt: a window row carries its `reasoning_content` into the
@@ -1489,7 +1485,7 @@ that trace.
     removal, returns immediately (more results still pending). The LLM call
     is deferred until the last result clears the set. User messages can
     interleave during this window — they don't clear the pending set.
-6. Calls `resolve_compaction` (`firstresult=True`): the first non-None
+6. Calls `resolve_agent_compaction` (`firstresult=True`): the first non-None
    return stops the chain, so a default-priority replacement runs before
    the `trylast` `CompactionPlugin`; the return value is not used. A
    `tryfirst` handler may return None, which doesn't stop the chain.
@@ -1507,7 +1503,7 @@ that trace.
    otherwise the contributions are held for the next turn that can. A retry
    skips this step. (`agent.py` numbers this step 6.)
 8. **`_run_turn`** — calls `run_agent_turn` (single LLM invocation).
-   On exception, calls `resolve_llm_error` (`firstresult=True`; if the hook
+   On exception, calls `resolve_agent_turn_error` (`firstresult=True`; if the hook
    itself raises, the failure is logged at WARNING and the default message
    is used), sends the error message to the channel, and returns `None` to abort
    processing. `LLMPlugin` implements it `trylast`: for an unloaded
@@ -1591,7 +1587,7 @@ message as a prefill and rejects it under `enable_thinking`.
 
 The Agent also fires `on_idle` (see [The idle tick](#the-idle-tick-on_idle)).
 
-**`_resolve_display_text`** calls `transform_display_text`
+**`_resolve_display_text`** calls `transform_agent_display_text`
 (`firstresult=True` wrapper chain). If the hook returns a value,
 that value is used; otherwise falls back to `result.text`. When a
 `fallback` is provided and the resolved text is falsy, the fallback is
@@ -2363,7 +2359,7 @@ next-newest summary is tried with its own timestamp boundary. Because
 `message_log` is append-only, an older summary plus the rows after it still
 covers the whole conversation, only less compressed. If no summary decodes, the
 query widens to the full non-summary history. Either fallback can return more
-history than the last compaction kept; the `resolve_compaction` pass before each
+history than the last compaction kept; the `resolve_agent_compaction` pass before each
 LLM call can compact it again once it crosses the compaction threshold.
 
 A corrupt ordinary row is skipped the same way, on both the summary-boundary
@@ -2613,7 +2609,7 @@ advance time without sleeping.
 
 Implements one hook:
 
-- `transform_display_text`: calls `strip_thinking` on the response text
+- `transform_agent_display_text`: calls `strip_thinking` on the response text
   and returns the stripped string.
 
 **Graceful degradation:** without `ThinkingPlugin`, `<think>` blocks
@@ -2621,7 +2617,7 @@ pass through to the channel.
 
 ## CompactionPlugin
 
-`compaction.py` — implements the `resolve_compaction` hook to keep
+`compaction.py` — implements the `resolve_agent_compaction` hook to keep
 conversation history within the configured token budget. Registered as
 the `"compaction"` entry point. Declares `depends_on = {"llm", "fork", "agent"}`.
 Logger name: `corvidae.compaction`.
@@ -2630,7 +2626,7 @@ Logger name: `corvidae.compaction`.
 by `MemoryPlugin` (memory consolidation plus retrieval), and
 per-turn token stats now live in the `usage_log` table.
 
-### resolve_compaction
+### resolve_agent_compaction
 
 **Over-budget fallback.** Compaction can decline (too few rows, failure
 cooldown, too soon, an empty summary) or fail, so after the hook the
@@ -2643,7 +2639,7 @@ fires, and one WARNING names the channel, the rows dropped (with their
 rows don't fit the budget, compaction never runs on that channel and the
 fallback alone keeps it under budget.
 
-Implements the `resolve_compaction` hook (`firstresult=True`) at
+Implements the `resolve_agent_compaction` hook (`firstresult=True`) at
 `trylast`, so it runs only if no earlier implementation (tryfirst or
 default priority) returned non-None first. The caller does not use the return value.
 
@@ -2694,7 +2690,7 @@ default priority) returned non-None first. The caller does not use the return va
    uncapped prefix: the window is over budget when compaction runs. If the fork
    raises a connection-class error (`is_backend_unreachable`), the view call is not
    attempted: it would spend the same wait on a backend that is already
-   down. `_fork_summary` raises `BackendUnreachable`, `resolve_compaction`
+   down. `_fork_summary` raises `BackendUnreachable`, `resolve_agent_compaction`
    records the failure cooldown and returns, and the turn's own retry loop
    waits for the backend (#400, PRD §3.1). If the view call raises or returns
    nothing (logged at WARNING), compaction declines and the over-budget fallback (#308) brings the
@@ -2723,7 +2719,7 @@ The summary LLM call is attributed `stage="compaction"` plus
 `mode="fork"` or, for the view call, `mode="standalone"`.
 
 **Graceful degradation:** without `CompactionPlugin`, the
-`resolve_compaction` hook returns `None` on every turn and compaction
+`resolve_agent_compaction` hook returns `None` on every turn and compaction
 does not run. The conversation history will grow without bound until the
 LLM context window is exceeded.
 
@@ -2940,7 +2936,7 @@ Stage names are opaque to core (it never names cognition plugins).
 
 | Stage | Cut | Runs | On a miss |
 |---|---|---|---|
-| `compaction` | dropped prefix | inline in `resolve_compaction` | standalone view call on the same prefix (the `compaction` stage's profile, no tools), then the over-budget fallback (#308); on a connection-class failure the view is skipped and compaction defers to the turn's retry loop (#400) |
+| `compaction` | dropped prefix | inline in `resolve_agent_compaction` | standalone view call on the same prefix (the `compaction` stage's profile, no tools), then the over-budget fallback (#308); on a connection-class failure the view is skipped and compaction defers to the turn's retry loop (#400) |
 | `consolidation` (compaction trigger) | dropped prefix of a copy of the window taken in `before_compaction` (#628) | in a background task `before_compaction` spawns (it returns at once), after waiting for the channel's in-flight turn or idle consolidation task (#621); the task is stashed and the `on_compaction` task, which waits the same way, awaits its record | catch-up in the `on_compaction` task: no stash (range not in `messages[:cut]`, fork failed) or the watermark moved since the fork; the rebuilt view, sent as the `consolidation` stage |
 | `consolidation` (idle trigger) | window up to `range_end` (cut just past it, #622) | in the idle task | range wholly in the live window: skip with a warning, watermark unchanged, retried by a new message, the turn trigger or compaction and not by the next idle firing (#342); no registered channel or window, or a range row not in the window: catch-up (rebuilt view, sent as the `consolidation` stage) |
 | `consolidation` (turn trigger) | window up to `range_end` (cut just past it, #622) | in the task `on_agent_response` spawns, once the new window tokens in `(watermark, range_end]` reach `memory.consolidate_after_tokens`; never attempted with forks off for `consolidation` (silent) | range wholly in the live window: skip with a warning, watermark unchanged, retried on the next turn trigger, until three consecutive failures back the trigger off for the channel (one warning) until the watermark moves or `memory.idle_consolidate_after` passes (#620); no registered channel or window, or a range row not in the window: skip at DEBUG, never catch-up (idle or compaction consolidates it) |
@@ -3029,7 +3025,7 @@ shows). `ForkPlugin.fork` always sets it, so it is None only when a
 
 **Configuration** (`agent.forks`, validated at startup and on reload by
 `validate_agent_config`; `ForkPlugin` parses it at `on_init` and again on
-`on_config_reload`):
+`on_config_watcher_reloaded`):
 
 ```yaml
 agent:
@@ -3187,7 +3183,7 @@ option for lookups that outgrow a full re-scan).
   It then logs where each stage resolves: `llm stages resolved: ...`
   (`→(none)` for a stage with no profile).
 - `on_stop` — calls `stop()` on all clients.
-- `on_config_reload` — swaps no client. If the reloaded `llm:` section
+- `on_config_watcher_reloaded` — swaps no client. If the reloaded `llm:` section
   parses to something other than what the daemon started with, it logs one
   summary WARNING (ConfigWatcher's per-key restart-only warnings fire too,
   since `LLMPlugin` declares no `reloadable_keys`): `llm config changed; LLM providers, profiles, llm.stages and llm.defaults
@@ -3622,7 +3618,7 @@ one interval behind fires once with the prefix; one further behind skips
 ahead without firing. Startup never fires directly; the timer does, once
 it is ready.
 
-**Job sync.** On `on_start` and `on_config_reload`, by `name`. A new name
+**Job sync.** On `on_start` and `on_config_watcher_reloaded`, by `name`. A new name
 is inserted. An existing name updates text, channel, and origin, and
 recomputes `next_fire_at` only when `schedule_spec` changed or the row
 was disabled. A name no longer configured is disabled as

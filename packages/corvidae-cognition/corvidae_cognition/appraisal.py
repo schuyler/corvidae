@@ -456,6 +456,7 @@ class AppraisalPlugin(CorvidaePlugin):
 
     # trace owns the hook stage 2 is reported on (#1179).
     depends_on = frozenset({"persistence", "trace", "task", "held", "fork"})
+    optional_depends_on = frozenset({"config_watcher"})
     # Owns the on_appraisal_* hooks peers implement.
     hookspecs = AppraisalSpec
 
@@ -542,7 +543,7 @@ class AppraisalPlugin(CorvidaePlugin):
             )
 
     @hookimpl
-    async def on_config_reload(self, config: dict) -> None:
+    async def on_config_watcher_reloaded(self, config: dict) -> None:
         # Swap the config reference; it, the removed-key report and the
         # fork prompt are all reload needs.
         self.config = config

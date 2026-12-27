@@ -123,7 +123,7 @@ async def test_the_emit_comes_before_the_error_gate():
             await super().on_metrics(name, value, tags)
 
         @hookimpl
-        async def resolve_llm_error(self, channel, error):
+        async def resolve_agent_turn_error(self, channel, error):
             order.append("error-gate")
             return None
 

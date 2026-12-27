@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 
     from corvidae.admission import WorkRefusal
     from corvidae.channel import Channel
-    from corvidae.context import ContextWindow, MessageType
+    from corvidae.context import MessageType
 
 T = TypeVar("T")
 
@@ -431,10 +431,6 @@ class _SeedHooksPlugin:
     Registered with trylast=True so it runs innermost in the chain.
     Returns the input value unchanged — wrappers above transform it.
     """
-
-    @hookimpl(trylast=True)
-    async def transform_display_text(self, text, **kwargs) -> str:
-        return text
 
     @hookimpl(trylast=True)
     async def transform_system_prompt(self, text, **kwargs) -> str:
@@ -843,7 +839,7 @@ class CorvidaePlugin:
     # at startup (the kernel owns the header's format and sanitizing). Declare
     # a key only when its value is short, plugin-chosen text, never payload.
     model_visible_annotations: ClassVar[frozenset[str]] = frozenset()
-    # Dotted config-key prefixes this plugin re-reads in on_config_reload.
+    # Dotted config-key prefixes this plugin re-reads in on_config_watcher_reloaded.
     # Everything a plugin reads but does not list here applies at restart,
     # so a reload that changes one is reported as pending (#408). Empty
     # means the plugin reloads nothing, which is most of them.
@@ -1391,53 +1387,6 @@ class AgentSpec:
         """
 
     @hookspec(firstresult=True)
-    async def resolve_llm_error(
-        self, channel: Channel, error: Exception
-    ) -> str | None:
-        """Resolve the text sent to the channel when run_agent_turn raises.
-
-        Grammar class: resolve (firstresult=True). Return a string to replace
-        the default error message, or None to defer to the next handler. The
-        first non-None return value wins; subsequent handlers are not called.
-
-        Who answers: LLMPlugin, which names the failure and the next step for
-        LLM client errors, registered ``trylast`` so that a default-priority
-        plugin that owns the error answers first.
-        """
-
-    @hookspec(firstresult=True)
-    async def resolve_compaction(
-        self, channel: "Channel", conversation: "ContextWindow", max_tokens: int
-    ) -> "bool | None":
-        """Resolve who compacts the conversation near the context limit.
-
-        Grammar class: resolve (firstresult=True). Here "resolve" means
-        "resolve who compacts": the core ignores the return value, but the
-        chain stops at the first non-None one. Handlers are called in priority
-        order. The first handler that returns a non-None value wins and the
-        chain stops. Return True to signal that compaction was performed,
-        or None to defer to the next handler.
-
-        Ordering:
-        - tryfirst handlers run first (side-effect handlers that return
-          None and do not stop the chain).
-        - Default-priority handlers run next (third-party replacements).
-        - trylast handlers run last (CompactionPlugin as fallback).
-
-        Who answers: CompactionPlugin, unless a default-priority replacement
-        answers first (docs/plugin-guide.md, FancyCompactionPlugin).
-
-        The kernel enforces the token budget after this hook whatever an
-        implementation returns or raises: a window still over max_tokens
-        loses its oldest rows from memory (ContextWindow.fit_to_budget).
-
-        Args:
-            channel: The Channel being compacted.
-            conversation: The ContextWindow to compact.
-            max_tokens: The channel's max_context_tokens limit.
-        """
-
-    @hookspec(firstresult=True)
     async def transform_system_prompt(self, channel: "Channel", text: str) -> str | None:
         """Transform a channel's composed system prompt (identity, then register).
 
@@ -1493,103 +1442,6 @@ class AgentSpec:
 
         Fires when execute_tool_call was invoked (success or exception).
         Pre-dispatch errors (JSON parse failure, unknown tool) skip this hook.
-        """
-
-    @hookspec
-    async def on_llm_request(
-        self,
-        profile: str,
-        model: str,
-        request_id: str,
-        message_count: int,
-        tool_count: int,
-        attribution: dict,
-    ) -> None:
-        """Fired immediately before an LLM chat-completion call is made.
-
-        Grammar class: observe (broadcast; return value ignored).
-
-        Broadcast hook (side effects only). Fires from the LLMClient
-        chokepoint via an observer injected by LLMPlugin, so every LLM
-        call in the system is covered — turn-loop, compaction, subagent,
-        and future background calls alike.
-
-        The request payload is summarized (counts), not shipped wholesale —
-        full messages in a broadcast hook would copy the entire prompt per
-        call. A debugging consumer needing full payloads is a new hook, not
-        a widening of this one.
-
-        No in-tree plugin implements this hook. It is kept deliberately:
-        observability hooks come in request/response pairs (this one pairs
-        with on_llm_response), and it exists for consumers outside the tree.
-
-        Args:
-            profile: The llm profile of the client that made the call (a key
-                under ``llm:``, e.g. "main").
-            model: The model name the request is sent with: the client's
-                configured model unless an ``extra_body`` overrode it (#297).
-            request_id: uuid hex minted per call; pairs request with response.
-            message_count: Number of messages in the request payload.
-            tool_count: Number of tool schemas in the request payload.
-            attribution: Snapshot of corvidae.attribution.get_attribution()
-                at call time (keys like "stage", "channel_id"; may be empty).
-        """
-
-    @hookspec
-    async def on_llm_response(
-        self,
-        profile: str,
-        model: str,
-        request_id: str,
-        usage: dict | None,
-        latency_ms: float,
-        attribution: dict,
-        error: str | None,
-        timings: dict | None,
-        started_at: float,
-        total_ms: float,
-        attempts: int,
-        message_count: int,
-        tool_count: int,
-        lease_wait_ms: float | None,
-    ) -> None:
-        """Fired exactly once per LLM call, after it succeeds or terminally fails.
-
-        Grammar class: observe (broadcast; return value ignored).
-
-        Broadcast hook (side effects only). Retried transient attempts do
-        NOT fire this hook — one on_llm_request pairs with exactly one
-        on_llm_response, matched by request_id.
-
-        Args:
-            profile: The llm profile of the client that made the call (a key
-                under ``llm:``, e.g. "main").
-            model: The model name the request was sent with: the client's
-                configured model unless an ``extra_body`` overrode it (#297).
-            request_id: The id minted for the matching on_llm_request.
-            usage: The response's "usage" field verbatim, or None (missing
-                usage or terminal failure).
-            latency_ms: Wall-clock latency of the final attempt in ms.
-            attribution: Snapshot of corvidae.attribution.get_attribution().
-            error: None on success; exception string on terminal failure.
-            timings: The response's "timings" field verbatim, or None.
-                llama-server reports it: ``cache_n`` is prompt tokens reused
-                from cache, ``prompt_n`` prompt tokens prefilled (PRD
-                §3.13.10). Other providers omit it.
-            started_at: Wall-clock epoch seconds when the call began.
-            total_ms: Monotonic duration in ms from the call's first attempt
-                to its end, including retries and the sleeps between them.
-            attempts: Attempts made; 1 means no retry. Counts transient
-                retries and model-not-loaded waits.
-            message_count: Number of messages in the request payload (for
-                embeddings, the number of texts).
-            tool_count: Number of tool schemas in the request payload (0 for
-                embeddings).
-            lease_wait_ms: Milliseconds the call waited for a context lease
-                before it was sent (PRD §3.13.10); 0.0 for a leased call that
-                did not wait, None when the call took no lease (unkeyed,
-                embedding, or a provider with no ``heads``); for a call that
-                shutdown failed while waiting, the time it waited.
         """
 
     @hookspec
@@ -1670,30 +1522,6 @@ class AgentSpec:
         Returns:
             The Channel, or None when this transport does not own the id
             or cannot build it yet.
-        """
-
-    @hookspec(firstresult=True)
-    async def resolve_register_prompt(self, channel: "Channel") -> "str | None":
-        """Return the default register text for a channel (#316).
-
-        Grammar class: resolve (firstresult=True).
-
-        The register is appended after the agent-wide identity in the
-        channel's system prompt. Agent asks for it once per conversation,
-        only when no ``register_prompt`` is configured for the channel at
-        any layer (exact entry, transport-wide entry, ``agent:``).
-
-        Who answers: the transport that owns the channel (SignalPlugin,
-        DiscordPlugin, IRCPlugin ship defaults). Every implementation
-        returns None for channels it does not own. No answer means a blank
-        register. ``channel`` has no default — see the arg-binding guard
-        (tests/test_hook_arg_binding.py).
-
-        Args:
-            channel: The Channel whose conversation is starting.
-
-        Returns:
-            The register text, or None for no default.
         """
 
     @hookspec
@@ -1853,51 +1681,4 @@ class AgentSpec:
         ``message_log`` row, and keeps its own state. Return promptly: a slow
         implementation delays the next tick for every plugin. Run long work
         in a task of your own.
-        """
-
-    @hookspec(firstresult=True)
-    async def transform_display_text(
-        self, channel: "Channel", text: str, result_message: dict
-    ) -> "str | None":
-        """Called before sending the final text response to the channel.
-
-        Grammar class: transform (firstresult=True wrapper chain with a trylast seed on _SeedHooksPlugin).
-
-        Wrapper chain hook (firstresult=True). Use ``@hookimpl(wrapper=True)``
-        to wrap the chain result. The seed plugin returns the input text
-        unchanged; wrappers above it compose transforms in LIFO order.
-
-        Example::
-
-            @hookimpl(wrapper=True)
-            def transform_display_text(self, **kwargs):
-                result = yield
-                if result is not None:
-                    return result.upper()
-                return result
-
-        Args:
-            channel: The Channel the response will be sent to.
-            text: The raw response text from the LLM.
-            result_message: The full assistant message dict from the LLM response.
-
-        Returns:
-            A transformed string, or None to leave text unchanged.
-        """
-
-    @hookspec
-    async def on_config_reload(self, config: dict) -> None:
-        """Called when agent.yaml is reloaded from disk.
-
-        Grammar class: observe (broadcast; return value ignored).
-
-        Plugins should re-read their configuration from the new config dict.
-        The config dict has already been merged with CLI overrides and validated.
-
-        This hook fires on the event loop thread. Plugins must not block.
-        Errors are caught per-plugin and logged; they do not prevent other
-        plugins from receiving the update.
-
-        Args:
-            config: The full re-parsed and merged config dict.
         """

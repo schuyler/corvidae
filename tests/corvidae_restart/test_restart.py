@@ -432,7 +432,7 @@ async def test_config_reload_updates_settings(tmp_path):
 
     new_cfg = dict(cfg)
     new_cfg["restart"] = {**cfg["restart"], "min_uptime_seconds": 300}
-    await plugin.on_config_reload(new_cfg)
+    await plugin.on_config_watcher_reloaded(new_cfg)
     assert plugin._min_uptime == 300
 
 
@@ -443,7 +443,7 @@ async def test_config_reload_updates_blocked(tmp_path):
 
     new_cfg = dict(cfg)
     new_cfg["plugins"] = {"disabled": ["plugin_x", "plugin_y"]}
-    await plugin.on_config_reload(new_cfg)
+    await plugin.on_config_watcher_reloaded(new_cfg)
     assert plugin._blocked == ["plugin_x", "plugin_y"]
 
 

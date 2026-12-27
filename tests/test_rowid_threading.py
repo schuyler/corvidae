@@ -207,7 +207,7 @@ class TestCompactionCarriesCompactedIds:
             conv.append({"role": "user", "content": f"message number {i} " * 10})
             conv.messages[-1]["_db_id"] = 100 + i
 
-        result = await plugin.resolve_compaction(channel, conv, max_tokens=10)
+        result = await plugin.resolve_agent_compaction(channel, conv, max_tokens=10)
         assert result is True
 
         call_kwargs = plugin.pm.ahook.on_compaction.call_args.kwargs
@@ -241,7 +241,7 @@ class TestCompactionCarriesCompactedIds:
             conv.append({"role": "user", "content": f"message number {i} " * 10})
             conv.messages[-1]["_db_id"] = 200 + i
 
-        await plugin.resolve_compaction(channel, conv, max_tokens=10)
+        await plugin.resolve_agent_compaction(channel, conv, max_tokens=10)
         assert main.chat_calls, "the view call was not made"
         for msg in main.chat_calls[0]["messages"]:
             assert not any(k.startswith("_") for k in msg)

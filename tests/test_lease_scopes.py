@@ -533,7 +533,7 @@ async def test_compaction_fork_is_keyed_by_channel(stack: Stack, caplog: pytest.
     conv.tool_view = ToolView()
     stack.channel.conversation = conv
 
-    assert await compaction.resolve_compaction(
+    assert await compaction.resolve_agent_compaction(
         channel=stack.channel, conversation=conv, max_tokens=120
     )
 

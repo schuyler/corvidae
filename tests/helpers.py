@@ -220,7 +220,7 @@ class FakeForkAgent(ForkPlugin):
     ``view_calls`` records the channel ids view_inputs was asked about.
 
     A test registers it under ``"fork"`` (``add_kernel_fork``) before it
-    starts the caller. Its ``on_init``, ``on_start`` and ``on_config_reload``
+    starts the caller. Its ``on_init``, ``on_start`` and ``on_config_watcher_reloaded``
     are plain methods, not hookimpls, so a manager's broadcasts skip it.
     """
 
@@ -256,7 +256,7 @@ class FakeForkAgent(ForkPlugin):
     async def on_start(self, config):
         pass
 
-    async def on_config_reload(self, config):
+    async def on_config_watcher_reloaded(self, config):
         pass
 
     def fork_enabled(self, stage):
@@ -688,7 +688,7 @@ class StubAgent(Agent):
     async def on_compaction(self, channel, summary_msg, retain_count, compacted_ids):
         pass
 
-    async def on_config_reload(self, config):
+    async def on_config_watcher_reloaded(self, config):
         pass
 
 

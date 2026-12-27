@@ -403,12 +403,12 @@ class WebPlugin(TransportPlugin):
     # Veto checks may delay a reply this long (#1162): a person at an interactive client expects a quick reply.
     check_allowance = 10
     hookspecs = WebConsoleSpec
-    optional_depends_on = frozenset({"agent", "persistence"})
+    optional_depends_on = frozenset({"agent", "config_watcher", "persistence"})
 
     def __init__(self, pm=None) -> None:
         if pm is not None:
             self.pm = pm
-        # Configuration (on_init / on_config_reload).
+        # Configuration (on_init / on_config_watcher_reloaded).
         self._enabled = False
         self._host = "127.0.0.1"
         self._port = 8765
@@ -613,7 +613,7 @@ class WebPlugin(TransportPlugin):
             await runner.cleanup()
 
     @hookimpl
-    async def on_config_reload(self, config: dict) -> None:
+    async def on_config_watcher_reloaded(self, config: dict) -> None:
         # Inert at startup: a new block needs a restart.
         if not self._enabled:
             if "web" in config:

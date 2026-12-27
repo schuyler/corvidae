@@ -211,7 +211,7 @@ class TestEnabled:
         try:
             config = {**env.plugin.config, "critique": {"lens": {"proactivity": {
                 "enabled": "no"}}}}
-            await env.plugin.on_config_reload(config)
+            await env.plugin.on_config_watcher_reloaded(config)
             assert _warnings(caplog, "critique.lens.proactivity.enabled"), caplog.text
             assert "proactivity" in [n for n, _ in await _offer(env)]
         finally:
@@ -258,7 +258,7 @@ class TestKeys:
             before = dict(env.plugin._fork_prompts)
             config = {**env.plugin.config, "critique": {"proactivity": {
                 "fork_prompt": "IGNORED"}}}
-            await env.plugin.on_config_reload(config)
+            await env.plugin.on_config_watcher_reloaded(config)
             assert _warnings(
                 caplog, "critique.proactivity.fork_prompt",
                 "critique.lens.proactivity.fork_prompt"), caplog.text

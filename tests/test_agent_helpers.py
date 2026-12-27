@@ -268,12 +268,12 @@ class TestRunTurn:
         assert isinstance(messages[0][1].text, str)
         assert messages[0][1].text
 
-    async def test_llm_error_fires_resolve_llm_error_hook(self, plugin_and_channel):
-        """run_agent_turn raises -> resolve_llm_error hook is called with channel and error."""
+    async def test_llm_error_fires_resolve_agent_turn_error_hook(self, plugin_and_channel):
+        """run_agent_turn raises -> resolve_agent_turn_error hook is called with channel and error."""
         plugin, channel, db = plugin_and_channel
         plugin._client = MagicMock()
         plugin._mark_started()
-        plugin.pm.ahook.resolve_llm_error = AsyncMock(return_value=None)
+        plugin.pm.ahook.resolve_agent_turn_error = AsyncMock(return_value=None)
 
         exc = RuntimeError("bad model")
         with patch(
@@ -287,19 +287,19 @@ class TestRunTurn:
                 llm_overrides=None,
             )
 
-        plugin.pm.ahook.resolve_llm_error.assert_called_once()
-        call_kwargs = plugin.pm.ahook.resolve_llm_error.call_args.kwargs
+        plugin.pm.ahook.resolve_agent_turn_error.assert_called_once()
+        call_kwargs = plugin.pm.ahook.resolve_agent_turn_error.call_args.kwargs
         assert call_kwargs["channel"] is channel
         assert call_kwargs["error"] is exc
 
     async def test_llm_error_hook_raising_still_sends_default_message(
         self, plugin_and_channel
     ):
-        """A raising resolve_llm_error hook must not silence the error reply."""
+        """A raising resolve_agent_turn_error hook must not silence the error reply."""
         plugin, channel, db = plugin_and_channel
         plugin._client = MagicMock()
         plugin._mark_started()
-        plugin.pm.ahook.resolve_llm_error = AsyncMock(
+        plugin.pm.ahook.resolve_agent_turn_error = AsyncMock(
             side_effect=RuntimeError("error hook blew up")
         )
 
@@ -355,20 +355,20 @@ class TestResolveDisplayText:
     """Tests for _resolve_display_text."""
 
     async def test_hook_returns_value_uses_hook_result(self, plugin_and_channel):
-        """transform_display_text returns a value -> that value is used."""
+        """transform_agent_display_text returns a value -> that value is used."""
         plugin, channel, db = plugin_and_channel
         result = _make_turn_result(text="original")
-        plugin.pm.ahook.transform_display_text = AsyncMock(return_value="transformed")
+        plugin.pm.ahook.transform_agent_display_text = AsyncMock(return_value="transformed")
 
         text = await plugin._resolve_display_text(channel, result, fallback=None)
 
         assert text == "transformed"
 
     async def test_hook_returns_none_uses_input_text(self, plugin_and_channel):
-        """transform_display_text returns None -> falls back to result.text."""
+        """transform_agent_display_text returns None -> falls back to result.text."""
         plugin, channel, db = plugin_and_channel
         result = _make_turn_result(text="original text")
-        plugin.pm.ahook.transform_display_text = AsyncMock(return_value=None)
+        plugin.pm.ahook.transform_agent_display_text = AsyncMock(return_value=None)
 
         text = await plugin._resolve_display_text(channel, result, fallback=None)
 
@@ -380,7 +380,7 @@ class TestResolveDisplayText:
         """Resolved text is empty + fallback provided -> fallback returned."""
         plugin, channel, db = plugin_and_channel
         result = _make_turn_result(text="")
-        plugin.pm.ahook.transform_display_text = AsyncMock(return_value=None)
+        plugin.pm.ahook.transform_agent_display_text = AsyncMock(return_value=None)
 
         text = await plugin._resolve_display_text(
             channel, result, fallback=MAX_TURNS_FALLBACK_MESSAGE
@@ -394,17 +394,17 @@ class TestResolveDisplayText:
         """fallback=None + resolved text is empty -> empty string returned as-is."""
         plugin, channel, db = plugin_and_channel
         result = _make_turn_result(text="")
-        plugin.pm.ahook.transform_display_text = AsyncMock(return_value=None)
+        plugin.pm.ahook.transform_agent_display_text = AsyncMock(return_value=None)
 
         text = await plugin._resolve_display_text(channel, result, fallback=None)
 
         assert text == ""
 
     async def test_hook_exception_does_not_propagate(self, plugin_and_channel):
-        """transform_display_text raises -> exception caught, falls back to result.text."""
+        """transform_agent_display_text raises -> exception caught, falls back to result.text."""
         plugin, channel, db = plugin_and_channel
         result = _make_turn_result(text="safe text")
-        plugin.pm.ahook.transform_display_text = AsyncMock(
+        plugin.pm.ahook.transform_agent_display_text = AsyncMock(
             side_effect=RuntimeError("hook crash")
         )
 
@@ -414,12 +414,12 @@ class TestResolveDisplayText:
         assert text == "safe text"
 
     async def test_hook_exception_logs_warning(self, plugin_and_channel, caplog):
-        """transform_display_text raises -> warning logged with channel context."""
+        """transform_agent_display_text raises -> warning logged with channel context."""
         import logging
 
         plugin, channel, db = plugin_and_channel
         result = _make_turn_result(text="safe text")
-        plugin.pm.ahook.transform_display_text = AsyncMock(
+        plugin.pm.ahook.transform_agent_display_text = AsyncMock(
             side_effect=RuntimeError("hook crash")
         )
 
@@ -443,8 +443,8 @@ class TestHandleResponse:
         plugin, channel, db = plugin_and_channel
         result = _make_turn_result(text="the answer")
 
-        # Ensure transform_display_text returns nothing so we use result.text
-        plugin.pm.ahook.transform_display_text = AsyncMock(return_value=None)
+        # Ensure transform_agent_display_text returns nothing so we use result.text
+        plugin.pm.ahook.transform_agent_display_text = AsyncMock(return_value=None)
 
         await plugin._handle_response(
             result=result,
@@ -466,7 +466,7 @@ class TestHandleResponse:
         """
         plugin, channel, db = plugin_and_channel
         result = _make_turn_result(text="the answer")
-        plugin.pm.ahook.transform_display_text = AsyncMock(return_value=None)
+        plugin.pm.ahook.transform_agent_display_text = AsyncMock(return_value=None)
 
         await plugin._handle_response(
             result=result,
@@ -491,7 +491,7 @@ class TestHandleResponse:
         plugin, channel, db = plugin_and_channel
         channel.turn_counter = 2
         result = _make_turn_result(text="done")
-        plugin.pm.ahook.transform_display_text = AsyncMock(return_value=None)
+        plugin.pm.ahook.transform_agent_display_text = AsyncMock(return_value=None)
 
         await plugin._handle_response(
             result=result,
@@ -506,7 +506,7 @@ class TestHandleResponse:
         """No tool calls -> on_agent_response hook fired with request and response text."""
         plugin, channel, db = plugin_and_channel
         result = _make_turn_result(text="the answer")
-        plugin.pm.ahook.transform_display_text = AsyncMock(return_value=None)
+        plugin.pm.ahook.transform_agent_display_text = AsyncMock(return_value=None)
 
         await plugin._handle_response(
             result=result,
@@ -705,7 +705,7 @@ class TestMaxToolCallsPerTurn:
             "function": {"name": "my_tool", "arguments": '{"x": "v"}'},
         }
         result = _make_turn_result(text="", tool_calls=[tool_call])
-        plugin.pm.ahook.transform_display_text = AsyncMock(return_value=None)
+        plugin.pm.ahook.transform_agent_display_text = AsyncMock(return_value=None)
 
         await plugin._handle_response(
             result=result,
@@ -733,7 +733,7 @@ class TestMaxToolCallsPerTurn:
             "function": {"name": "my_tool", "arguments": '{"x": "v"}'},
         }
         result = _make_turn_result(text="", tool_calls=[tool_call])
-        plugin.pm.ahook.transform_display_text = AsyncMock(return_value=None)
+        plugin.pm.ahook.transform_agent_display_text = AsyncMock(return_value=None)
 
         await plugin._handle_response(
             result=result,
@@ -755,7 +755,7 @@ class TestMaxToolCallsPerTurn:
             text="done",
             latency_ms=123.4,
         )
-        plugin.pm.ahook.transform_display_text = AsyncMock(return_value=None)
+        plugin.pm.ahook.transform_agent_display_text = AsyncMock(return_value=None)
 
         await plugin._handle_response(
             result=result,
@@ -1047,7 +1047,7 @@ class TestDefaultLlmErrorMessage:
         plugin, channel, db = plugin_and_channel
         plugin._client = MagicMock()
         plugin._mark_started()
-        plugin.pm.ahook.resolve_llm_error = AsyncMock(return_value=None)
+        plugin.pm.ahook.resolve_agent_turn_error = AsyncMock(return_value=None)
 
         with patch(
             "corvidae.agent.run_agent_turn",
@@ -1072,7 +1072,7 @@ class TestDefaultLlmErrorMessage:
         plugin, channel, db = plugin_and_channel
         plugin._client = MagicMock()
         plugin._mark_started()
-        plugin.pm.ahook.resolve_llm_error = AsyncMock(return_value=None)
+        plugin.pm.ahook.resolve_agent_turn_error = AsyncMock(return_value=None)
 
         with patch(
             "corvidae.agent.run_agent_turn",
@@ -1102,7 +1102,7 @@ class TestUnreachableFallbackWording:
         plugin, channel, db = plugin_and_channel
         plugin._client = MagicMock()
         plugin._mark_started()
-        plugin.pm.ahook.resolve_llm_error = AsyncMock(return_value=None)
+        plugin.pm.ahook.resolve_agent_turn_error = AsyncMock(return_value=None)
         plugin.pm.register(Clock(), name="clock")
 
         with patch(
@@ -1139,7 +1139,7 @@ class TestUnreachableFallbackWording:
         plugin, channel, db = plugin_and_channel
         plugin._client = MagicMock()
         plugin._mark_started()
-        plugin.pm.ahook.resolve_llm_error = AsyncMock(return_value=None)
+        plugin.pm.ahook.resolve_agent_turn_error = AsyncMock(return_value=None)
 
         with patch(
             "corvidae.agent.run_agent_turn",
@@ -1170,7 +1170,7 @@ class TestUnreachableFallbackWording:
         plugin, channel, db = plugin_and_channel
         plugin._client = MagicMock()
         plugin._mark_started()
-        plugin.pm.ahook.resolve_llm_error = AsyncMock(return_value=None)
+        plugin.pm.ahook.resolve_agent_turn_error = AsyncMock(return_value=None)
         plugin.pm.register(Clock(), name="clock")
 
         with patch(

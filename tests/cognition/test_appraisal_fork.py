@@ -31,7 +31,7 @@ async def _run(tmp_path, agent, window_rowids=(41, 42), rowid=41, config=None, o
     if config:
         new_config = {**env.appraisal.config, **config}
         env.appraisal.config = new_config
-        await env.appraisal.on_config_reload(new_config)
+        await env.appraisal.on_config_watcher_reloaded(new_config)
     env.channel.runtime_overrides.update(overrides or {})
     await env.appraisal.on_message_persisted(
         channel=env.channel, trace_id="k", rowid=rowid, text="is the heater the culprit?", annotations={})

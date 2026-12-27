@@ -40,7 +40,7 @@ _REMOVED = {
 }
 
 
-@pytest.mark.parametrize("hook", ["on_init", "on_config_reload"])
+@pytest.mark.parametrize("hook", ["on_init", "on_config_watcher_reloaded"])
 async def test_each_removed_key_is_warned_by_name(caplog, hook):
     """Each removed key gets a WARNING naming it and saying to delete it."""
     plugin, pm = _appraisal()
@@ -49,7 +49,7 @@ async def test_each_removed_key_is_warned_by_name(caplog, hook):
             await plugin.on_init(pm=pm, config=_REMOVED)
         else:
             await plugin.on_init(pm=pm, config={})
-            await plugin.on_config_reload(config=_REMOVED)
+            await plugin.on_config_watcher_reloaded(config=_REMOVED)
     messages = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
     for key in ("appraisal.probe.budget_ms", "appraisal.probe.max_tokens",
                 "appraisal.probe.rank_scale", "appraisal.weights.novelty",

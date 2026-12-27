@@ -548,7 +548,7 @@ class TestConfigReload:
         await plugin.on_start({})
         assert plugin._fd is None
         # Reload to enable
-        await plugin.on_config_reload({"inotify_ping": cfg})
+        await plugin.on_config_watcher_reloaded({"inotify_ping": cfg})
         await _wait_armed(plugin)
         assert plugin._fd is not None
         await plugin.on_stop()
@@ -563,7 +563,7 @@ class TestConfigReload:
         f.write_text("more data\n")
         await asyncio.sleep(0.05)
         # Disable while settle is in flight
-        await plugin.on_config_reload({"inotify_ping": {"enabled": False}})
+        await plugin.on_config_watcher_reloaded({"inotify_ping": {"enabled": False}})
         assert plugin._enabled is False
         assert len(plugin._settle_tasks) == 0
         await asyncio.sleep(0.2)
@@ -578,10 +578,10 @@ class TestConfigReload:
         fd1 = plugin._fd
         assert fd1 is not None
         # Disable
-        await plugin.on_config_reload({"inotify_ping": {"enabled": False}})
+        await plugin.on_config_watcher_reloaded({"inotify_ping": {"enabled": False}})
         assert plugin._fd is None
         # Re-enable
-        await plugin.on_config_reload({"inotify_ping": cfg})
+        await plugin.on_config_watcher_reloaded({"inotify_ping": cfg})
         await _wait_armed(plugin)
         fd2 = plugin._fd
         assert fd2 is not None
@@ -616,7 +616,7 @@ class TestFdLifecycle:
         old_fd = plugin._fd
         assert old_fd is not None
         # Disable
-        await plugin.on_config_reload({"inotify_ping": {"enabled": False}})
+        await plugin.on_config_watcher_reloaded({"inotify_ping": {"enabled": False}})
         # The fd should be closed: fstat should raise OSError (EBADF)
         try:
             _os.fstat(old_fd)

@@ -107,7 +107,7 @@ class TestHold:
 
 class TestHoldGate:
     async def test_client_set_before_start_does_not_skip_hold(self, env):
-        """ConfigWatcher can fire on_config_reload during the step-11 broadcast,
+        """ConfigWatcher can fire on_config_watcher_reloaded during the step-11 broadcast,
         which sets _client before the Agent has started. The hold must gate on
         _started, so the message waits and is processed in order after start."""
         plugin, channel, _ = env

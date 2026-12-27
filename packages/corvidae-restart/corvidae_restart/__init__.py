@@ -186,6 +186,7 @@ class RestartPlugin(CorvidaePlugin):
     """Restart tool, startup notification and loop guard."""
 
     depends_on = frozenset({"registry", "agent"})
+    optional_depends_on = frozenset({"config_watcher"})
     model_visible_annotations = frozenset({"origin"})
 
     def __init__(self) -> None:
@@ -256,7 +257,7 @@ class RestartPlugin(CorvidaePlugin):
             pass
 
     @hookimpl
-    async def on_config_reload(self, config: dict) -> None:
+    async def on_config_watcher_reloaded(self, config: dict) -> None:
         """Re-read restart settings when agent.yaml changes."""
         section = config.get("restart") or {}
         self._home_channel_id = section.get("home_channel")

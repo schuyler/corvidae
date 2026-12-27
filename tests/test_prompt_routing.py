@@ -51,7 +51,7 @@ class TestSubagentPromptRouting:
 
 
 class TestCompactionPromptRouting:
-    """agent.compaction_fork_prompt at on_init / on_config_reload."""
+    """agent.compaction_fork_prompt at on_init / on_config_watcher_reloaded."""
 
     async def test_inline_resolved_at_init(self):
         plugin = CompactionPlugin()
@@ -76,7 +76,7 @@ class TestCompactionPromptRouting:
         cfg = {"agent": {"compaction_threshold": 0.8, "compaction_fork_prompt": "FIRST"}}
         await plugin.on_init(_FakePM(), cfg)
         with pytest.raises(ValueError):
-            await plugin.on_config_reload(
+            await plugin.on_config_watcher_reloaded(
                 {"agent": {"compaction_threshold": 0.9, "compaction_fork_prompt": 42}}
             )
         assert plugin._fork_prompt == "FIRST"

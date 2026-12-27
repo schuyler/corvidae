@@ -424,16 +424,16 @@ class TestConfigSync:
         e = await Env(memdb, sched_config(jobs=[JOB])).init()
         (before,) = await e.rows()
         await e.clock.advance(600)
-        await e.sched.on_config_reload(sched_config(jobs=[dict(JOB, prompt="hi there")]))
+        await e.sched.on_config_watcher_reloaded(sched_config(jobs=[dict(JOB, prompt="hi there")]))
         (same,) = await e.rows()
         assert same.text == "hi there" and same.next_fire_at == before.next_fire_at
 
-        await e.sched.on_config_reload(sched_config(jobs=[dict(JOB, every="12h")]))
+        await e.sched.on_config_watcher_reloaded(sched_config(jobs=[dict(JOB, every="12h")]))
         (changed,) = await e.rows()
         assert changed.interval_seconds == 43200
         assert changed.id == before.id
 
-        await e.sched.on_config_reload(sched_config(jobs=[dict(JOB, every="12h", at="09:00")]))
+        await e.sched.on_config_watcher_reloaded(sched_config(jobs=[dict(JOB, every="12h", at="09:00")]))
         (moved,) = await e.rows()
         assert datetime.fromtimestamp(moved.next_fire_at, LA).hour == 9
 
@@ -457,7 +457,7 @@ class TestConfigSync:
         )
         await e.db.commit()
 
-        await e.sched.on_config_reload(sched_config(jobs=[JOB]))
+        await e.sched.on_config_watcher_reloaded(sched_config(jobs=[JOB]))
 
         (after,) = await e.rows()
         assert after.next_fire_at == due_soon, (
@@ -473,7 +473,7 @@ class TestConfigSync:
 
     async def test_removed_job_is_disabled_and_stays_disabled(self, memdb):
         e = await Env(memdb, sched_config(jobs=[JOB])).init()
-        await e.sched.on_config_reload(sched_config(jobs=[]))
+        await e.sched.on_config_watcher_reloaded(sched_config(jobs=[]))
         (row,) = await e.rows()
         assert not row.enabled and row.disabled_reason == "removed_from_config"
         # Survives restart: a fresh plugin with no jobs leaves it disabled.
@@ -483,16 +483,16 @@ class TestConfigSync:
 
     async def test_readded_job_is_reenabled_with_fresh_schedule(self, memdb):
         e = await Env(memdb, sched_config(jobs=[JOB])).init()
-        await e.sched.on_config_reload(sched_config(jobs=[]))
+        await e.sched.on_config_watcher_reloaded(sched_config(jobs=[]))
         await e.clock.advance(3 * 86400)
-        await e.sched.on_config_reload(sched_config(jobs=[JOB]))
+        await e.sched.on_config_watcher_reloaded(sched_config(jobs=[JOB]))
         (row,) = await e.rows()
         assert row.enabled and row.disabled_reason is None
         assert row.next_fire_at > e.clock.now()
 
     async def test_invalid_job_does_not_disable_existing_row(self, memdb, caplog):
         e = await Env(memdb, sched_config(jobs=[JOB])).init()
-        await e.sched.on_config_reload(sched_config(jobs=[dict(JOB, every="sometimes")]))
+        await e.sched.on_config_watcher_reloaded(sched_config(jobs=[dict(JOB, every="sometimes")]))
         (row,) = await e.rows()
         assert row.enabled and row.interval_seconds == 86400
         assert "invalid job" in caplog.text
@@ -508,7 +508,7 @@ class TestConfigSync:
 
     async def test_reload_wakes_timer(self, env):
         env.sched._wake.clear()
-        await env.sched.on_config_reload(sched_config(jobs=[JOB]))
+        await env.sched.on_config_watcher_reloaded(sched_config(jobs=[JOB]))
         assert env.sched._wake.is_set()
 
     async def test_cron_job_syncs_with_cron_spec(self, memdb):
@@ -1059,7 +1059,7 @@ class TestWeekdayAnchor:
     async def test_changing_the_weekday_reschedules(self, memdb):
         e = await Env(memdb, sched_config(jobs=[dict(JOB, every="7d", weekday="monday")])).init()
         (before,) = await e.rows()
-        await e.sched.on_config_reload(
+        await e.sched.on_config_watcher_reloaded(
             sched_config(jobs=[dict(JOB, every="7d", weekday="thursday")])
         )
         (after,) = await e.rows()
@@ -1098,7 +1098,7 @@ async def test_a_malformed_jobs_file_disables_no_job(memdb, tmp_path):
 
     # A file the reader refuses: YAML that cannot be parsed at all.
     jobs_file.write_text("jobs: [unclosed\n")
-    await e.sched.on_config_reload(
+    await e.sched.on_config_watcher_reloaded(
         sched_config(jobs_file=str(jobs_file), _base_dir=str(tmp_path))
     )
 

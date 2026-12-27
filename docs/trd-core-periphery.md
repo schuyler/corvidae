@@ -353,13 +353,13 @@ events. The channel keeps its id, so its history stays the core's.
 ### K10. A failed turn is a metric (§3.1.11)
 
 When `run_agent_turn` raises, `Agent` (`corvidae/agent.py`) logs and
-calls `resolve_llm_error`, a firstresult hook that picks the error text
+calls `resolve_agent_turn_error`, a firstresult hook that picks the error text
 and stops at the first answer, so no plugin can count failed turns.
 Observables' errors in the last hour (TRD §5.5) needs that count.
 
 `Agent` emits one `on_metrics` event, `agent.turn.failed`, tagged with
 the channel id and the exception type, on every failed turn, a failed
-retry included. It emits before `resolve_llm_error` is called, so a
+retry included. It emits before `resolve_agent_turn_error` is called, so a
 failure in the error path cannot suppress it, and a consumer that
 raises is logged at warning without stopping the user's error message.
 The exact tag keys are fixed by #1060 and documented in

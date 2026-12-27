@@ -404,7 +404,7 @@ class TestConfigKeys:
             config = {**env.plugin.config, "critique": {"lens": {"mine": {
                 "appraisal_question": "two\nlines",
                 "fork_prompt": "RELOADED-BRIEF-9q"}}}}
-            await env.plugin.on_config_reload(config)
+            await env.plugin.on_config_watcher_reloaded(config)
             assert _warnings(
                 caplog, "critique.lens.mine.appraisal_question",
                 "one line, non-empty"), caplog.text
@@ -558,7 +558,7 @@ async def _appraise(tmp_path, reply, offer=OFFER, fork_prompt="Score it."):
     # An overridden fork prompt: the block must come after it.
     new_config = {**env.appraisal.config, "appraisal": {"stage2_fork_prompt": fork_prompt}}
     env.appraisal.config = new_config
-    await env.appraisal.on_config_reload(new_config)
+    await env.appraisal.on_config_watcher_reloaded(new_config)
     if offer is not None:
         # A peer offers the lenses at the idle trigger (on_appraisal_prompts).
         _wire(env, PeerSpy({"idle": offer}))

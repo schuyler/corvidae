@@ -522,7 +522,7 @@ async def test_fork_unavailable(forking_plugin, missing):
 
 async def test_fork_config_reloads_and_unmapped_fork_sends_no_budget(forking_plugin):
     plugin, channel, client = forking_plugin
-    await plugin.on_config_reload({"agent": {"forks": {"enabled": True, "stages": ["appraisal"]}}})
+    await plugin.on_config_watcher_reloaded({"agent": {"forks": {"enabled": True, "stages": ["appraisal"]}}})
     assert plugin.fork_enabled("appraisal") and not plugin.fork_enabled("compaction")
     await plugin.fork(channel, INSTRUCTION, stage="appraisal")
     assert "reasoning_budget_tokens" not in client.chat.call_args.kwargs["extra_body"]

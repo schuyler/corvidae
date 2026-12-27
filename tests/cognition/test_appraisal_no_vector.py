@@ -222,7 +222,7 @@ async def test_consolidation_uses_memorys_own_rating_and_stores_no_valence(tmp_p
 _PRIOR_KEYS = ("appraisal.prior.w_stakes", "appraisal.prior.w_valence", "appraisal.prior.w_novelty")
 
 
-@pytest.mark.parametrize("hook", ["on_init", "on_config_reload"])
+@pytest.mark.parametrize("hook", ["on_init", "on_config_watcher_reloaded"])
 async def test_each_removed_prior_key_is_warned_once_with_the_remedy(caplog, hook):
     """Each removed weight key logs exactly one WARNING that names the key
     and says to delete it from agent.yaml; the hook does not raise."""
@@ -238,7 +238,7 @@ async def test_each_removed_prior_key_is_warned_once_with_the_remedy(caplog, hoo
         else:
             await plugin.on_init(pm=pm, config={})
             caplog.clear()
-            await plugin.on_config_reload(config=config)
+            await plugin.on_config_watcher_reloaded(config=config)
     messages = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     for key in _PRIOR_KEYS:
         hits = [m for m in messages if key in m]

@@ -242,7 +242,7 @@ async def test_llm_plugin_on_stop_safe_when_clients_are_none():
 
 
 # ---------------------------------------------------------------------------
-# resolve_llm_error — explain transport and provider failures, not just unloaded
+# resolve_agent_turn_error — explain transport and provider failures, not just unloaded
 # models. Without this every 401/429/connection failure reaches the user as
 # the generic "Sorry, I encountered an error" message.
 # ---------------------------------------------------------------------------
@@ -270,7 +270,7 @@ class TestResolveLlmErrorExplainsFailures:
         from corvidae.llm_plugin import LLMPlugin
 
         plugin = LLMPlugin(pm=None)
-        message = await plugin.resolve_llm_error(
+        message = await plugin.resolve_agent_turn_error(
             channel=None, error=_http_error(401, '{"error":"bad key"}')
         )
 
@@ -284,7 +284,7 @@ class TestResolveLlmErrorExplainsFailures:
 
         plugin = LLMPlugin(pm=None)
         body = '{"error":{"message":"Insufficient balance"}}'
-        message = await plugin.resolve_llm_error(channel=None, error=_http_error(429, body))
+        message = await plugin.resolve_agent_turn_error(channel=None, error=_http_error(429, body))
 
         assert message is not None
         assert "429" in message
@@ -295,7 +295,7 @@ class TestResolveLlmErrorExplainsFailures:
         from corvidae.llm_plugin import LLMPlugin
 
         plugin = LLMPlugin(pm=None)
-        message = await plugin.resolve_llm_error(channel=None, error=_http_error(502, "bad gateway"))
+        message = await plugin.resolve_agent_turn_error(channel=None, error=_http_error(502, "bad gateway"))
 
         assert message is not None
         assert "502" in message
@@ -307,7 +307,7 @@ class TestResolveLlmErrorExplainsFailures:
         from corvidae.llm_plugin import LLMPlugin
 
         plugin = LLMPlugin(pm=None)
-        message = await plugin.resolve_llm_error(
+        message = await plugin.resolve_agent_turn_error(
             channel=None, error=aiohttp.ClientConnectionError("Connection refused")
         )
 
@@ -319,7 +319,7 @@ class TestResolveLlmErrorExplainsFailures:
         from corvidae.llm_plugin import LLMPlugin
 
         plugin = LLMPlugin(pm=None)
-        message = await plugin.resolve_llm_error(channel=None, error=asyncio.TimeoutError())
+        message = await plugin.resolve_agent_turn_error(channel=None, error=asyncio.TimeoutError())
 
         assert message is not None
         assert "timed out" in message.lower() or "timeout" in message.lower()
@@ -329,7 +329,7 @@ class TestResolveLlmErrorExplainsFailures:
         from corvidae.llm_plugin import LLMPlugin
 
         plugin = LLMPlugin(pm=None)
-        message = await plugin.resolve_llm_error(
+        message = await plugin.resolve_agent_turn_error(
             channel=None, error=RuntimeError("something else")
         )
 
@@ -467,7 +467,7 @@ class TestApiKeyFromEnvironment:
         plugin = await _start_plugin(_as_llm({"main": _profile_cfg("${" + _KEY_VAR + "}")}))
         try:
             with caplog.at_level("DEBUG"):
-                reply = await plugin.resolve_llm_error(
+                reply = await plugin.resolve_agent_turn_error(
                     channel=None, error=_http_error(401, '{"error":"bad key"}')
                 )
             assert reply is not None and "api_key" in reply
@@ -505,7 +505,7 @@ class TestApiKeyFromEnvironment:
         try:
             old = plugin.get_client()
             with caplog.at_level("WARNING", logger="corvidae.llm_plugin"):
-                await plugin.on_config_reload(
+                await plugin.on_config_watcher_reloaded(
                     config={"llm": _as_llm({"main": _profile_cfg("${" + _KEY_VAR + "}")})}
                 )
             assert "apply on restart" in caplog.text

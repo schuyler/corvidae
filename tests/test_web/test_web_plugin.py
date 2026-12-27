@@ -17,7 +17,7 @@ Interface the tests pin (private names the design names):
     _token, _session, _clients, _handlers, _unsent, _working, _runner
   WebPlugin methods: _build_app(), _broadcast(channel_id, frame) (sync),
     _close_client(client, code, message), _fetch_history_rows(channel_id),
-    _rows_to_frames(rows), on_config_reload(config)
+    _rows_to_frames(rows), on_config_watcher_reloaded(config)
 """
 
 from __future__ import annotations
@@ -529,7 +529,7 @@ class TestConfig:
         ch = registry.get_or_create("web", "main")
         await plugin.send(channel=ch, event=OutboundMessage(text="x"))
         await plugin.on_message_admitted(channel=ch, trace_id="c", sender="web", text="x")
-        await plugin.on_config_reload(config={})
+        await plugin.on_config_watcher_reloaded(config={})
         await plugin.on_stop()
         loud = [r for r in caplog.records if r.levelno > logging.DEBUG
                 and r.name.startswith("corvidae")]
@@ -1816,7 +1816,7 @@ class TestReload:
     async def test_token_change_closes_sockets_and_invalidates(self, make_env):
         env = await make_env()
         conn = await env.connect("main")
-        await env.plugin.on_config_reload(config={"web": {
+        await env.plugin.on_config_watcher_reloaded(config={"web": {
             "host": "127.0.0.1", "port": 0, "token": OTHER_TOKEN}})
         assert await conn.wait_closed() == 4001
         async with env.http.get(f"{env.base}/", headers=env.cookie(TOKEN)) as r:
@@ -1827,15 +1827,15 @@ class TestReload:
     async def test_generated_token_kept(self, make_env):
         env = await make_env(token=None)
         token = env.plugin._token
-        await env.plugin.on_config_reload(config={"web": {"host": "127.0.0.1", "port": 0}})
+        await env.plugin.on_config_watcher_reloaded(config={"web": {"host": "127.0.0.1", "port": 0}})
         assert env.plugin._token == token
 
     async def test_malformed_reload_raises_and_changes_nothing(self, make_env):
         env = await make_env()
         with pytest.raises(ValueError, match="port"):
-            await env.plugin.on_config_reload(config={"web": {"port": "x", "token": OTHER_TOKEN}})
+            await env.plugin.on_config_watcher_reloaded(config={"web": {"port": "x", "token": OTHER_TOKEN}})
         with pytest.raises(ValueError, match="token"):
-            await env.plugin.on_config_reload(config={"web": {
+            await env.plugin.on_config_watcher_reloaded(config={"web": {
                 "host": "127.0.0.1", "port": 0, "token": "short"}})
         assert env.plugin._token == TOKEN
 

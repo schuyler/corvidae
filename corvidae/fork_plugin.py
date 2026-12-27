@@ -58,6 +58,7 @@ class ForkPlugin(CorvidaePlugin):
     """Runs forks of a channel's window and builds the inputs of a view call."""
 
     depends_on = frozenset({"agent", "llm", "registry"})
+    optional_depends_on = frozenset({"config_watcher"})
     reloadable_keys = ("agent.forks",)
 
     def __init__(self) -> None:
@@ -82,7 +83,7 @@ class ForkPlugin(CorvidaePlugin):
         self._registry = get_dependency(self.pm, "registry", ChannelRegistry)
 
     @hookimpl
-    async def on_config_reload(self, config: dict) -> None:
+    async def on_config_watcher_reloaded(self, config: dict) -> None:
         self._forks = parse_forks_config(config.get("agent", {}))
 
     def fork_enabled(self, stage: str) -> bool:

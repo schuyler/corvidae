@@ -582,7 +582,7 @@ class TestSilenceNotLoaded:
     @pytest.mark.parametrize("factory, transport, scope, names", _register_cases())
     async def test_registers_equal_todays_shipped_text(self, factory, transport, scope, names):
         plugin = factory()
-        register = await plugin.resolve_register_prompt(
+        register = await plugin.resolve_agent_register_prompt(
             channel=Channel(transport=transport, scope=scope)
         )
 

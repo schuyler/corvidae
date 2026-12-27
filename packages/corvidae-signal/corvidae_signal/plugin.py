@@ -277,6 +277,7 @@ class SignalPlugin(TransportPlugin):
     check_allowance = 90
     # A chat transport: a person is on the other end who may end the exchange.
     conversational = True
+    optional_depends_on = frozenset({"agent"})
 
     def __init__(self, pm=None) -> None:
         if pm is not None:
@@ -1242,7 +1243,7 @@ class SignalPlugin(TransportPlugin):
         return source_uuid in self._resolved_aliases.values()
 
     @hookimpl
-    async def resolve_register_prompt(self, channel: Channel) -> str | None:
+    async def resolve_agent_register_prompt(self, channel: Channel) -> str | None:
         """Default register for Signal channels (one-on-one chats): chat
         norms plus plain text, since Signal shows Markdown literally."""
         if not self.owns(channel):

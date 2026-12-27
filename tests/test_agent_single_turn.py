@@ -698,7 +698,7 @@ class TestCompactionFailureResilience:
     ):
         """A compaction failure does not prevent run_agent_turn or sending the reply.
 
-        Registers a plugin whose resolve_compaction hookimpl raises RuntimeError,
+        Registers a plugin whose resolve_agent_compaction hookimpl raises RuntimeError,
         simulating a plugin crash. The agent's try/except must catch it, log a
         WARNING, and continue.
         """
@@ -721,7 +721,7 @@ class TestCompactionFailureResilience:
 
         class CrashingCompactionPlugin:
             @hookimpl
-            async def resolve_compaction(self, conversation, max_tokens):
+            async def resolve_agent_compaction(self, conversation, max_tokens):
                 raise RuntimeError("compaction boom")
 
         plugin.pm.register(CrashingCompactionPlugin(), name="crashing_compaction")

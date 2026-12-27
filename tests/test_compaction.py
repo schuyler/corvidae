@@ -19,7 +19,7 @@ class TestCompactCarriesForwardSummaries:
     summarizer; #380/#388, R5)."""
 
     async def test_prior_summary_is_in_the_prefix_the_view_receives(self):
-        """resolve_compaction passes ``_view_summary`` the conversation and the
+        """resolve_agent_compaction passes ``_view_summary`` the conversation and the
         cut, and the prefix ``conversation.messages[:cut]`` still holds the
         existing SUMMARY row, so repeated compaction carries it forward
         (the "death spiral" guard) by rendering it, not by a split.
@@ -48,7 +48,7 @@ class TestCompactCarriesForwardSummaries:
         channel = _make_channel()
 
         with patch.object(plugin, "_view_summary", side_effect=capture_view):
-            await plugin.resolve_compaction(
+            await plugin.resolve_agent_compaction(
                 channel=channel, conversation=conv, max_tokens=50
             )
 
@@ -67,7 +67,7 @@ class TestOnCompactionHookFired:
     """Tests that CompactionPlugin fires the on_compaction hook after replace_with_summary."""
 
     async def test_on_compaction_hook_fired_after_compaction(self):
-        """resolve_compaction must fire pm.ahook.on_compaction after replace_with_summary."""
+        """resolve_agent_compaction must fire pm.ahook.on_compaction after replace_with_summary."""
         from corvidae.compaction import CompactionPlugin
 
         mock_pm = MagicMock()
@@ -90,7 +90,7 @@ class TestOnCompactionHookFired:
 
         # The summary comes from the view-call seam; no LLM is involved.
         with patch.object(plugin, "_view_summary", AsyncMock(return_value="hook test summary")):
-            await plugin.resolve_compaction(
+            await plugin.resolve_agent_compaction(
                 channel=channel, conversation=conv, max_tokens=50
             )
 
@@ -101,7 +101,7 @@ class TestOnCompactionHookFired:
         assert "retain_count" in call_kwargs
 
     async def test_on_compaction_not_fired_when_no_compaction(self):
-        """resolve_compaction must NOT fire on_compaction when below threshold."""
+        """resolve_agent_compaction must NOT fire on_compaction when below threshold."""
         from corvidae.compaction import CompactionPlugin
 
         mock_pm = MagicMock()
@@ -119,7 +119,7 @@ class TestOnCompactionHookFired:
         # Small messages — will not trigger compaction
         conv.messages = [{"role": "user", "content": "hi"} for _ in range(5)]
 
-        await plugin.resolve_compaction(
+        await plugin.resolve_agent_compaction(
             channel=channel, conversation=conv, max_tokens=10000
         )
 
@@ -274,7 +274,7 @@ class TestDeathSpiralPrevention:
         channel = _make_channel()
 
         with patch.object(plugin, "_view_summary", side_effect=capture_view):
-            result = await plugin.resolve_compaction(
+            result = await plugin.resolve_agent_compaction(
                 channel=channel, conversation=conv, max_tokens=50
             )
 
@@ -292,10 +292,10 @@ class TestDeathSpiralPrevention:
 
 
 class TestResolveCompactionSignature:
-    """Signature of the resolve_compaction hookimpl."""
+    """Signature of the resolve_agent_compaction hookimpl."""
 
-    def test_resolve_compaction_hookimpl_has_no_client_parameter(self):
-        """resolve_compaction hookimpl must NOT have a 'client' parameter.
+    def test_resolve_agent_compaction_hookimpl_has_no_client_parameter(self):
+        """resolve_agent_compaction hookimpl must NOT have a 'client' parameter.
 
         After Part 3, client is obtained from LLMPlugin internally, so the
         hook signature drops the 'client' parameter. This test inspects the
@@ -304,12 +304,12 @@ class TestResolveCompactionSignature:
         import inspect
         from corvidae.compaction import CompactionPlugin
 
-        method = CompactionPlugin.resolve_compaction
+        method = CompactionPlugin.resolve_agent_compaction
         sig = inspect.signature(method)
         param_names = list(sig.parameters.keys())
 
         assert "client" not in param_names, (
-            f"resolve_compaction hookimpl must not have a 'client' parameter "
+            f"resolve_agent_compaction hookimpl must not have a 'client' parameter "
             f"after Part 3. Current parameters: {param_names}"
         )
 
@@ -345,7 +345,7 @@ class TestSizingUnifiesAcrossSites:
         return conv
 
     async def test_compaction_succeeds_despite_large_reasoning_content(self):
-        """resolve_compaction must trigger and complete without raising
+        """resolve_agent_compaction must trigger and complete without raising
         when content is small but reasoning_content is large (the trigger
         sizes what is stored, not just visible content). The summary call
         itself is the view seam, covered by tests/test_compaction_fork.py."""
@@ -356,7 +356,7 @@ class TestSizingUnifiesAcrossSites:
 
         max_tokens = 4000
         with patch.object(plugin, "_view_summary", AsyncMock(return_value="summary")):
-            result = await plugin.resolve_compaction(
+            result = await plugin.resolve_agent_compaction(
                 channel=channel, conversation=conv, max_tokens=max_tokens
             )
 
@@ -395,7 +395,7 @@ class TestCooldownWithoutPriorFailure:
         # Pretend the machine booted five seconds ago.
         with patch("corvidae.compaction.time.monotonic", return_value=5.0), \
                 patch.object(plugin, "_view_summary", AsyncMock(return_value="summary")):
-            result = await plugin.resolve_compaction(
+            result = await plugin.resolve_agent_compaction(
                 channel=_make_channel(), conversation=conv, max_tokens=50
             )
 
@@ -432,7 +432,7 @@ class TestARaisingSiblingDoesNotStopCompaction:
             with patch.object(
                 plugin, "_view_summary", AsyncMock(return_value="still compacted")
             ):
-                compacted = await plugin.resolve_compaction(
+                compacted = await plugin.resolve_agent_compaction(
                     channel=channel, conversation=conv, max_tokens=50
                 )
 

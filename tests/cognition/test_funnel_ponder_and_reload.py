@@ -6,7 +6,7 @@ what no Red test pins: the keys that reload without a restart, the tool's
 schema and its bounds (a timeout that leaves the straggler running, a cancelled
 call that leaves it running), and the missing-channel error.
 
-Each test drives the real surface: ``on_config_reload`` through the plugin
+Each test drives the real surface: ``on_config_watcher_reloaded`` through the plugin
 manager's hook, ``transform_held_admission`` through ``pm.ahook`` and ``ponder``
 as the tool registry hands it out, over futures shaped as the store's
 ``in_flight`` returns them.
@@ -53,7 +53,7 @@ class TestReloadableKeys:
 
     async def test_window_budgets_reload_applies_to_the_next_offer(self):
         env = await make()
-        await env.pm.ahook.on_config_reload(config={"funnel": {"window_budgets": {"memory": 1}}})
+        await env.pm.ahook.on_config_watcher_reloaded(config={"funnel": {"window_budgets": {"memory": 1}}})
         # A cap of one token cannot hold a three-word entry: dropped on a once batch.
         plans = await offer(env, [batch(env, "memory", ["one two three"])])
         assert plan_of(plans, 0).drop == [0]
@@ -63,7 +63,7 @@ class TestReloadableKeys:
         old = lambda: batch(env, "critique", ["old entry"], age=20.0, once=False)  # noqa: E731
         assert plan_of(await offer(env, [old()]), 0).drop == [0]
         # An invalid reload leaves expiry off, so the same old batch is admitted.
-        await env.pm.ahook.on_config_reload(config={"funnel": {"ingest_ttl": 0}})
+        await env.pm.ahook.on_config_watcher_reloaded(config={"funnel": {"ingest_ttl": 0}})
         assert plan_of(await offer(env, [old()]), 0).admit == [0]
 
 

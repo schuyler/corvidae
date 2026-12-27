@@ -795,9 +795,9 @@ class TestOnMessageThinkingTokens:
 
 class TestOnMessageCompactionAndConfig:
     async def test_on_message_compacts_before_agent_turn(self):
-        """resolve_compaction hook fires before run_agent_turn.
+        """resolve_agent_compaction hook fires before run_agent_turn.
 
-        Registers a tracking plugin to confirm resolve_compaction is called
+        Registers a tracking plugin to confirm resolve_agent_compaction is called
         with the correct client and max_tokens, and that it runs before the LLM.
         """
         from corvidae.hooks import hookimpl
@@ -813,13 +813,13 @@ class TestOnMessageCompactionAndConfig:
         await plugin.on_message(channel=channel, sender="user", text="hi", trace_id=mint_trace_id())
         await drain(plugin, channel)
 
-        # Register a resolve_compaction hook that records calls and returns None
+        # Register a resolve_agent_compaction hook that records calls and returns None
         compact_calls = []
         call_order = []
 
         class TrackingCompactPlugin:
             @hookimpl
-            async def resolve_compaction(self, conversation, max_tokens):
+            async def resolve_agent_compaction(self, conversation, max_tokens):
                 compact_calls.append((max_tokens,))
                 call_order.append("compact")
                 return None  # defer — no actual compaction needed in this test
@@ -1398,13 +1398,13 @@ class TestShouldProcessMessage:
 
 
 # ---------------------------------------------------------------------------
-# Section 15 — resolve_llm_error hook (red phase)
+# Section 15 — resolve_agent_turn_error hook (red phase)
 # ---------------------------------------------------------------------------
 
 
 class TestResolveLlmError:
     async def test_hook_returns_string_sent_as_error_message(self):
-        """When resolve_llm_error returns a string, that string is sent as an OutboundMessage."""
+        """When resolve_agent_turn_error returns a string, that string is sent as an OutboundMessage."""
         from corvidae.hooks import hookimpl
 
         plugin, channel, db = await build_plugin_and_channel()
@@ -1416,7 +1416,7 @@ class TestResolveLlmError:
 
         class ErrorPlugin:
             @hookimpl
-            async def resolve_llm_error(self, channel, error):
+            async def resolve_agent_turn_error(self, channel, error):
                 return "Custom error: please try again later."
 
         plugin.pm.register(ErrorPlugin(), name="error_plugin")
@@ -1430,7 +1430,7 @@ class TestResolveLlmError:
         await db.close()
 
     async def test_hook_returns_none_uses_default_error_message(self):
-        """When resolve_llm_error returns None, the default error message is used."""
+        """When resolve_agent_turn_error returns None, the default error message is used."""
         from corvidae.hooks import hookimpl
 
         plugin, channel, db = await build_plugin_and_channel()
@@ -1442,7 +1442,7 @@ class TestResolveLlmError:
 
         class NullErrorPlugin:
             @hookimpl
-            async def resolve_llm_error(self, channel, error):
+            async def resolve_agent_turn_error(self, channel, error):
                 return None
 
         plugin.pm.register(NullErrorPlugin(), name="null_error_plugin")
@@ -1457,7 +1457,7 @@ class TestResolveLlmError:
         await db.close()
 
     async def test_no_hook_impl_uses_default_error_message(self):
-        """With no resolve_llm_error implementation, the default error message is used."""
+        """With no resolve_agent_turn_error implementation, the default error message is used."""
         plugin, channel, db = await build_plugin_and_channel()
 
         mock_client = MagicMock()
@@ -1475,7 +1475,7 @@ class TestResolveLlmError:
         await db.close()
 
     async def test_exception_object_passed_to_hook(self):
-        """The exception object is passed to resolve_llm_error as the 'error' parameter."""
+        """The exception object is passed to resolve_agent_turn_error as the 'error' parameter."""
         from corvidae.hooks import hookimpl
 
         plugin, channel, db = await build_plugin_and_channel()
@@ -1490,7 +1490,7 @@ class TestResolveLlmError:
 
         class InspectPlugin:
             @hookimpl
-            async def resolve_llm_error(self, channel, error):
+            async def resolve_agent_turn_error(self, channel, error):
                 received_error["exc"] = error
                 return "handled"
 
@@ -1506,13 +1506,13 @@ class TestResolveLlmError:
 
 
 # ---------------------------------------------------------------------------
-# Section 16 — resolve_compaction hook (red phase)
+# Section 16 — resolve_agent_compaction hook (red phase)
 # ---------------------------------------------------------------------------
 
 
 class TestResolveCompaction:
     async def test_custom_plugin_returning_true_short_circuits(self):
-        """A custom resolve_compaction plugin that returns True is invoked
+        """A custom resolve_agent_compaction plugin that returns True is invoked
         and the agent turn still runs. The hook call completes normally."""
         from corvidae.hooks import hookimpl
         from corvidae.turn import AgentTurnResult
@@ -1532,7 +1532,7 @@ class TestResolveCompaction:
 
         class CompactPlugin:
             @hookimpl
-            async def resolve_compaction(self, conversation, max_tokens):
+            async def resolve_agent_compaction(self, conversation, max_tokens):
                 compact_called.append(True)
                 return True  # handled
 
@@ -1550,13 +1550,13 @@ class TestResolveCompaction:
             await drain(plugin, channel)
 
         # Custom plugin was called and agent turn ran without error.
-        assert compact_called, "CompactPlugin.resolve_compaction must have been called"
+        assert compact_called, "CompactPlugin.resolve_agent_compaction must have been called"
         assert sent(plugin.pm, OutboundMessage)
 
         await db.close()
 
     async def test_no_compaction_plugin_agent_turn_still_runs(self):
-        """When no resolve_compaction impl returns a non-None result,
+        """When no resolve_agent_compaction impl returns a non-None result,
         the agent loop continues normally without error."""
         from corvidae.hooks import hookimpl
         from corvidae.turn import AgentTurnResult
@@ -1571,7 +1571,7 @@ class TestResolveCompaction:
         # Register a plugin that returns None (defers)
         class DeferPlugin:
             @hookimpl
-            async def resolve_compaction(self, conversation, max_tokens):
+            async def resolve_agent_compaction(self, conversation, max_tokens):
                 return None
 
         plugin.pm.register(DeferPlugin(), name="defer_plugin")
@@ -1593,7 +1593,7 @@ class TestResolveCompaction:
         await db.close()
 
     async def test_hook_exception_caught_and_logged(self, caplog):
-        """An exception in resolve_compaction is caught and logged as WARNING.
+        """An exception in resolve_agent_compaction is caught and logged as WARNING.
         The agent turn still runs after the compaction block fails."""
         import logging
         from corvidae.hooks import hookimpl
@@ -1612,7 +1612,7 @@ class TestResolveCompaction:
 
         class ExplodingPlugin:
             @hookimpl
-            async def resolve_compaction(self, conversation, max_tokens):
+            async def resolve_agent_compaction(self, conversation, max_tokens):
                 raise RuntimeError("compaction plugin exploded")
 
         plugin.pm.register(ExplodingPlugin(), name="exploding_plugin")
@@ -1642,7 +1642,7 @@ class TestResolveCompaction:
         await db.close()
 
     async def test_compaction_hook_receives_correct_args(self):
-        """resolve_compaction is called with conversation and max_tokens
+        """resolve_agent_compaction is called with conversation and max_tokens
         matching the channel's resolved config."""
         from corvidae.hooks import hookimpl
         from corvidae.turn import AgentTurnResult
@@ -1662,7 +1662,7 @@ class TestResolveCompaction:
 
         class CapturingPlugin:
             @hookimpl
-            async def resolve_compaction(self, conversation, max_tokens):
+            async def resolve_agent_compaction(self, conversation, max_tokens):
                 captured["conversation"] = conversation
                 captured["max_tokens"] = max_tokens
                 return None

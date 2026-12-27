@@ -412,6 +412,107 @@ class AgentPluginSpec:
         values with the row. An answer the loop does not use changes nothing.
         """
 
+    @hookspec(firstresult=True)
+    async def transform_agent_display_text(
+        self, channel: Channel, text: str, result_message: dict
+    ) -> str | None:
+        """Called before sending the final text response to the channel.
+
+        Grammar class: transform (firstresult=True wrapper chain with a trylast seed on Agent).
+
+        Wrapper chain hook (firstresult=True). Use ``@hookimpl(wrapper=True)``
+        to wrap the chain result. The seed returns the input text
+        unchanged; wrappers above it compose transforms in LIFO order.
+
+        Example::
+
+            @hookimpl(wrapper=True)
+            def transform_agent_display_text(self, **kwargs):
+                result = yield
+                if result is not None:
+                    return result.upper()
+                return result
+
+        Args:
+            channel: The Channel the response will be sent to.
+            text: The raw response text from the LLM.
+            result_message: The full assistant message dict from the LLM response.
+
+        Returns:
+            A transformed string, or None to leave text unchanged.
+        """
+
+    @hookspec(firstresult=True)
+    async def resolve_agent_turn_error(
+        self, channel: Channel, error: Exception
+    ) -> str | None:
+        """Resolve the text sent to the channel when run_agent_turn raises.
+
+        Grammar class: resolve (firstresult=True). Return a string to replace
+        the default error message, or None to defer to the next handler. The
+        first non-None return value wins; subsequent handlers are not called.
+
+        Who answers: LLMPlugin, which names the failure and the next step for
+        LLM client errors, registered ``trylast`` so that a default-priority
+        plugin that owns the error answers first.
+        """
+
+    @hookspec(firstresult=True)
+    async def resolve_agent_register_prompt(self, channel: Channel) -> str | None:
+        """Return the default register text for a channel (#316).
+
+        Grammar class: resolve (firstresult=True).
+
+        The register is appended after the agent-wide identity in the
+        channel's system prompt. Agent asks for it once per conversation,
+        only when no ``register_prompt`` is configured for the channel at
+        any layer (exact entry, transport-wide entry, ``agent:``).
+
+        Who answers: the transport that owns the channel (SignalPlugin,
+        DiscordPlugin, IRCPlugin ship defaults). Every implementation
+        returns None for channels it does not own. No answer means a blank
+        register. ``channel`` has no default — see the arg-binding guard
+        (tests/test_hook_arg_binding.py).
+
+        Args:
+            channel: The Channel whose conversation is starting.
+
+        Returns:
+            The register text, or None for no default.
+        """
+
+    @hookspec(firstresult=True)
+    async def resolve_agent_compaction(
+        self, channel: Channel, conversation: ContextWindow, max_tokens: int
+    ) -> bool | None:
+        """Resolve who compacts the conversation near the context limit.
+
+        Grammar class: resolve (firstresult=True). Here "resolve" means
+        "resolve who compacts": the core ignores the return value, but the
+        chain stops at the first non-None one. Handlers are called in priority
+        order. The first handler that returns a non-None value wins and the
+        chain stops. Return True to signal that compaction was performed,
+        or None to defer to the next handler.
+
+        Ordering:
+        - tryfirst handlers run first (side-effect handlers that return
+          None and do not stop the chain).
+        - Default-priority handlers run next (third-party replacements).
+        - trylast handlers run last (CompactionPlugin as fallback).
+
+        Who answers: CompactionPlugin, unless a default-priority replacement
+        answers first (docs/plugin-guide.md, FancyCompactionPlugin).
+
+        The loop enforces the token budget after this hook whatever an
+        implementation returns or raises: a window still over max_tokens
+        loses its oldest rows from memory (ContextWindow.fit_to_budget).
+
+        Args:
+            channel: The Channel being compacted.
+            conversation: The ContextWindow to compact.
+            max_tokens: The channel's max_context_tokens limit.
+        """
+
 
 class Agent(CorvidaePlugin):
     hookspecs = AgentPluginSpec
@@ -434,6 +535,7 @@ class Agent(CorvidaePlugin):
     """
 
     depends_on = frozenset({"registry", "llm", "tools", "clock"})
+    optional_depends_on = frozenset({"config_watcher"})
 
     def __init__(self, pm=None) -> None:
         if pm is not None:
@@ -566,7 +668,7 @@ class Agent(CorvidaePlugin):
         """
         # Not configured anywhere: ask the owning transport for its default.
         if configured is None:
-            return await self.pm.ahook.resolve_register_prompt(channel=channel) or ""
+            return await self.pm.ahook.resolve_agent_register_prompt(channel=channel) or ""
         # Explicitly empty: no register, without resolving an empty list.
         if not configured:
             return ""
@@ -616,7 +718,7 @@ class Agent(CorvidaePlugin):
         # transport is covered at one point and admission still fires before
         # on_message returns once the Agent starts (transports release their
         # typing slot in a finally if it hasn't).
-        # Gate on _started, not _client: on_config_reload sets _client even
+        # Gate on _started, not _client: on_config_watcher_reloaded sets _client even
         # before the Agent has started, while _registry/_tools are still unset.
         if not self._started:
             await self._started_event.wait()
@@ -1072,10 +1174,10 @@ class Agent(CorvidaePlugin):
             # The error hook is optional policy: if it raises, fall back to the
             # default message rather than leaving the user with silence.
             try:
-                error_msg = await self.pm.ahook.resolve_llm_error(channel=channel, error=exc)
+                error_msg = await self.pm.ahook.resolve_agent_turn_error(channel=channel, error=exc)
             except Exception:
                 logger.warning(
-                    "resolve_llm_error hook failed",
+                    "resolve_agent_turn_error hook failed",
                     exc_info=True,
                     extra={"channel": channel.id},
                 )
@@ -1355,7 +1457,7 @@ class Agent(CorvidaePlugin):
         result: AgentTurnResult,
         fallback: str | None,
     ) -> str:
-        """Call transform_display_text hook and resolve the result.
+        """Call transform_agent_display_text hook and resolve the result.
 
         Returns the transformed text if the hook returns a non-None value,
         otherwise returns the hook input text. If fallback is not None,
@@ -1363,12 +1465,12 @@ class Agent(CorvidaePlugin):
         When fallback is None, an empty resolved text is returned as-is.
         """
         try:
-            resolved = await self.pm.ahook.transform_display_text(
+            resolved = await self.pm.ahook.transform_agent_display_text(
                 channel=channel, text=result.text, result_message=result.message,
             )
         except Exception:
             logger.warning(
-                "transform_display_text hook failed",
+                "transform_agent_display_text hook failed",
                 exc_info=True,
                 extra={"channel": channel.id},
             )
@@ -1870,7 +1972,7 @@ class Agent(CorvidaePlugin):
                 # 5. Compact if approaching context limit
                 _t_compact_start = time.monotonic()
                 try:
-                    await self.pm.ahook.resolve_compaction(
+                    await self.pm.ahook.resolve_agent_compaction(
                         channel=channel, conversation=conv,
                         max_tokens=resolved["max_context_tokens"],
                     )
@@ -2468,8 +2570,12 @@ class Agent(CorvidaePlugin):
         """Release LLM client reference (lifecycle owned by LLMPlugin)."""
         self._client = None
 
+    @hookimpl(trylast=True)
+    async def transform_agent_display_text(self, text: str, **kwargs) -> str:
+        return text
+
     @hookimpl
-    async def on_config_reload(self, config: dict) -> None:
+    async def on_config_watcher_reloaded(self, config: dict) -> None:
         """Re-read agent config and re-borrow the LLM client from LLMPlugin.
 
         System prompt changes take effect only on new conversations (existing
@@ -2487,4 +2593,4 @@ class Agent(CorvidaePlugin):
         if llm is not None and hasattr(llm, "get_client"):
             self._client = llm.get_client()
 
-        logger.info("on_config_reload: agent config updated")
+        logger.info("on_config_watcher_reloaded: agent config updated")

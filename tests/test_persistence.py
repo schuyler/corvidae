@@ -652,6 +652,7 @@ class TestGracefulDegradation:
         """
         from corvidae.agent import Agent
         from corvidae.context import ContextWindow
+        from corvidae.hooks import install_plugin_hookspecs
         from corvidae.task import TaskPlugin
 
         pm = create_plugin_manager()
@@ -667,6 +668,7 @@ class TestGracefulDegradation:
 
         plugin = Agent(pm)
         pm.register(plugin, name="agent")
+        install_plugin_hookspecs(pm)
         plugin._registry = registry
 
         mock_client = MagicMock()

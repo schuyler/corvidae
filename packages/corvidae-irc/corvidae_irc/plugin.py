@@ -210,6 +210,7 @@ class IRCPlugin(TransportPlugin):
     check_allowance = 90
     # A chat transport: a person is on the other end who may end the exchange.
     conversational = True
+    optional_depends_on = frozenset({"agent"})
 
     def __init__(self, pm=None):
         if pm is not None:
@@ -415,7 +416,7 @@ class IRCPlugin(TransportPlugin):
         return Channel(transport="irc", scope=scope)
 
     @hookimpl
-    async def resolve_register_prompt(self, channel: Channel) -> str | None:
+    async def resolve_agent_register_prompt(self, channel: Channel) -> str | None:
         """Default register for IRC channels and private messages: chat
         norms plus plain, line-based text."""
         if not self.owns(channel):

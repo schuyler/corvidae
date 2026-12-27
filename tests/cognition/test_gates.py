@@ -578,7 +578,7 @@ class TestQuietOrigins:
         """A quiet origin added by hot reload is vetoed at once, and the tool
         registered at startup lifts that veto with no restart (#925)."""
         gate, _log, channel, tools = await _gate_with_tools({})
-        await gate.on_config_reload(config=_QUIET)
+        await gate.on_config_watcher_reloaded(config=_QUIET)
         assert await _final(gate, channel, _GITHUB, trace_id="t1") is False
         await _speak_up(tools, channel, trace_id="t2")
         assert await _final(gate, channel, _GITHUB, trace_id="t2") is None
@@ -719,7 +719,7 @@ class TestRemovedGateKeys:
         }
     }
 
-    @pytest.mark.parametrize("hook", ["on_init", "on_config_reload"])
+    @pytest.mark.parametrize("hook", ["on_init", "on_config_watcher_reloaded"])
     async def test_each_removed_key_is_warned_by_name(self, hook, caplog):
         from corvidae_cognition.gates import GatePlugin
 
@@ -728,7 +728,7 @@ class TestRemovedGateKeys:
             if hook == "on_init":
                 await gate.on_init(pm=gate.pm, config=self._REMOVED)
             else:
-                await gate.on_config_reload(config=self._REMOVED)
+                await gate.on_config_watcher_reloaded(config=self._REMOVED)
         messages = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
         for key in ("gate.engagement.enforce", "gate.engagement.threshold",
                     "gate.send.enforce", "gate.send.min_salience"):

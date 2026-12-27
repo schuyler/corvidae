@@ -860,7 +860,7 @@ class CritiquePlugin(CorvidaePlugin):
 
     # trace owns the hook critique reports its outcomes on (#1179).
     depends_on = frozenset({"task", "llm", "trace", "held", "persistence", "fork", "agent", "tools"})
-    optional_depends_on = frozenset({"appraisal"})
+    optional_depends_on = frozenset({"appraisal", "config_watcher"})
     # Owns the on_critique_init hook; its implementers add lenses at startup.
     hookspecs = CritiqueSpec
 
@@ -1027,7 +1027,7 @@ class CritiquePlugin(CorvidaePlugin):
             )
 
     @hookimpl
-    async def on_config_reload(self, config: dict) -> None:
+    async def on_config_watcher_reloaded(self, config: dict) -> None:
         self.config = config
         # A malformed value can't fail a running daemon either: warn, and
         # the lens uses its default (its own question; proactivity enabled)

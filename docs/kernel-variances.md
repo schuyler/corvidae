@@ -21,7 +21,7 @@ They are plugins.
   `fork_self` runs, appraisal's and critique's silent tasks) on a worker queue,
   answers `task_status` and `task_result`, and delivers a result with
   `on_notify`. The loop does not look it up.
-- `compaction.py`: answers `resolve_compaction`.
+- `compaction.py`: answers `resolve_agent_compaction`.
 - `held.py`: the `held` plugin. It keeps text for a channel until a turn can
   take it, then appends it as a framed context row. It works from
   `before_agent_turn` and `on_agent_response`, declares `before_held_compose`,
@@ -75,17 +75,10 @@ Hooks in `hooks.py` that the contract does not list:
 
 - `should_start_work`: offers a task, a fork or a note for a verdict before it
   starts. The tools that start the work fire it.
-- `transform_display_text`: the loop fires it; `thinking` is the only
-  implementer.
 - `before_compaction`: `compaction` fires it before it drops rows.
-- `register_llm_stages`, `on_llm_request`, `on_llm_response`: `llm_plugin`
-  fires them.
-- `resolve_llm_error`: the loop fires it for a failed turn's notice;
-  `llm_plugin` is the only implementer.
+- `register_llm_stages`: `llm_plugin` fires it.
 - `on_metrics`: any plugin fires it; the loop fires it on a failed turn.
-- `resolve_channel`, `resolve_register_prompt`: transports answer them.
-  `channel` fires the first; the loop fires the second.
-- `on_config_reload`: `config_watcher` fires it.
+- `resolve_channel`: transports answer it, and `channel` fires it.
 - `on_compaction`: `compaction` fires it with the summary that replaced a
   window's oldest rows. Persistence stores the summary from it, and the loop
   refreshes the channel's system prompt and tool set.
@@ -93,11 +86,20 @@ Hooks in `hooks.py` that the contract does not list:
   `on_turn_ended_without_final`: the contract lists what replaces each. See
   the "Hooks" entries under Known gaps.
 
-Hooks slated to leave `hooks.py`, since only one component can answer each:
+One plugin fires each of `before_compaction`, `on_compaction` and
+`register_llm_stages`, so by the contract's rule each belongs to that plugin.
+`on_compaction` stays here because persistence writes the summary from it.
+`register_llm_stages` stays because it is synchronous and an implementation
+that raises stops `llm`'s start, while the contract says an `on_` hook fails
+soft.
+
+Hooks slated to go, since only one component can answer each
+(`resolve_conversation` is declared in `hooks.py`, `resolve_agent_compaction` in
+`corvidae/agent.py`):
 
 - `resolve_conversation`: returns a channel's stored history. A caller asks
   persistence directly, as a declared dependency.
-- `resolve_compaction`: shortens a window near its budget. Compaction runs
+- `resolve_agent_compaction`: shortens a window near its budget. Compaction runs
   from a general hook that fires before the model call and before the
   loop's trim.
 

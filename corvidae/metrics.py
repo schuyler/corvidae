@@ -90,6 +90,7 @@ class MetricsPlugin(CorvidaePlugin):
     """
 
     depends_on = frozenset()
+    optional_depends_on = frozenset({"llm"})
 
     def __init__(self, pm=None) -> None:
         if pm is not None:
@@ -138,7 +139,7 @@ class UsageLogPlugin(CorvidaePlugin):
     """Writes one usage_log row per LLM call via the persistence DB."""
 
     depends_on = frozenset({"persistence"})
-    optional_depends_on = frozenset({"registry"})
+    optional_depends_on = frozenset({"llm", "registry"})
 
     def __init__(self, pm=None) -> None:
         if pm is not None:

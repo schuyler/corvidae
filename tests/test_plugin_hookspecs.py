@@ -455,6 +455,38 @@ class TestOrphanReport:
         assert _orphan_records(caplog, logging.WARNING) == []
 
 
+# Hooks a bundled plugin declares, with the plugin that declares each (#1511).
+_OWNED_HOOKS = {
+    "transform_agent_display_text": "agent",
+    "resolve_agent_turn_error": "agent",
+    "resolve_agent_register_prompt": "agent",
+    "resolve_agent_compaction": "agent",
+    "on_config_watcher_reloaded": "config_watcher",
+    "on_llm_request": "llm",
+    "on_llm_response": "llm",
+}
+
+
+def test_bundled_owners_declare_their_hooks() -> None:
+    """With the real entry points loaded and plugin hookspecs installed, each
+    hook has a spec, and the spec is its owner's ``hookspecs`` class."""
+    pm = create_plugin_manager()
+    pm.load_setuptools_entrypoints("corvidae")
+    install_plugin_hookspecs(pm)
+
+    problems = []
+    for hook_name, owner in sorted(_OWNED_HOOKS.items()):
+        spec = getattr(getattr(pm.hook, hook_name, None), "spec", None)
+        if spec is None:
+            problems.append(f"{hook_name}: no spec")
+        elif spec.namespace is not type(pm.get_plugin(owner)).hookspecs:
+            problems.append(
+                f"{hook_name}: declared by {spec.namespace.__name__}, "
+                f"not by plugin {owner!r}"
+            )
+    assert problems == [], "; ".join(problems)
+
+
 # ---------------------------------------------------------------------------
 # R6: duplicate declarations fail startup naming both owners
 # ---------------------------------------------------------------------------

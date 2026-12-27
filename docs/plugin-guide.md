@@ -63,8 +63,10 @@ To replace a built-in hook handler, implement the hook at default priority. Buil
 
 ```python
 class FancyCompactionPlugin(CorvidaePlugin):
+    optional_depends_on = frozenset({"agent"})
+
     @hookimpl
-    async def resolve_compaction(self, channel, conversation, max_tokens):
+    async def resolve_agent_compaction(self, channel, conversation, max_tokens):
         # Custom strategy
         await self.my_compaction(conversation, max_tokens)
         return True  # non-None stops the chain; built-in never runs
@@ -74,8 +76,10 @@ To observe without replacing, use `tryfirst=True` and return None:
 
 ```python
 class CompactionObserver(CorvidaePlugin):
+    optional_depends_on = frozenset({"agent"})
+
     @hookimpl(tryfirst=True)
-    async def resolve_compaction(self, channel, conversation, max_tokens):
+    async def resolve_agent_compaction(self, channel, conversation, max_tokens):
         self.record_metrics(conversation)
         return None  # chain continues to the actual compaction handler
 ```
@@ -135,7 +139,7 @@ at startup; see [Declaring hooks in a plugin](#declaring-hooks-in-a-plugin).
 | `on_`, `before_`, `after_` | broadcast | none; fail soft (see below) | no, except where a caller combines the returned values | any number; side effects allowed, including on objects passed in; one that raises is logged at WARNING naming the hook and plugin, and the others' values come back in hook order. `on_init` and `on_start` fail hard |
 | `should_` | broadcast | `resolve_reject_wins` | yes, `bool` | any number; `False` from any one rejects; `None` abstains. `should_start_work` is the one exception: it returns `WorkRefusal \| None` (K1 adds one result type to the veto grammar, so a refusal carries its limit and remedy), is not dispatched through `pm.ahook` but by `corvidae.admission.offer_work`, and the first `WorkRefusal` wins |
 | `resolve_` | `firstresult=True` | first non-`None` | yes | any number; first to answer wins, so order matters and the docstring says who answers |
-| `transform_` | `firstresult=True` wrapper chain with a seed in `_SeedHooksPlugin` | chain | yes | any number, LIFO |
+| `transform_` | `firstresult=True` wrapper chain with a `trylast` seed from the hook's owner (`_SeedHooksPlugin` for the kernel's) | chain | yes | any number, LIFO |
 | bare imperative | broadcast | caller-defined over the result list | sometimes | any number; the docstring states what the caller does with results |
 
 The observe class has three prefixes so that a hook's name can place it
@@ -446,7 +450,7 @@ Declare `optional_depends_on = frozenset({"web"})` so the impl is not reported a
 | `on_init(pm, config: dict)` | async broadcast | After all plugins are registered, before `on_start`. Use to store `pm`, read config values, and resolve references to other plugins. Do not create runtime resources here: `on_init` also runs in the restart pre-flight, a second process alongside the live daemon, so it must only validate and store. |
 | `on_start(config: dict)` | async broadcast | Once at startup, after `on_init`. Use to open runtime resources: DB connections, network clients, file handles, asyncio tasks. |
 | `on_stop()` | async broadcast | On SIGINT/SIGTERM, before process exits (a SIGINT during startup is held until `on_start` finishes; a SIGTERM then ends the process without `on_stop`). Also after a failed startup, before the error propagates, so it may run when this plugin's `on_start` (or `on_init`) never ran or didn't finish: guard each resource with a None check. It also runs in the restart pre-flight process, so keep it free of effects outside the process. |
-| `on_config_reload(config: dict)` | async broadcast | When `agent.yaml` is modified while the daemon is running. The config dict has been re-parsed, merged with CLI overrides, and validated before dispatch. |
+| `on_config_watcher_reloaded(config: dict)` | async broadcast; declared by `config_watcher` | When `agent.yaml` is modified while the daemon is running. The config dict has been re-parsed, merged with CLI overrides, and validated before dispatch. |
 
 `config` is the full parsed `agent.yaml` dict. The key `_base_dir` (a `Path`) is set by `Runtime.start()` pointing to the config file's directory.
 
@@ -454,25 +458,27 @@ Declare `optional_depends_on = frozenset({"web"})` so the impl is not reported a
 
 #### Supporting hot-reload in plugins
 
-Implement `on_config_reload` to re-read configuration values when `agent.yaml` changes at runtime. The hook fires on the event loop thread; implementations must not block.
+Implement `on_config_watcher_reloaded` to re-read configuration values when `agent.yaml` changes at runtime. The hook fires on the event loop thread; implementations must not block.
 
 ```python
 from corvidae.hooks import CorvidaePlugin, hookimpl
 
 class MyPlugin(CorvidaePlugin):
+    optional_depends_on = frozenset({"config_watcher"})
+
     @hookimpl
     async def on_init(self, pm, config: dict) -> None:
         await super().on_init(pm, config)
         self.threshold = config.get("my_plugin", {}).get("threshold", 0.8)
 
     @hookimpl
-    async def on_config_reload(self, config: dict) -> None:
+    async def on_config_watcher_reloaded(self, config: dict) -> None:
         self.threshold = config.get("my_plugin", {}).get("threshold", 0.8)
 ```
 
-`on_config_reload` receives the full re-parsed config dict, already merged with CLI overrides. Per-plugin errors are caught and logged by `ConfigWatcherPlugin`; a failing `on_config_reload` in one plugin does not prevent other plugins from receiving the reload.
+`on_config_watcher_reloaded` receives the full re-parsed config dict, already merged with CLI overrides. Per-plugin errors are caught and logged by `ConfigWatcherPlugin`; a failing `on_config_watcher_reloaded` in one plugin does not prevent other plugins from receiving the reload.
 
-The `config` parameter is optional in `on_config_reload` hookimpls. Pluggy forwards only the arguments declared in the hookimpl signature, so a hookimpl that omits `config` is called with no arguments.
+The `config` parameter is optional in `on_config_watcher_reloaded` hookimpls. Pluggy forwards only the arguments declared in the hookimpl signature, so a hookimpl that omits `config` is called with no arguments.
 
 #### Pre-flight checks
 
@@ -601,8 +607,8 @@ Producers that start a background task in `on_start` and inject notifications sh
 
 | Hook | Type | When |
 |------|------|------|
-| `on_llm_request(profile, model, request_id, message_count, tool_count, attribution)` | async broadcast | Immediately before an LLM chat-completion call |
-| `on_llm_response(profile, model, request_id, usage, latency_ms, attribution, error, timings, started_at, total_ms, attempts, message_count, tool_count, lease_wait_ms)` | async broadcast | Exactly once per LLM call, after success or terminal failure |
+| `on_llm_request(profile, model, request_id, message_count, tool_count, attribution)` | async broadcast; declared by `llm` | Immediately before an LLM chat-completion call |
+| `on_llm_response(profile, model, request_id, usage, latency_ms, attribution, error, timings, started_at, total_ms, attempts, message_count, tool_count, lease_wait_ms)` | async broadcast; declared by `llm` | Exactly once per LLM call, after success or terminal failure |
 | `on_metrics(name, value, tags)` | async broadcast | Whenever any plugin emits a metric event |
 
 `on_llm_request` / `on_llm_response` fire from the `LLMClient` chokepoint
@@ -783,19 +789,19 @@ These hooks return a value. Hooks marked `firstresult=True` (sequential) stop at
 | `should_send_response(channel, text, emission, trace_id, annotations)` | reject-wins (broadcast) | `bool \| Refusal \| None` | Any `False` or `Refusal` withholds the emission; anything else sends it |
 | `should_execute_tool(channel, tool_name, arguments, trace_id)` | reject-wins (broadcast), under the check allowance | `bool \| Refusal \| None` | Any `False` or `Refusal` refuses the call, and the refusal becomes its result; a raising implementation is no refusal |
 | `should_start_work(channel, kind, source_channel, trace_id, annotations)` | first refusal wins (called by hand) | `WorkRefusal \| None` | The first `WorkRefusal` stops the work and becomes the starting tool's result; anything else is no opinion |
-| `resolve_llm_error(channel, error)` | `firstresult=True` | `str \| None` | First non-None string wins; chain stops. If all return None, the default message names the failure class (timeout, unreachable server, or an HTTP status) and gives its remedy: a timeout or an HTTP error asks the user to try again, while an unreachable backend the daemon has scheduled a retry for says the answer will come when the model server is back. When no retry could be scheduled (no kernel clock registered), the unreachable message falls back to asking the user to try again rather than promising a retry that will not happen. `LLMPlugin` registers a `trylast` handler that explains an unloaded router model, any non-2xx `LLMHTTPError` (naming the status, an actionable hint, and a short provider body), and connection/timeout failures that point at `llm.providers.<name>.base_url`; it defers (`None`) for anything else. To inspect HTTP failures yourself, check `isinstance(error, corvidae.llm.LLMHTTPError)` and read `error.status`, `error.body`, and `error.model`. |
-| `resolve_compaction(channel, conversation, max_tokens)` | `firstresult=True` | `bool \| None` | First non-None return stops the chain. `CompactionPlugin` uses `trylast` (returns True). Third-party plugins run at default priority. |
+| `resolve_agent_turn_error(channel, error)` | `firstresult=True`; declared by `agent` | `str \| None` | First non-None string wins; chain stops. If all return None, the default message names the failure class (timeout, unreachable server, or an HTTP status) and gives its remedy: a timeout or an HTTP error asks the user to try again, while an unreachable backend the daemon has scheduled a retry for says the answer will come when the model server is back. When no retry could be scheduled (no kernel clock registered), the unreachable message falls back to asking the user to try again rather than promising a retry that will not happen. `LLMPlugin` registers a `trylast` handler that explains an unloaded router model, any non-2xx `LLMHTTPError` (naming the status, an actionable hint, and a short provider body), and connection/timeout failures that point at `llm.providers.<name>.base_url`; it defers (`None`) for anything else. To inspect HTTP failures yourself, check `isinstance(error, corvidae.llm.LLMHTTPError)` and read `error.status`, `error.body`, and `error.model`. |
+| `resolve_agent_compaction(channel, conversation, max_tokens)` | `firstresult=True`; declared by `agent` | `bool \| None` | First non-None return stops the chain. `CompactionPlugin` uses `trylast` (returns True). Third-party plugins run at default priority. |
 | `transform_tool_result(tool_name, result, channel)` | `firstresult=True` wrapper chain | `str \| None` | Wrappers compose transforms in LIFO order. The seed returns the input unchanged. Non-wrapper hookimpls short-circuit the seed via firstresult. |
-| `transform_display_text(channel, text, result_message)` | `firstresult=True` wrapper chain | `str \| None` | Wrappers compose transforms in LIFO order. The seed returns the input text unchanged. Non-wrapper hookimpls short-circuit the seed via firstresult. |
+| `transform_agent_display_text(channel, text, result_message)` | `firstresult=True` wrapper chain; declared by `agent`, which supplies the seed | `str \| None` | Wrappers compose transforms in LIFO order. The seed returns the input text unchanged. Non-wrapper hookimpls short-circuit the seed via firstresult. |
 | `transform_system_prompt(channel, text)` | `firstresult=True` wrapper chain | `str \| None` | Wrappers compose in LIFO order, so a later wrapper's text lands after an earlier one's. The seed returns the input text unchanged. |
 | `resolve_conversation(channel)` | `firstresult=True` | `list[dict] \| None` | First non-None result wins. `PersistencePlugin` uses `trylast` as fallback. Called once when a channel's conversation is first initialized, and by `AcpPlugin` for `session/load`. |
 | `persist_message(channel, message, message_type)` | `resolve_single_result` (broadcast) | `int \| None` | Every implementation runs. `PersistencePlugin` returns the `message_log` rowid; others return None. More than one non-None is a configuration error: logged, and the first is used. |
 
-`resolve_compaction` — sequential hook (`firstresult=True`). The first handler returning a non-None value stops the chain. `CompactionPlugin` runs last (`trylast=True`) as the default strategy and returns True. A third-party plugin at default priority runs before it — if it returns non-None, `CompactionPlugin` is never called.
+`resolve_agent_compaction` — sequential hook (`firstresult=True`). The first handler returning a non-None value stops the chain. `CompactionPlugin` runs last (`trylast=True`) as the default strategy and returns True. A third-party plugin at default priority runs before it — if it returns non-None, `CompactionPlugin` is never called.
 
 `transform_tool_result` fires for all tool calls — it is invoked from `dispatch_tool_call` in `corvidae/tool.py`, which is used by both the main agent loop and background subagent loops. It does not fire for pre-dispatch errors (JSON parse failure or unknown tool name).
 
-`transform_display_text` — `result_message` is the raw assistant message dict from the LLM response. It may contain `reasoning_content` if the model produces thinking tokens. `text` is the string content extracted from that message. Wrapper implementations receive the chain result (the output of inner wrappers or the seed) via `yield`. Non-wrapper implementations that return `None` defer to the seed, which returns `text` unchanged.
+`transform_agent_display_text` — `result_message` is the raw assistant message dict from the LLM response. It may contain `reasoning_content` if the model produces thinking tokens. `text` is the string content extracted from that message. Wrapper implementations receive the chain result (the output of inner wrappers or the seed) via `yield`. Non-wrapper implementations that return `None` defer to the seed, which returns `text` unchanged.
 
 Example hook returning a value:
 
@@ -1747,7 +1753,7 @@ class MyPlugin(CorvidaePlugin):
   not `resolve_tunable`, unless you want the agent to be able to rewrite it.
   Prompt keys accept a string (inline text), `{"file": path}`, a list of
   paths, or absent (built-in default). Resolve in `on_init` and
-  `on_config_reload`; a failed reload keeps the previous value.
+  `on_config_watcher_reloaded`; a failed reload keeps the previous value.
 - Stage names are opaque strings. List yours in `agent.forks.stages` (or
   leave it null for all stages).
 
@@ -1915,7 +1921,7 @@ channels:
     max_context_tokens: 16000
 ```
 
-A transport can ship a default register for its channels by implementing `resolve_register_prompt(channel)`: open with `if not self.owns(channel): return None` and return the register text. `corvidae.channels._registers.shipped_register(*names)` joins fragments from `corvidae/channels/registers/`. The Agent asks only when no `register_prompt` is configured for the channel, and appends the answer after `agent.system_prompt`.
+A transport can ship a default register for its channels by implementing `resolve_agent_register_prompt(channel)`: open with `if not self.owns(channel): return None` and return the register text. `corvidae.channels._registers.shipped_register(*names)` joins fragments from `corvidae/channels/registers/`. The Agent asks only when no `register_prompt` is configured for the channel, and appends the answer after `agent.system_prompt`.
 
 To add a section to the system prompt on every channel, or only on some, wrap `transform_system_prompt` instead; it sees the register whatever its source (see [Extension points](#extension-points)).
 
@@ -2158,17 +2164,17 @@ One rule covers the observe class: observe hooks (`on_`, `before_`, `after_`) fa
 
 A call site whose `except` must act on a failure (deliver an error tool result, rewind a cursor, tell the model a send failed) calls `pm.ahook_raise.<hook>(...)` instead. It logs each failure the same way, waits for every implementation to finish, then raises the first failure in hook order; a `CancelledError` or other non-`Exception` failure takes precedence. A missing argument still raises `HookCallError` on either accessor; it is a caller bug and surfaces before any implementation runs.
 
-For `firstresult=True` hooks (`resolve_compaction`, `resolve_conversation`, `resolve_llm_error`), pluggy propagates the first handler's exception immediately — the chain stops and no further handlers run. The call sites in `Agent` handle these as follows:
+For `firstresult=True` hooks (`resolve_agent_compaction`, `resolve_conversation`, `resolve_agent_turn_error`), pluggy propagates the first handler's exception immediately — the chain stops and no further handlers run. The call sites in `Agent` handle these as follows:
 
-- `resolve_compaction` — wrapped in try/except; failure is logged at WARNING and the turn continues without compaction. Whatever an implementation returns or raises, the kernel then enforces `max_context_tokens` itself, dropping the oldest rows from the in-memory window if it is still over budget.
+- `resolve_agent_compaction` — wrapped in try/except; failure is logged at WARNING and the turn continues without compaction. Whatever an implementation returns or raises, the kernel then enforces `max_context_tokens` itself, dropping the oldest rows from the in-memory window if it is still over budget.
 - `resolve_conversation` — not wrapped; an exception propagates to `_process_queue_item`, which will fail the queue item.
-- `resolve_llm_error` — wrapped in its own try/except inside `_run_turn`'s error handler; failure is logged at WARNING and the default error message is sent instead.
+- `resolve_agent_turn_error` — wrapped in its own try/except inside `_run_turn`'s error handler; failure is logged at WARNING and the default error message is sent instead.
 
 For `should_process_message` (broadcast, resolved with `resolve_reject_wins`), exceptions propagate to the call site.
 
 For `should_start_work`, `offer_work` catches each implementation's exception, logs it with the plugin name and treats it as no opinion; the other implementations still vote (see [Refusing internal work](#refusing-internal-work)).
 
-For `transform_display_text`, `transform_system_prompt` and `transform_tool_result` (wrapper chain hooks), pluggy propagates exceptions from wrapper implementations to the call site. `transform_display_text` is wrapped in try/except in `_resolve_display_text`, and `transform_system_prompt` in `channel_system_prompt`.
+For `transform_agent_display_text`, `transform_system_prompt` and `transform_tool_result` (wrapper chain hooks), pluggy propagates exceptions from wrapper implementations to the call site. `transform_agent_display_text` is wrapped in try/except in `_resolve_display_text`, and `transform_system_prompt` in `channel_system_prompt`.
 
 For `should_send_response`, the Agent catches any exception, logs it at WARNING and sends the emission anyway (fail open). At the `final` firing each implementation runs on its own under the check allowance, so a raising one counts as no opinion and the others' verdicts stand; the rest of this paragraph is about the other three firings. With `outbound_cap`'s `wrapper=True` implementation loaded, apluggy gathers the gates concurrently ([#904](https://github.com/schuyler/corvidae/issues/904), landed in apluggy), each runs to completion, and a raising gate no longer stops the others; the first exception is thrown into the wrappers. Without a wrapper, apluggy's plain broadcast still lets the first exception discard the siblings' verdicts for that emission, so a gate that can fail should still catch and log its own errors and return None.
 
@@ -2234,19 +2240,19 @@ To implement it, list `agent` in `optional_depends_on` ([Declaring hooks in a pl
 
 All broadcast hooks are `async`, so every implementation of one must be `async def` too: startup refuses a plain `def` on an async hookspec, naming the hook, the plugin and the fix (#1096). On a hook that is not fail-soft (a gate, a resolve hook or a fail-hard lifecycle hook such as `on_init` or `on_start`), a plain implementation returns a value `asyncio.gather` rejects, which fails the whole call and loses every sibling's result; fail-soft dispatch would tolerate it, but the refusal applies to every async hook so the rule is the same everywhere. Corvidae uses apluggy's `pm.ahook.*` for async dispatch; for observe hooks the kernel replaces that accessor with a fail-soft one (see [Hook exception safety](#hook-exception-safety)).
 
-For hooks with `firstresult=True` (`resolve_compaction`, `resolve_conversation`, `resolve_llm_error`), `pm.ahook.<hook>(...)` returns a single value (or None) directly:
+For hooks with `firstresult=True` (`resolve_agent_compaction`, `resolve_conversation`, `resolve_agent_turn_error`), `pm.ahook.<hook>(...)` returns a single value (or None) directly:
 
 ```python
 result = await pm.ahook.resolve_conversation(channel=channel)
 ```
 
-For `transform_display_text` and `transform_tool_result`, use `@hookimpl(wrapper=True)` to participate in the wrapper chain. The seed plugin returns the input value unchanged as the innermost result; each wrapper receives that result, optionally transforms it, and returns the modified value:
+For `transform_agent_display_text` and `transform_tool_result`, use `@hookimpl(wrapper=True)` to participate in the wrapper chain. The seed plugin returns the input value unchanged as the innermost result; each wrapper receives that result, optionally transforms it, and returns the modified value:
 
 ```python
 from corvidae.hooks import hookimpl
 
 @hookimpl(wrapper=True)
-def transform_display_text(self, **kwargs):
+def transform_agent_display_text(self, **kwargs):
     result = yield
     if result is not None:
         return my_transform(result)
@@ -2448,7 +2454,7 @@ point name: `"thinking"`.
 
 Implements one hook:
 
-- `transform_display_text` (`@hookimpl(wrapper=True)`) — receives the
+- `transform_agent_display_text` (`@hookimpl(wrapper=True)`) — receives the
   chain result and calls `strip_thinking` on it unconditionally. Returns
   the stripped string. Operates as a sync wrapper; does not take
   `channel`, `text`, or `result_message` parameters directly.
@@ -2463,7 +2469,7 @@ Compacts conversation history when it approaches the channel's
 
 Implements one hook:
 
-- `resolve_compaction` (`trylast=True`) — fires before each LLM call. Checks whether the token estimate exceeds `compaction_threshold * max_tokens`. If so, and if the conversation has more than `min_messages_to_compact` messages, summarizes older messages to fit within `compaction_retention * max_tokens`, moving the cut off any tool cycle that straddles it where that still leaves a useful compaction (design.md, CompactionPlugin step 3). With `agent.forks` on for `compaction`, the summary comes from a fork of the dropped prefix (`agent.compaction_fork_prompt`); otherwise, or if the fork fails, from the same render sent on the compaction stage's profile (`llm.stages.compaction`, else the default chat profile) with no tools (the view call); if that fails too, the over-budget fallback applies. Fires `before_compaction` before truncating and `on_compaction` after. Returns True to stop the `firstresult` chain. Runs after any third-party handlers at default priority.
+- `resolve_agent_compaction` (`trylast=True`) — fires before each LLM call. Checks whether the token estimate exceeds `compaction_threshold * max_tokens`. If so, and if the conversation has more than `min_messages_to_compact` messages, summarizes older messages to fit within `compaction_retention * max_tokens`, moving the cut off any tool cycle that straddles it where that still leaves a useful compaction (design.md, CompactionPlugin step 3). With `agent.forks` on for `compaction`, the summary comes from a fork of the dropped prefix (`agent.compaction_fork_prompt`); otherwise, or if the fork fails, from the same render sent on the compaction stage's profile (`llm.stages.compaction`, else the default chat profile) with no tools (the view call); if that fails too, the over-budget fallback applies. Fires `before_compaction` before truncating and `on_compaction` after. Returns True to stop the `firstresult` chain. Runs after any third-party handlers at default priority.
 
 Token counting uses tiktoken (cl100k_base encoding) via `count_tokens()` in `corvidae/context.py`. When tiktoken is unavailable, a character-based fallback is used (3.5 chars per token). `agent.chars_per_token` is deprecated and only takes effect in the fallback path.
 
@@ -2485,9 +2491,9 @@ Runs forks of a channel's window and builds the inputs of a view call (see
 [Forking the window](#forking-the-window)). Entry point name: `"fork"`;
 `depends_on = {"agent", "llm", "tools", "registry"}`. Compaction, memory,
 appraisal and critique depend on it, and a plugin that forks does the same. It
-parses `agent.forks` in `on_init` and again on `on_config_reload`, and holds
+parses `agent.forks` in `on_init` and again on `on_config_watcher_reloaded`, and holds
 its four dependencies from `on_start`. Hookimpls: `on_init`, `on_start`,
-`on_config_reload`; it owns no hookspec. Public methods: `fork`,
+`on_config_watcher_reloaded`; it owns no hookspec. Public methods: `fork`,
 `fork_enabled` and `view_inputs`.
 
 Config: `agent.forks` ([configuration.md](configuration.md#agentforks--background-processes-as-forks)).
@@ -2612,7 +2618,7 @@ Implements these lifecycle hooks:
   heads <N|unbounded>, profiles ...`), and logs where each stage resolves
   (`llm stages resolved: ...`).
 - `on_stop` — closes all aiohttp sessions.
-- `on_config_reload` — swaps no client. A reload that changes `llm:` logs a
+- `on_config_watcher_reloaded` — swaps no client. A reload that changes `llm:` logs a
   warning, and the change applies on restart; nothing under `llm:` is
   hot-reloaded, `llm.providers.main` included.
 
@@ -2783,7 +2789,7 @@ It follows the two patterns a plugin owning persistent state and a background ta
 
 ### ConfigWatcherPlugin (`corvidae/config_watcher.py`)
 
-Polls `agent.yaml` for mtime changes and dispatches `on_config_reload` to all registered plugins when the file changes. Entry point name: `"config_watcher"`.
+Polls `agent.yaml` for mtime changes and dispatches `on_config_watcher_reloaded` to all registered plugins when the file changes. Entry point name: `"config_watcher"`.
 
 Implements three hooks:
 
@@ -2797,7 +2803,7 @@ On each poll cycle, when the mtime has changed:
 3. The `llm` section is validated (`parse_llm_config`: a malformed profile set, `extends` problem, `defaults` or `stages` entry, or no default chat profile). On failure the reload is skipped.
 4. `ChannelRegistry.agent_defaults` is updated from the new `agent` section.
 5. `load_channel_config` is called: it registers new exact entries, updates `tools.disabled` on channels already registered, and replaces transport-wide entries (`signal:*`), re-matching them on every live channel. A malformed section changes no channel.
-6. `on_config_reload` is dispatched to each plugin individually. A plugin that raises logs an error but does not block the other plugins.
+6. `on_config_watcher_reloaded` is dispatched to each plugin individually. A plugin that raises logs an error but does not block the other plugins.
 
 **Config:**
 ```yaml

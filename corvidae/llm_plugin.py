@@ -53,7 +53,7 @@ import aiohttp
 from corvidae import lease
 from corvidae.attribution import get_attribution
 from corvidae.envref import EnvRefError, expand_env_refs
-from corvidae.hooks import CorvidaePlugin, hookimpl
+from corvidae.hooks import CorvidaePlugin, hookimpl, hookspec
 from corvidae.llm import (
     MODEL_NOT_LOADED_WAIT,
     LLMClient,
@@ -542,10 +542,113 @@ def check_stage_map(config: LLMConfig, stages: Mapping[str, str]) -> None:
             )
 
 
+class LLMSpec:
+    """Hooks the ``llm`` plugin declares itself."""
+
+    @hookspec
+    async def on_llm_request(
+        self,
+        profile: str,
+        model: str,
+        request_id: str,
+        message_count: int,
+        tool_count: int,
+        attribution: dict,
+    ) -> None:
+        """Fired immediately before an LLM chat-completion call is made.
+
+        Grammar class: observe (broadcast; return value ignored).
+
+        Broadcast hook (side effects only). Fires from the LLMClient
+        chokepoint via an observer injected by LLMPlugin, so every LLM
+        call in the system is covered — turn-loop, compaction, subagent,
+        and future background calls alike.
+
+        The request payload is summarized (counts), not shipped wholesale —
+        full messages in a broadcast hook would copy the entire prompt per
+        call. A debugging consumer needing full payloads is a new hook, not
+        a widening of this one.
+
+        No in-tree plugin implements this hook. It is kept deliberately:
+        observability hooks come in request/response pairs (this one pairs
+        with on_llm_response), and it exists for consumers outside the tree.
+
+        Args:
+            profile: The llm profile of the client that made the call (a key
+                under ``llm:``, e.g. "main").
+            model: The model name the request is sent with: the client's
+                configured model unless an ``extra_body`` overrode it (#297).
+            request_id: uuid hex minted per call; pairs request with response.
+            message_count: Number of messages in the request payload.
+            tool_count: Number of tool schemas in the request payload.
+            attribution: Snapshot of corvidae.attribution.get_attribution()
+                at call time (keys like "stage", "channel_id"; may be empty).
+        """
+
+    @hookspec
+    async def on_llm_response(
+        self,
+        profile: str,
+        model: str,
+        request_id: str,
+        usage: dict | None,
+        latency_ms: float,
+        attribution: dict,
+        error: str | None,
+        timings: dict | None,
+        started_at: float,
+        total_ms: float,
+        attempts: int,
+        message_count: int,
+        tool_count: int,
+        lease_wait_ms: float | None,
+    ) -> None:
+        """Fired exactly once per LLM call, after it succeeds or terminally fails.
+
+        Grammar class: observe (broadcast; return value ignored).
+
+        Broadcast hook (side effects only). Retried transient attempts do
+        NOT fire this hook — one on_llm_request pairs with exactly one
+        on_llm_response, matched by request_id.
+
+        Args:
+            profile: The llm profile of the client that made the call (a key
+                under ``llm:``, e.g. "main").
+            model: The model name the request was sent with: the client's
+                configured model unless an ``extra_body`` overrode it (#297).
+            request_id: The id minted for the matching on_llm_request.
+            usage: The response's "usage" field verbatim, or None (missing
+                usage or terminal failure).
+            latency_ms: Wall-clock latency of the final attempt in ms.
+            attribution: Snapshot of corvidae.attribution.get_attribution().
+            error: None on success; exception string on terminal failure.
+            timings: The response's "timings" field verbatim, or None.
+                llama-server reports it: ``cache_n`` is prompt tokens reused
+                from cache, ``prompt_n`` prompt tokens prefilled (PRD
+                §3.13.10). Other providers omit it.
+            started_at: Wall-clock epoch seconds when the call began.
+            total_ms: Monotonic duration in ms from the call's first attempt
+                to its end, including retries and the sleeps between them.
+            attempts: Attempts made; 1 means no retry. Counts transient
+                retries and model-not-loaded waits.
+            message_count: Number of messages in the request payload (for
+                embeddings, the number of texts).
+            tool_count: Number of tool schemas in the request payload (0 for
+                embeddings).
+            lease_wait_ms: Milliseconds the call waited for a context lease
+                before it was sent (PRD §3.13.10); 0.0 for a leased call that
+                did not wait, None when the call took no lease (unkeyed,
+                embedding, or a provider with no ``heads``); for a call that
+                shutdown failed while waiting, the time it waited.
+        """
+
+
 class LLMPlugin(CorvidaePlugin):
     """Plugin that owns LLM client instances and their lifecycle."""
 
+    hookspecs = LLMSpec
     depends_on = frozenset()
+    optional_depends_on = frozenset({"agent", "config_watcher"})
 
     def __init__(self, pm=None) -> None:
         if pm is not None:
@@ -679,7 +782,7 @@ class LLMPlugin(CorvidaePlugin):
             await client.stop()
 
     @hookimpl
-    async def on_config_reload(self, config: dict) -> None:
+    async def on_config_watcher_reloaded(self, config: dict) -> None:
         """Warn when the llm: section changed; it applies on restart only.
 
         No client is swapped: profiles, llm.stages and llm.defaults are read
@@ -692,7 +795,7 @@ class LLMPlugin(CorvidaePlugin):
             )
 
     @hookimpl(trylast=True)
-    async def resolve_llm_error(self, channel, error: Exception) -> str | None:
+    async def resolve_agent_turn_error(self, channel, error: Exception) -> str | None:
         """Explain LLM failures instead of falling back to the generic text.
 
         Covers an unloaded backend model (a llama-server router with

@@ -6,7 +6,7 @@ restart, through BOTH tuning surfaces (operator directive 2, 2026-07-06):
   1. the agent-facing ``set_settings`` tool (``RuntimeSettingsPlugin`` →
      ``channel.runtime_overrides``) — per-channel;
   2. operator hot config reload (``ConfigWatcherPlugin`` →
-     ``on_config_reload``) — global.
+     ``on_config_watcher_reloaded``) — global.
 
 Plugins call :func:`resolve_tunable` at decision time — never caching the
 resolved value at init — so both surfaces take effect immediately (trap #8).

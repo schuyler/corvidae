@@ -365,7 +365,7 @@ ones only when the `preserve_thinking` template kwarg is unset or true.
 The critique and gate parameters use dotted keys (e.g. `critique.sample_below_rate`, `gate.send.quiet_origins`) and are adjustable at runtime **without a daemon restart**, through two surfaces resolved per-decision by `corvidae.tuning.resolve_tunable` (operator directive 2, 2026-07-06):
 
 1. **`set_settings` tool** (agent-facing, per-channel) — writes `channel.runtime_overrides`; highest precedence.
-2. **Hot config reload** (operator, global) — edit `agent.yaml`; `ConfigWatcherPlugin` dispatches `on_config_reload` and plugins re-read the dotted path on the next decision.
+2. **Hot config reload** (operator, global) — edit `agent.yaml`; `ConfigWatcherPlugin` dispatches `on_config_watcher_reloaded` and plugins re-read the dotted path on the next decision.
 
 When neither surface sets a key, the plugin's commented best-guess default applies. Resolution is first-hit-wins: per-channel override → config dotted path → default. Dotted keys never reach the LLM request body — the `extra_body` filter in `agent.py` forwards only the allowlisted inference parameters.
 
@@ -1264,7 +1264,7 @@ is not hot-reloaded.
 
 ## Hot-reload
 
-`ConfigWatcherPlugin` polls `agent.yaml` for mtime changes every `daemon.config_poll_interval` seconds (default 2.0). When a change is detected, the file is re-parsed, CLI overrides are re-applied, and `on_config_reload` is dispatched to all registered plugins.
+`ConfigWatcherPlugin` polls `agent.yaml` for mtime changes every `daemon.config_poll_interval` seconds (default 2.0). When a change is detected, the file is re-parsed, CLI overrides are re-applied, and `on_config_watcher_reloaded` is dispatched to all registered plugins.
 
 No restart is required for the changes listed below. Changes that require restart are listed separately.
 
@@ -1332,11 +1332,11 @@ nested too deeply to load says to reduce the nesting.
 
 - **Invalid YAML**: logged at `ERROR`; reload is skipped and the running config is unchanged.
 - **Not valid UTF-8, or YAML nested too deeply**: logged at `ERROR` naming the file, the cause (with the byte offset for UTF-8) and the remedy; reload is skipped and the running config stays in force.
-- **Rejected value in `agent:`, `daemon:` or `channels:`** (e.g. a malformed `channels.<id>.tools`): logged at `ERROR` naming the file. For `channels:` the message also names the key and the value and says "reload skipped"; for `agent:` and other `daemon:` keys the key is in the logged traceback (`daemon.shutdown_timeout` and `daemon.exit_timeout` are named in the message; see the next item). The reload is skipped whole: no section is applied and no plugin receives `on_config_reload`, so a typo in one `channels:` entry cannot change `agent:` values.
+- **Rejected value in `agent:`, `daemon:` or `channels:`** (e.g. a malformed `channels.<id>.tools`): logged at `ERROR` naming the file. For `channels:` the message also names the key and the value and says "reload skipped"; for `agent:` and other `daemon:` keys the key is in the logged traceback (`daemon.shutdown_timeout` and `daemon.exit_timeout` are named in the message; see the next item). The reload is skipped whole: no section is applied and no plugin receives `on_config_watcher_reloaded`, so a typo in one `channels:` entry cannot change `agent:` values.
 - **Rejected `tools.call_timeout`, `tools.timeouts`, `tools.read_file_window_fraction`, `daemon.shutdown_timeout`, `daemon.exit_timeout` or `daemon.idle_interval`**, or a removed daemon idle key: logged at `ERROR` naming the key and the value, with "reload skipped"; the running config is unchanged.
 - **Malformed `llm:` section** (a key in the wrong block, an unknown provider, a bad `heads`, an unknown `extends` base, an `extends` cycle, an unknown `kind`, an embedding profile with no `dimensions`, no default chat profile, an `llm.stages` entry naming a missing profile, and so on): logged at `ERROR` naming the key, with "reload skipped"; the running config is unchanged.
 - **Config file deleted**: logged at `WARNING`; polling continues. The file may reappear.
-- **Per-plugin failure in `on_config_reload`**: logged at `ERROR`; other plugins still receive the reload.
+- **Per-plugin failure in `on_config_watcher_reloaded`**: logged at `ERROR`; other plugins still receive the reload.
 
 ---
 

@@ -378,7 +378,7 @@ class TestDedupeAndStats:
 
         # Budget: admits B's line exactly; budget-drops A after it.
         line_b_formatted = f"(now, memory {rowid_b}) wifi router fixed the issue"
-        await memory.pm.get_plugin("funnel").on_config_reload(
+        await memory.pm.get_plugin("funnel").on_config_watcher_reloaded(
             {"funnel": {"budgets": {"memory": count_tokens(line_b_formatted)}}}
         )
 

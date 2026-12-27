@@ -987,7 +987,7 @@ async def test_config_bad_value_at_reload_warns(tmp_path, caplog, key, value):
     caplog.set_level(logging.WARNING)
     env = await _env(tmp_path)
     try:
-        await env.plugin.on_config_reload({**env.plugin.config, "critique": {key: value}})
+        await env.plugin.on_config_watcher_reloaded({**env.plugin.config, "critique": {key: value}})
         assert _warnings(caplog, f"critique.{key}", repr(value)), caplog.text
     finally:
         await _teardown(env)
@@ -1001,7 +1001,7 @@ async def test_config_bad_cap_at_fork_time_falls_back_to_the_default(tmp_path, c
     agent = RoundsForkAgent({"critique"}, text=KEYED_PREDICTIVE, rounds=UNTIL_THE_CAP)
     env = await _env_with(tmp_path, agent)
     try:
-        await env.plugin.on_config_reload(
+        await env.plugin.on_config_watcher_reloaded(
             {**env.plugin.config, "critique": {"max_tool_calls": "many"}})
         caplog.clear()
         await _judged_turn(env, "kf1", PREDICTIVE_ONLY)
@@ -1017,7 +1017,7 @@ async def test_config_bad_timeout_at_fork_time_falls_back_to_the_default(tmp_pat
     caplog.set_level(logging.WARNING)
     env = await _env(tmp_path)
     try:
-        await env.plugin.on_config_reload(
+        await env.plugin.on_config_watcher_reloaded(
             {**env.plugin.config, "critique": {"fork_timeout": "soon"}})
         caplog.clear()
         await _judged_turn(env, "kf2", PREDICTIVE_ONLY)
