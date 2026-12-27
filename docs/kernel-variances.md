@@ -143,6 +143,23 @@ meet. The list is not complete, and nothing depends on it being so.
   dropped to fit since the newest summary come back at the head of the
   window, after that summary if there is one; a message cut in memory to fit
   is whole; and a message whose log write failed is gone.
+- Loop 14, rows in the log: the header and the fence are rendered from a
+  record the loop stores with the row. A notification whose row has no
+  record, and a notification or a declared tool's result whose record does
+  not decode, are rendered with no header and no fence. A record that does not
+  decode is logged with the row's id. A result stored before its tool
+  declared outside content is rendered as the result of a tool that declared
+  nothing.
+- Loop 14, a result with no declaration held: the loop reads a tool's
+  declaration when it dispatches the call, keeps it until it handles the
+  call's first result, and does not keep it across a restart. A result queued
+  for a call whose declaration it does not hold is stored as the result of a
+  tool that declared nothing.
+- Loop 14, a late result: a declared tool's result that arrives once a later
+  inbound message or model output is in the window is rendered under a line
+  that names its tool, above the header and outside the fence. The line carries the tool's
+  name unchanged, so a name with a line break in it adds lines above the
+  header. An MCP server chooses the names of its tools.
 - Queue 2: a `should_process_message` implementation that raises leaves the
   message neither admitted nor rejected. A message that arrives while the
   daemon is stopping, or before a start that then fails, is logged and
@@ -186,8 +203,8 @@ meet. The list is not complete, and nothing depends on it being so.
   raises stops the ones after it from running.
 - Who decides: modules the contract does not name keep some of its
   guarantees: `context` the window limit, `tool_collection` the tool time
-  limits. A change to one of them does not
-  go to the owner.
+  limits, `provenance` and `context` the header and fence of Loop 14. A
+  change to one of them does not go to the owner.
 - Hooks, load order: tool schemas reach the model, and `before_agent_turn`
   rows enter the window, in entry-point order. `held`'s rows land after its
   `transform_held_admission` policy answers. `silence` and `skills` both wrap

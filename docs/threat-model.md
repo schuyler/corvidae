@@ -417,7 +417,7 @@ message and a header plus a nonce-fenced payload (`[payload <nonce> begins]`
 results and results of tools declared to return untrusted output ([design.md](design.md#provenance-header-and-fence)).
 
 What it guarantees: the header's wording and the fence come from kernel
-code. Names, ids, annotation values and payload are sanitized at render
+code. Header values and the payload are sanitized at render
 time, so text a plugin or tool supplied inside a fenced payload cannot
 close the fence without knowing the nonce, and a plugin cannot change the
 header's wording or the fence. A plugin that answers the loop's offer of a

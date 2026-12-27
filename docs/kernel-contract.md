@@ -160,6 +160,11 @@ conversation is every message a channel has had, in order.
     results come back the same way. Nothing the loop takes from a queue is
     dropped while the process runs.
 13. The loop never changes or deletes a message in the conversation log.
+14. A notification, and the result of a tool declared to return outside
+    content, enters the window under a header the loop builds and inside a
+    fence. The header says what the message is and that it is not from the
+    channel's human. No plugin and nothing in the text changes the words the
+    loop puts in the header, or the fence.
 
 Only the loop fires these hooks. Another loop fires them too, or says which it
 does not.
