@@ -366,13 +366,15 @@ cover.
    charged to the budget of the chain that woke it, never given a fresh
    one.
 4. Kernel contract, "The loop" 7. An opaque set of plugin annotations rides with
-   the trace id on every hook, every task, every completion notification, and
-   every per-call usage record. The annotations belong to the plugins: their
+   the trace id on every hook and every per-call usage record; a background
+   agent's report carries the launching turn's annotations and starts a new
+   trace. The annotations belong to the plugins: their
    conventions (the origin among them) are theirs, and core never stamps
    meaning into them. What the loop certifies goes in the item's
    metadata instead: kind, origin scope, cause, sender, and whether
-   the message addressed the agent. Only kernel code sets that metadata,
-   from what it observes itself; it is never a hook argument, never changes once set, and persists with
+   the message addressed the agent. Only the loop sets that metadata,
+   from what it observes itself and from the values a plugin answers the
+   loop's offer with (`on_agent_notify_received`); it is never a hook argument, never changes once set, and persists with
    the message. An empty id is refused as a missing one is.
 5. Kernel contract, "The queue" 2, `on_message_admitted` and
    `on_message_rejected` in "Hook dispatch", and `on_trace_started` in "The
@@ -422,12 +424,13 @@ cover.
 15. The `clock` plugin provides a clock: plugins can have work run after time
     passes, with no inbound traffic. The scheduler (§3.9) uses it.
 16. A channel is idle when it has had no inbound item (a message or a
-    notification; scheduler firings and task completions count) and has no
-    queued or in-flight work; the system is idle when every channel is. A
+    notification; scheduler firings and task completions count) and its queue
+    has no item queued or in flight; the system is idle when every channel is. A
     plugin can act on a channel, or the system, having been idle for a
     period the plugin chooses, and keeps getting that signal at a bounded
-    rate through sustained quiet. The signal never fires for a channel with
-    work queued or in flight. No plugin needs another component's queues to
+    rate through sustained quiet. The signal is one for the whole system: it
+    never fires while a channel's queue has an item queued or in flight, and
+    a tool call or background task still running does not hold it off. No plugin needs another component's queues to
     learn that a channel is idle. A plugin may give its idle work a latency
     bound: the quiet the work needs shrinks the longer it has waited, so it
     runs no later than the bound whatever the traffic (principle 13).
@@ -699,7 +702,10 @@ Discord transports are in the README of each one's package under
     the log keep what arrived. The framing is the loop's, in one place,
     so no transport can frame it differently: plugins extend the header
     only by static declaration (which annotation keys the model may see,
-    which tools return untrusted output), and the loop owns the format,
+    which tools return untrusted output) and by the values a plugin answers
+    the loop's offer with (`on_agent_notify_received`: the cut's numbers, the
+    spill path, the page size, a read-back's source), which the loop cleans
+    and prints, and the loop owns the format,
     the fence and the sanitizing floor, so no plugin can weaken them.
     A notification too long to show inline is cut by the plugin that
     sends it, and the full text is spilled to a file through one
@@ -1825,7 +1831,7 @@ record that holds the reasoning.
 | The agent behaves the same whatever language a message is written in: nothing decides by matching one language's words or assuming one script's conventions | #1185; #1186; owner, 2026-11-22 |
 | Core mints the exchange key | §3.7 Appraisal 1–2 |
 | Origin is stamped and propagated, never inferred. Critique eligibility does not depend on origin: every main-loop turn is judged, and the recursion brake is delivery (objections on a `critique`-origin turn wake nothing) | §3.1.4; §3.7 Critique 3–4; #1031; owner, 2026-11-17 |
-| Two grades on a queue item: kernel-certified `metadata`, never a hook argument, and plugin-owned `annotations`; non-human items (and a person's message whose transport supplies a name or addressing) get a code-built header, and outside payloads a fence derived from the stored row; foreign-origin items are framed, never withheld (no silence default) | §3.1.4; §3.3.11; #555 |
+| Two grades on a queue item: loop-set `metadata`, never a hook argument, and plugin-owned `annotations`; non-human items (and a person's message whose transport supplies a name or addressing) get a code-built header, and outside payloads a fence derived from the stored row; foreign-origin items are framed, never withheld (no silence default) | §3.1.4; §3.3.11; #555 |
 | Persona may tune its own gates; `immutable_settings` is the valve | operator directive 2, 2026-07-06 |
 | Self-modification is a design goal: every restriction on it is a lock the framework supports and the operator can lift, never architecture; the principle 9 floors and the append-only log stay fixed | principle 15; operator directive, 2026-10-31 |
 | Every provider keeps warm context heads, and the operator declares how many; queues lease heads and switch at call boundaries (drain or yield, latency classes); no spend or rate caps for now; single-slot is a deployment choice, not architecture; the lease order is pluggable (release on drain superseded 2026-11-15, row below) | principle 16; §3.13; #296; operator, 2026-11-02 |
@@ -1889,3 +1895,4 @@ record that holds the reasoning.
 | Consecutive queued messages coalesce into one turn owned by the last message's trace; typing clears on any final, sent or withheld; the channel queue never coalesces notification items | §3.1.19; #398, #296; owner, 2026-11-03 |
 | Tools their plugin declares read-only may be called on a fork's behalf, meaning no stored state changed and nothing sent beyond the configured model providers; no tool is read-only by default; critique calls them only after the exchange, capped by an operator-set count with a small default; the calls are not offered to the pre-tool-use check, a choice made for speed that the threat model records and that is open to revisiting; every lens above "none" runs at a point, "none" winning ties; provenance stays a check, not a lens, until tool-using forks are measured | principle 9; §3.5.12; §3.7 Critique 1, 4; §3.8.1; #1190; owner, 2026-11-23 |
 | Text the model writes beside dispatching tool calls is stored as reasoning and emitted as thinking by default, because visible content becomes an in-context example and the model keeps narrating; a per-channel setting selects progress | §3.3.6; §3.5.6; §3.7 Output gate 3; #1447; owner, 2026-12-06 |
+| `on_agent_notify_received` and `on_agent_check_refused_late`, hooks the `agent` plugin fires, have one implementer each (`spill`; `held`). The owner approved each by name as an exception to the admission criterion, which is unchanged | §3.1.11; owner, 2026-12-26 |
