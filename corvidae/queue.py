@@ -103,8 +103,8 @@ class SerialQueue[T]:
             process_fn: Async callable invoked for each dequeued item.
         """
         # An empty context: a queue is first fed by whichever code enqueues
-        # first, which can be a tool Task inside another channel's turn, and
-        # its items must not inherit that turn's attribution.
+        # first, which can be a tool call another channel's turn dispatched,
+        # and its items must not inherit that turn's attribution.
         self._consumer_task = asyncio.create_task(
             self._run(process_fn), context=contextvars.Context()
         )

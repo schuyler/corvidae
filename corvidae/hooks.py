@@ -1108,8 +1108,7 @@ class AgentSpec:
             trace_id: The trace id this response belongs to,
                 or None.
             annotations: The annotations dict; producers of notifications
-                may stamp keys into it through ``on_notify``, and the dict
-                travels with the trace id through tool calls and tasks.
+                may stamp keys into it through ``on_notify``.
             logprobs: The response's logprobs envelope, or None.
 
         Note:
@@ -1807,8 +1806,7 @@ class AgentSpec:
                 to access the ContextWindow for appending context entries.
             trace_id: The current turn's trace id, or None.
             annotations: The annotations dict; producers of notifications
-                may stamp keys into it through ``on_notify``, and the dict
-                travels with the trace id through tool calls and tasks.
+                may stamp keys into it through ``on_notify``.
         """
 
     @hookspec
