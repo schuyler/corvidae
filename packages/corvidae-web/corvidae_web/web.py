@@ -1223,7 +1223,7 @@ class WebPlugin(TransportPlugin):
     def owns(self, channel: Channel) -> bool:
         """Broadcast filter, narrowed: enabled, and the channel is a web one.
 
-        TransportPlugin.send uses it for every outbound event; the inbound
+        TransportPlugin.on_send uses it for every outbound event; the inbound
         lifecycle hooks below call it too.
         """
         return self._enabled and super().owns(channel)

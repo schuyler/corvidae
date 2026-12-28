@@ -547,7 +547,7 @@ Any plugin can send: `await self.pm.ahook.on_send(channel=channel, event=Outboun
 
 `before_agent_turn` — messages injected via `channel.conversation.append()` inside this hook are written to the DB when the persistence plugin is loaded, unless they already carry a `_db_id` (i.e. their producer persisted them itself).
 
-Window messages carry internal `_`-prefixed tags (`_message_type`, `_db_id`). Every serialization boundary (prompt build, compaction summarizer prep, persistence, JSONL log) strips all `_`-prefixed keys — internal tags never reach the LLM or the DB.
+Window messages carry internal `_`-prefixed tags (`_message_type`, `_db_id`). Every serialization boundary (prompt build, compaction summarizer prep, persistence) strips all `_`-prefixed keys, and the JSONL log records the message persistence stored — internal tags never reach the LLM or the DB.
 
 ### Traces
 

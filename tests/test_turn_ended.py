@@ -1,9 +1,9 @@
-"""A turn that ends with no final releases the transport's typing slot (#424).
+"""Every processed queue item reports how its turn ended (#424).
 
-An admitted message whose turn dies before a response used to leave the
-transport's owed-reply count above zero with no owner, so the typing indicator
-refreshed forever. The kernel now reports that a turn ended without a final;
-Discord and Signal release their slots on it.
+A transport holds a typing indicator while a reply is owed. An admitted
+message whose turn dies before a response has no reply to release it, so the
+loop reports the outcome ``nothing`` and Discord, Signal and the web
+transport release on it.
 """
 
 from __future__ import annotations

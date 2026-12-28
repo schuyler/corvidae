@@ -1,10 +1,9 @@
 """The outbound ``on_send`` hook and the TransportPlugin broadcast filter.
 
-``send(channel, event)`` replaces the four ``send_*`` hookspecs
-(plans/kernel-split.md, Part 1 §3). Every transport receives every event;
-``TransportPlugin.send`` drops events for channels the transport does not
-own and dispatches the rest to a plain ``send_*`` method by event type, so a
-transport cannot forget the filter (R3).
+Every transport receives every event; ``TransportPlugin.on_send`` drops
+events for channels the transport does not own and dispatches the rest to a
+plain ``send_*`` method by event type, so a transport cannot forget the
+filter.
 """
 
 from corvidae.channel import Channel, ChannelConfig
