@@ -278,7 +278,7 @@ class TestGeneratedProjectContents:
         """A test that only instantiates the class misses hook-binding bugs."""
         test_file = (_generated(tmp_path) / "tests" / "test_echo.py").read_text()
         assert "create_plugin_manager()" in test_file
-        assert "register_tools(tool_registry=registry)" in test_file
+        assert "on_register_tools(tool_registry=registry)" in test_file
 
     def test_generated_skeleton_matches_the_checklist(self, tmp_path):
         """docs/plugin-checklist.md §3 is exactly what `scaffold echo` writes."""
@@ -338,7 +338,7 @@ class TestGeneratedProjectContents:
             pm.register(eps[0].load()(), name=eps[0].name)
             asyncio.run(pm.ahook.on_init(pm=pm, config={}))
             registry = []
-            pm.hook.register_tools(tool_registry=registry)
+            asyncio.run(pm.ahook.on_register_tools(tool_registry=registry))
             assert [Tool.from_function(f).name for f in registry] == ["echo"], registry
             """
         )

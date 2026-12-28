@@ -1,7 +1,7 @@
 """Tests for corvidae.jsonl_log.JsonlLogPlugin — hook-based dispatch.
 
-JsonlLogPlugin implements persist_message and on_compaction as peer
-persistence hooks, writing JSONL logs alongside SQLite persistence.
+JsonlLogPlugin implements on_message_logged, mirroring the conversation log
+to JSONL files.
 """
 
 import json
@@ -43,19 +43,11 @@ class TestJsonlPluginNoOp:
 
         channel = _make_channel("cli:default")
 
-        # persist_message must not raise when plugin is disabled
-        await plugin.persist_message(
+        # on_message_logged must not raise when plugin is disabled
+        await plugin.on_message_logged(
             channel=channel,
             message={"role": "user", "content": "hi"},
             message_type=MessageType.MESSAGE,
-        )
-
-        # on_compaction must not raise when plugin is disabled
-        await plugin.on_compaction(
-            channel=channel,
-            summary_msg={"role": "assistant", "content": "[Summary]"},
-            retain_count=0,
-            compacted_ids=[],
         )
 
         await plugin.on_stop()
@@ -92,18 +84,15 @@ class TestJsonlPluginCreatesDirectory:
 
 
 # ---------------------------------------------------------------------------
-# TestPersistMessage
+# TestOnMessageLogged
 # ---------------------------------------------------------------------------
 
 
-class TestPersistMessage:
-    """Tests for JsonlLogPlugin.persist_message hookimpl.
+class TestOnMessageLogged:
+    """Tests for JsonlLogPlugin.on_message_logged hookimpl."""
 
-    RED phase: fails because persist_message does not exist yet.
-    """
-
-    async def test_persist_message_writes_jsonl_record(self, tmp_path):
-        """persist_message writes a JSONL record to the channel's log file."""
+    async def test_on_message_logged_writes_jsonl_record(self, tmp_path):
+        """on_message_logged writes a JSONL record to the channel's log file."""
         from corvidae.jsonl_log import JsonlLogPlugin
         from corvidae.context import MessageType
 
@@ -117,7 +106,7 @@ class TestPersistMessage:
         msg = {"role": "user", "content": "hello"}
 
         before = time.time()
-        await plugin.persist_message(
+        await plugin.on_message_logged(
             channel=channel, message=msg, message_type=MessageType.MESSAGE
         )
         after = time.time()
@@ -134,8 +123,8 @@ class TestPersistMessage:
         assert record["type"] == "message"
         assert record["message"] == msg
 
-    async def test_persist_message_context_type(self, tmp_path):
-        """persist_message with CONTEXT type writes type='context' in record."""
+    async def test_on_message_logged_context_type(self, tmp_path):
+        """on_message_logged with CONTEXT type writes type='context' in record."""
         from corvidae.jsonl_log import JsonlLogPlugin
         from corvidae.context import MessageType
 
@@ -147,7 +136,7 @@ class TestPersistMessage:
 
         channel = _make_channel("cli:default")
 
-        await plugin.persist_message(
+        await plugin.on_message_logged(
             channel=channel,
             message={"role": "system", "content": "ctx"},
             message_type=MessageType.CONTEXT,
@@ -157,8 +146,8 @@ class TestPersistMessage:
         record = json.loads(log_file.read_text().strip())
         assert record["type"] == "context"
 
-    async def test_persist_message_multiple_messages(self, tmp_path):
-        """Multiple persist_message calls append lines in order."""
+    async def test_on_message_logged_multiple_messages(self, tmp_path):
+        """Multiple on_message_logged calls append lines in order."""
         from corvidae.jsonl_log import JsonlLogPlugin
         from corvidae.context import MessageType
 
@@ -176,7 +165,7 @@ class TestPersistMessage:
         ]
 
         for msg in messages:
-            await plugin.persist_message(
+            await plugin.on_message_logged(
                 channel=channel, message=msg, message_type=MessageType.MESSAGE
             )
 
@@ -188,8 +177,8 @@ class TestPersistMessage:
             record = json.loads(line)
             assert record["message"]["content"] == messages[i]["content"]
 
-    async def test_persist_message_noop_when_disabled(self, tmp_path):
-        """persist_message must be a no-op when log_dir is not configured."""
+    async def test_on_message_logged_noop_when_disabled(self, tmp_path):
+        """on_message_logged must be a no-op when log_dir is not configured."""
         from corvidae.jsonl_log import JsonlLogPlugin
         from corvidae.context import MessageType
 
@@ -200,7 +189,7 @@ class TestPersistMessage:
 
         channel = _make_channel("cli:default")
         # Must not raise
-        await plugin.persist_message(
+        await plugin.on_message_logged(
             channel=channel,
             message={"role": "user", "content": "hi"},
             message_type=MessageType.MESSAGE,
@@ -208,97 +197,6 @@ class TestPersistMessage:
 
         # No files should have been created
         assert not list(tmp_path.glob("**/*.jsonl"))
-
-    async def test_persist_message_strips_message_type_tag(self, tmp_path):
-        """persist_message must not write _message_type into the JSONL record's message."""
-        from corvidae.jsonl_log import JsonlLogPlugin
-        from corvidae.context import MessageType
-
-        log_dir = tmp_path / "logs"
-        plugin = JsonlLogPlugin(None)
-        config = {"daemon": {"jsonl_log_dir": str(log_dir)}}
-        await plugin.on_init(pm=None, config=config)
-        await plugin.on_start(config=config)
-
-        channel = _make_channel("cli:default")
-        # Pass a message that has _message_type already tagged (shouldn't appear in output)
-        msg = {"role": "user", "content": "hello", "_message_type": MessageType.MESSAGE}
-
-        await plugin.persist_message(
-            channel=channel, message=msg, message_type=MessageType.MESSAGE
-        )
-
-        log_file = log_dir / "cli_default.jsonl"
-        record = json.loads(log_file.read_text().strip())
-        assert "_message_type" not in record["message"], (
-            "JSONL record must not contain _message_type in the message field"
-        )
-
-
-# ---------------------------------------------------------------------------
-# TestOnCompaction
-# ---------------------------------------------------------------------------
-
-
-class TestOnCompaction:
-    """Tests for JsonlLogPlugin.on_compaction hookimpl.
-
-    RED phase: fails because on_compaction does not exist yet.
-    """
-
-    async def test_on_compaction_writes_summary_record(self, tmp_path):
-        """on_compaction writes a JSONL record with type='summary'."""
-        from corvidae.jsonl_log import JsonlLogPlugin
-        from corvidae.context import MessageType
-
-        log_dir = tmp_path / "logs"
-        plugin = JsonlLogPlugin(None)
-        config = {"daemon": {"jsonl_log_dir": str(log_dir)}}
-        await plugin.on_init(pm=None, config=config)
-        await plugin.on_start(config=config)
-
-        channel = _make_channel("cli:default")
-        summary_msg = {"role": "assistant", "content": "[Summary of earlier conversation]\ntest"}
-
-        before = time.time()
-        await plugin.on_compaction(
-            channel=channel, summary_msg=summary_msg, retain_count=2, compacted_ids=[]
-        )
-        after = time.time()
-
-        log_file = log_dir / "cli_default.jsonl"
-        assert log_file.exists()
-        lines = log_file.read_text().strip().splitlines()
-        records = [json.loads(line) for line in lines]
-
-        summary_records = [r for r in records if r["type"] == "summary"]
-        assert len(summary_records) == 1
-
-        rec = summary_records[0]
-        assert rec["channel"] == "cli:default"
-        assert rec["message"] == summary_msg
-        assert before <= rec["ts"] <= after
-
-    async def test_on_compaction_noop_when_disabled(self, tmp_path):
-        """on_compaction must be a no-op when log_dir is not configured."""
-        from corvidae.jsonl_log import JsonlLogPlugin
-
-        plugin = JsonlLogPlugin(None)
-        config = {"daemon": {}}
-        await plugin.on_init(pm=None, config=config)
-        await plugin.on_start(config=config)
-
-        channel = _make_channel("cli:default")
-        # Must not raise
-        await plugin.on_compaction(
-            channel=channel,
-            summary_msg={"role": "assistant", "content": "[Summary]"},
-            retain_count=0,
-            compacted_ids=[],
-        )
-
-        assert not list(tmp_path.glob("**/*.jsonl"))
-
 
 # ---------------------------------------------------------------------------
 # TestJsonlPluginSanitizesChannelId
@@ -318,7 +216,7 @@ class TestJsonlPluginSanitizesChannelId:
         await plugin.on_start(config=config)
 
         channel = _make_channel("cli:default")
-        await plugin.persist_message(
+        await plugin.on_message_logged(
             channel=channel,
             message={"role": "user", "content": "test"},
             message_type=MessageType.MESSAGE,
@@ -339,7 +237,7 @@ class TestJsonlPluginSanitizesChannelId:
         await plugin.on_start(config=config)
 
         channel = _make_channel("irc:#general/topic")
-        await plugin.persist_message(
+        await plugin.on_message_logged(
             channel=channel,
             message={"role": "user", "content": "hi"},
             message_type=MessageType.MESSAGE,
@@ -369,7 +267,7 @@ class TestJsonlPluginStop:
         await plugin.on_start(config=config)
 
         channel = _make_channel("cli:default")
-        await plugin.persist_message(
+        await plugin.on_message_logged(
             channel=channel,
             message={"role": "user", "content": "before stop"},
             message_type=MessageType.MESSAGE,
@@ -406,7 +304,7 @@ class TestJsonlPluginValidJson:
             {"role": "user", "content": "third"},
         ]
         for msg in messages:
-            await plugin.persist_message(
+            await plugin.on_message_logged(
                 channel=channel, message=msg, message_type=MessageType.MESSAGE
             )
 
@@ -432,7 +330,7 @@ class TestJsonlPluginValidJson:
         await plugin.on_start(config=config)
 
         channel = _make_channel("cli:default")
-        await plugin.persist_message(
+        await plugin.on_message_logged(
             channel=channel,
             message={"role": "user", "content": "check fields"},
             message_type=MessageType.MESSAGE,
@@ -471,7 +369,7 @@ class TestWriteFailure:
         monkeypatch.setattr("builtins.open", denied)
 
         with caplog.at_level(logging.WARNING, logger="corvidae.jsonl_log"):
-            await plugin.persist_message(
+            await plugin.on_message_logged(
                 channel=channel,
                 message={"role": "user", "content": "hi"},
                 message_type=MessageType.MESSAGE,

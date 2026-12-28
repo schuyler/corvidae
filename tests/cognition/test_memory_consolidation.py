@@ -118,7 +118,7 @@ async def build_consolidation_env(config=None, db_path=":memory:"):
     # Kernel plugins the memory plugin resolves with get_dependency (#1180).
     add_kernel_registry(pm)
     install_kernel_clock(pm)
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db, persistence.writer = reader, writer
     pm.register(persistence, name="persistence")
 
@@ -154,7 +154,7 @@ async def seed_dialog(persistence, channel, texts: list[tuple[str, str]]) -> lis
     rowids = []
     for role, content in texts:
         rowids.append(
-            await persistence.persist_message(
+            await persistence.log_message(
                 channel=channel,
                 message={"role": role, "content": content},
                 message_type=MessageType.MESSAGE,
@@ -278,7 +278,7 @@ class TestWatermarkOverlapSafety:
         rowids = []
         for content in ("ctx one", "ctx two"):
             rowids.append(
-                await persistence.persist_message(
+                await persistence.log_message(
                     channel=channel,
                     message={"role": "system", "content": content},
                     message_type=MessageType.CONTEXT,
@@ -1222,7 +1222,7 @@ class TestCatchupOutOfOrderTimestamps:
         """Seed n messages, set timestamps per ts_by_index {i: ts}."""
         ids = []
         for i in range(n):
-            rowid = await persistence.persist_message(
+            rowid = await persistence.log_message(
                 channel=channel,
                 message={
                     "role": "user" if i % 2 == 0 else "assistant",

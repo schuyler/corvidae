@@ -1,4 +1,4 @@
-"""The outbound ``send`` hook and the TransportPlugin broadcast filter.
+"""The outbound ``on_send`` hook and the TransportPlugin broadcast filter.
 
 ``send(channel, event)`` replaces the four ``send_*`` hookspecs
 (plans/kernel-split.md, Part 1 §3). Every transport receives every event;
@@ -96,7 +96,7 @@ async def test_filter_and_noop_defaults() -> None:
     mine, theirs, foreign = _channel("fake"), _channel("other"), _channel("third")
     for event in EVENTS:
         for channel in (mine, theirs, foreign):
-            await pm.ahook.send(channel=channel, event=event)
+            await pm.ahook.on_send(channel=channel, event=event)
 
     # Only the message event, and only on each plugin's own channel.
     assert fake.seen == [(mine.id, EVENTS[0])]
@@ -112,7 +112,7 @@ async def test_dispatch_by_event_type() -> None:
 
     # Send one event of each kind to its own channel.
     for event in EVENTS:
-        await pm.ahook.send(channel=_channel("fake"), event=event)
+        await pm.ahook.on_send(channel=_channel("fake"), event=event)
 
     # A swapped dispatch arm shows up as a mismatched (method, event) pair.
     assert plugin.seen == list(zip(EXPECTED_METHODS, EVENTS))
@@ -131,7 +131,7 @@ async def test_owns_override_narrows_the_filter() -> None:
 
     # Every kind, to a channel the transport name says it owns.
     for event in EVENTS:
-        await pm.ahook.send(channel=_channel("fake"), event=event)
+        await pm.ahook.on_send(channel=_channel("fake"), event=event)
 
     assert plugin.seen == []
 
@@ -144,7 +144,7 @@ async def test_tool_status_carries_tool_call_id() -> None:
 
     # An event built with an id arrives with that id.
     with_id = OutboundToolStatus(tool_name="shell", status="completed", tool_call_id="call_1")
-    await pm.ahook.send(channel=_channel("fake"), event=with_id)
+    await pm.ahook.on_send(channel=_channel("fake"), event=with_id)
     assert plugin.seen == [("send_tool_status", with_id)]
     assert plugin.seen[0][1].tool_call_id == "call_1"
 

@@ -17,15 +17,15 @@ from corvidae.hooks import hookimpl
 
 
 def sent(pm, kind: type) -> list[tuple[object, object]]:
-    """Return (channel, event) for every ``send`` of an event of ``kind``.
+    """Return (channel, event) for every ``on_send`` of an event of ``kind``.
 
     Reads the AsyncMock that ``build_plugin_and_channel`` installs as
-    ``pm.ahook.send``, in call order. ``kind`` is an outbound event class
+    ``pm.ahook.on_send``, in call order. ``kind`` is an outbound event class
     from corvidae.outbound, e.g. ``sent(pm, OutboundMessage)``.
     """
     return [
         (call.kwargs["channel"], call.kwargs["event"])
-        for call in pm.ahook.send.await_args_list
+        for call in pm.ahook.on_send.await_args_list
         if isinstance(call.kwargs["event"], kind)
     ]
 
@@ -118,7 +118,7 @@ async def build_plugin_and_channel(
     Args:
         agent_defaults: Override AGENT_DEFAULTS for channel registry.
         channel_config: Override default ChannelConfig.
-        mock_send: If True, replace the outbound ``send`` hook with an
+        mock_send: If True, replace the outbound ``on_send`` hook with an
             AsyncMock; read what was sent with ``sent()``.
         mock_on_agent_response: If True, replace on_agent_response hook with AsyncMock.
         db_path: The session DB; a file path lets a second connection (e.g.
@@ -153,7 +153,7 @@ async def build_plugin_and_channel(
     pm.register(registry, name="registry")
 
     if mock_send:
-        pm.ahook.send = AsyncMock()
+        pm.ahook.on_send = AsyncMock()
     if mock_on_agent_response:
         pm.ahook.on_agent_response = AsyncMock()
 
@@ -179,6 +179,7 @@ async def build_plugin_and_channel(
         pm.add_hookspecs(Agent.hookspecs)
     plugin.pm = pm
     plugin._registry = registry
+    plugin._persistence = persistence
     plugin._fence_key = b"k" * 32
 
     channel = registry.get_or_create(

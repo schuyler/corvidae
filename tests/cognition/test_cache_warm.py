@@ -120,7 +120,7 @@ async def _warm_env(
     clock = install_kernel_clock(pm)
     db = await aiosqlite.connect(":memory:")
     await init_db(db)
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db = db
     pm.register(persistence, name="persistence")
 

@@ -835,7 +835,7 @@ class TestAgentLogging:
         pm = create_plugin_manager()
         registry = ChannelRegistry({"system_prompt": "Test.", "max_context_tokens": 8000})
         pm.register(registry, name="registry")
-        pm.ahook.send = AsyncMock()
+        pm.ahook.on_send = AsyncMock()
         pm.ahook.on_agent_response = AsyncMock()
 
         from corvidae.llm_plugin import LLMPlugin
@@ -884,7 +884,7 @@ class TestAgentLogging:
         pm = create_plugin_manager()
         registry = ChannelRegistry({"system_prompt": "Test.", "max_context_tokens": 8000})
         pm.register(registry, name="registry")
-        pm.ahook.send = AsyncMock()
+        pm.ahook.on_send = AsyncMock()
         pm.ahook.on_agent_response = AsyncMock()
 
         # Register PersistencePlugin with injected in-memory DB
@@ -897,6 +897,7 @@ class TestAgentLogging:
         pm.register(plugin, name="agent")
         install_plugin_hookspecs(pm)
         plugin._registry = registry
+        plugin._persistence = persistence
 
         mock_client = MagicMock()
         mock_client.chat = AsyncMock(

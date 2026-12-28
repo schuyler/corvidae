@@ -25,7 +25,7 @@ Architecture:
       pipelines that overlap cannot affect each other's results
 
 ``TaskPipelinePlugin`` is a tool factory, not a plugin: ``ShellToolPlugin``
-calls its ``register_tools`` and it is never registered with the plugin
+calls its ``on_register_tools`` and it is never registered with the plugin
 manager, so it has no hooks.
 """
 
@@ -254,7 +254,7 @@ class TaskPipelinePlugin:
     def __init__(self, pm) -> None:
         self.pm = pm
 
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         from corvidae.tool import Tool
 
         async def task_pipeline(

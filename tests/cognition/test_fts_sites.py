@@ -156,7 +156,7 @@ async def test_search_memory_finds_unspaced_text(query):
     await seed_memory(db, "irc:#a", TARGET, embedded=0)
     await seed_memory(db, "irc:#a", "kestrel rain gauge calibration", embedded=0)
 
-    result = await get_tools(tools)["search_memory"](query)
+    result = await (await get_tools(tools))["search_memory"](query)
 
     assert TARGET in result, result
     assert "kestrel" not in result, result
@@ -168,7 +168,7 @@ async def test_search_memory_keyword_only_mode_finds_unspaced_text():
     _memory, tools, db = await build_tools_env({})
     await seed_memory(db, "irc:#a", TARGET, embedded=0)
 
-    result = await get_tools(tools)["search_memory"](CONTAINING)
+    result = await (await get_tools(tools))["search_memory"](CONTAINING)
 
     assert TARGET in result, result
     await db.close()
@@ -178,7 +178,7 @@ async def test_search_memory_of_punctuation_only_says_no_searchable_terms():
     """The 'no searchable terms' guard stays for a query with no terms."""
     _memory, tools, db = await build_tools_env()
 
-    result = await get_tools(tools)["search_memory"]("?! ...")
+    result = await (await get_tools(tools))["search_memory"]("?! ...")
 
     assert "no searchable terms" in result
     await db.close()
@@ -195,7 +195,7 @@ async def test_search_transcripts_finds_unspaced_text(query):
     target = await seed_message_log_row(db, "irc:#a", "user", TARGET)
     other = await seed_message_log_row(db, "irc:#a", "user", "kestrel rain gauge")
 
-    result = await get_tools(tools)["search_transcripts"](query)
+    result = await (await get_tools(tools))["search_transcripts"](query)
 
     assert f"{target}." in result, result
     assert f"{other}." not in result, result

@@ -82,7 +82,7 @@ class TestSilentTaskCompletion:
         no OutboundToolStatus, no on_notify, no downstream main-model turn."""
         pm = create_plugin_manager()
         pm.ahook_raise.on_notify = AsyncMock()
-        pm.ahook.send = AsyncMock()
+        pm.ahook.on_send = AsyncMock()
         plugin = TaskPlugin(pm)
         await plugin.on_start(config={})
 
@@ -142,7 +142,7 @@ class TestSilentTaskCompletion:
         WP2.2's scope and is unaffected by the deliver flag either way."""
         pm = create_plugin_manager()
         pm.ahook_raise.on_notify = AsyncMock()
-        pm.ahook.send = AsyncMock()
+        pm.ahook.on_send = AsyncMock()
         plugin = TaskPlugin(pm)
         await plugin.on_start(config={})
 

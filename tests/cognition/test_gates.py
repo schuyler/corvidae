@@ -162,13 +162,13 @@ async def _say(env, text):
 
 
 class PersistedTraceIds:
-    """Records every originating trace id, in order (on_message_persisted)."""
+    """Records every originating trace id, in order (on_trace_started)."""
 
     def __init__(self):
         self.trace_ids: list[str] = []
 
     @hookimpl
-    async def on_message_persisted(self, channel, trace_id, rowid, text, annotations):
+    async def on_trace_started(self, channel, trace_id, rowid, text, annotations):
         self.trace_ids.append(trace_id)
 
 
@@ -426,7 +426,7 @@ class TestOrigin:
             # only for channels it holds, so the registry holds this one.
             add_kernel_registry(pm).channels[channel.id] = channel
             # A real outcome_log on a file DB admits "old"; gates never saw it.
-            persistence = PersistencePlugin()
+            persistence = PersistencePlugin(pm)
             persistence.db = db
             pm.register(persistence, name="persistence")
             outcome = OutcomeLogPlugin()
@@ -454,11 +454,11 @@ def _quiet_config(**send):
 
 
 async def _gate_with_tools(config):
-    """A gate on stubs after on_init, plus the tools register_tools offers."""
+    """A gate on stubs after on_init, plus the tools on_register_tools offers."""
     gate, log, channel = await _gate(config)
     await gate.on_init(pm=gate.pm, config=config)
     registry: list = []
-    gate.register_tools(tool_registry=registry)
+    await gate.on_register_tools(tool_registry=registry)
     return gate, log, channel, {tool.name: tool for tool in registry}
 
 

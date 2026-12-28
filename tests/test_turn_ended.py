@@ -23,11 +23,11 @@ class _Recorder:
     """Records turn-end observations (#424)."""
 
     def __init__(self) -> None:
-        self.calls: list[tuple[str, str | None]] = []
+        self.calls: list[tuple[str, str | None, str]] = []
 
     @hookimpl
-    async def on_turn_ended_without_final(self, channel, trace_id):
-        self.calls.append((channel.id, trace_id))
+    async def on_turn_ended(self, channel, trace_id, outcome):
+        self.calls.append((channel.id, trace_id, outcome))
 
 
 async def _run_one_turn(plugin, channel, *, fail: bool):
@@ -64,49 +64,18 @@ async def test_a_turn_that_dies_before_a_final_is_reported():
         assert len(recorder.calls) == 1, recorder.calls
         assert recorder.calls[0][0] == channel.id
         assert recorder.calls[0][1], "the turn's trace id is carried"
+        assert recorder.calls[0][2] == "nothing"
     finally:
         await db.close()
 
 
-async def test_a_tool_hop_report_is_not_suppressed_by_an_inherited_marker():
-    """A later hop of a tool cycle must still report that it ended with no final.
-
-    Tool-result items inherit the turn's annotations through the attribution
-    contextvar, so a marker kept there would silence every hop after the
-    first — exactly where a dying turn is most likely. The marker is a field
-    on the item, so an inherited ``_final_sent`` changes nothing.
-    """
-    plugin, channel, db = await build_plugin_and_channel()
-    recorder = _Recorder()
-    plugin.pm.register(recorder)
-    item = QueueItem(
-        role=QueueItemRole.USER, content="hello", channel=channel, sender="schuyler",
-    )
-    item.annotations = {"_final_sent": True}
-    original = plugin._process_queue_item_attributed
-
-    async def _boom(item, channel_, absorbed):
-        raise RuntimeError("tool hop died before a final")
-
-    plugin._process_queue_item_attributed = _boom
-    try:
-        try:
-            await plugin._process_queue_item(item)
-        except RuntimeError:
-            pass
-        assert len(recorder.calls) == 1, recorder.calls
-    finally:
-        plugin._process_queue_item_attributed = original
-        await db.close()
-
-
-async def test_a_turn_with_a_final_is_not_reported():
-    """A final, sent or unsent, already releases through the response hooks."""
+async def test_a_turn_with_a_final_is_reported_as_replied():
+    """A final releases through the response hooks, not as "nothing"."""
     plugin, channel, db = await build_plugin_and_channel()
     plugin._client = MagicMock()
     plugin._client.chat = AsyncMock(return_value=_make_text_response("hi"))
     try:
         recorder = await _run_one_turn(plugin, channel, fail=False)
-        assert recorder.calls == [], recorder.calls
+        assert [c[2] for c in recorder.calls] == ["replied"], recorder.calls
     finally:
         await db.close()

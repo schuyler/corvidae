@@ -119,7 +119,7 @@ async def build_env():
     install_kernel_clock(pm)
     # Kernel registry consolidation resolves when it commits a range.
     add_kernel_registry(pm)
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db = db
     pm.register(persistence, name="persistence")
 
@@ -158,7 +158,7 @@ async def seed_dialog(persistence, channel, texts):
     rowids = []
     for role, content in texts:
         rowids.append(
-            await persistence.persist_message(
+            await persistence.log_message(
                 channel=channel,
                 message={"role": role, "content": content},
                 message_type=MessageType.MESSAGE,

@@ -1,6 +1,6 @@
 """ToolCollectionPlugin — collects tools from all plugins at startup.
 
-Calls the register_tools hook during on_start (broadcast phase), builds
+Calls the on_register_tools hook during on_start (broadcast phase), builds
 a ToolRegistry, and exposes it as an immutable collection. Plugins that
 need tool access declare depends_on = {"tools"}.
 
@@ -206,9 +206,9 @@ class ToolCollectionPlugin(CorvidaePlugin):
 
     async def rebuild_registry(self) -> None:
         """Collect tools from all plugins and rebuild the tool registry."""
-        # Collect tools from all plugins via register_tools hook (sync).
+        # Collect tools from all plugins via on_register_tools hook.
         collected: list = []
-        self.pm.hook.register_tools(tool_registry=collected)
+        await self.pm.ahook.on_register_tools(tool_registry=collected)
 
         # Build registry
         tool_registry = ToolRegistry()

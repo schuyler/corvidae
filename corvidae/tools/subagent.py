@@ -247,7 +247,7 @@ class SubagentPlugin(CorvidaePlugin):
         stages["subagent"] = "chat"
 
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         from corvidae.tool import Tool
 
         plugin = self  # captured by closure

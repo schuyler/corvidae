@@ -186,7 +186,7 @@ async def test_inflight_reply_unchanged_then_one_burst_reply(make_env):
 
 
 async def test_burst_rows_in_order_and_persisted_events_before_call(make_env):
-    """R2 (#398): three history rows in arrival order; three on_message_persisted
+    """R2 (#398): three history rows in arrival order; three on_trace_started
     events in order, each with its own trace id and rowid, all before the
     burst's model call."""
     events: list[tuple] = []
@@ -197,7 +197,7 @@ async def test_burst_rows_in_order_and_persisted_events_before_call(make_env):
         """Records every persistence event against the model calls."""
 
         @hookimpl
-        async def on_message_persisted(self, channel, trace_id, rowid, text, annotations):
+        async def on_trace_started(self, channel, trace_id, rowid, text, annotations):
             persisted.append((trace_id, rowid))
             events.append(("persisted", text))
 

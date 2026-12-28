@@ -19,7 +19,6 @@ import pytest
 
 from corvidae.compaction import CompactionPlugin
 from corvidae.context import MessageType, count_tokens, message_tokens
-from corvidae.hooks import resolve_single_result
 from corvidae.trace import mint_trace_id
 from corvidae.turn import AgentTurnResult
 from helpers import (
@@ -59,11 +58,10 @@ class Rig:
         for i, n in enumerate(sizes):
             msg = {"role": "user" if i % 2 == 0 else "assistant",
                    "content": words(n)}
-            results = await self.plugin.pm.ahook.persist_message(
-                channel=self.channel, message=msg,
-                message_type=MessageType.MESSAGE,
+            persistence = self.plugin.pm.get_plugin("persistence")
+            rowid = await persistence.log_message(
+                self.channel, msg, MessageType.MESSAGE
             )
-            rowid = resolve_single_result(results, "persist_message")
             conv.append(msg)
             conv.messages[-1]["_db_id"] = rowid
             ids.append(rowid)

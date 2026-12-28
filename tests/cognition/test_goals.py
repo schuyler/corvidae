@@ -90,7 +90,7 @@ async def env(tmp_path, monkeypatch):
     config = {**CONFIG, "_base_dir": str(tmp_path)}
 
     pm = create_plugin_manager()
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     pm.register(persistence, name="persistence")
 
     llm = LLMPlugin()
@@ -122,7 +122,7 @@ async def env(tmp_path, monkeypatch):
     assert llm._config.profiles["embedding"]["dimensions"] == DIMS
 
     registry: list = []
-    pm.hook.register_tools(tool_registry=registry)
+    await pm.ahook.on_register_tools(tool_registry=registry)
     tools = {t.name: t.fn for t in registry}
 
     channel = Channel(transport="irc", scope="#test")

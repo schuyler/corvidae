@@ -273,7 +273,7 @@ async def test_before_send_reaches_critique_through_the_hooks(tmp_path):
         await add_kernel_tools(env.pm)
         await critique.on_start(config=cfg)
         await _originate(env, TRACE)
-        await critique.on_message_persisted(
+        await critique.on_trace_started(
             channel=env.channel, trace_id=TRACE, rowid=1, text="the user asked",
             annotations={})
         draft = "Tuesday works for me; I will book the room."

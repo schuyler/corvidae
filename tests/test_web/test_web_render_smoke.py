@@ -132,7 +132,7 @@ async def test_rendered_model_output_is_sanitised(make_env):
             # Deliver the hostile reply, then the ordinary Markdown.
             channel = env.channel("main")
             for text in (HOSTILE, FIXTURE):
-                await env.pm.ahook.send(channel=channel, event=OutboundMessage(text=text))
+                await env.pm.ahook.on_send(channel=channel, event=OutboundMessage(text=text))
             await page.wait_for_function(
                 "document.querySelectorAll('.item.message .md').length >= 2")
             hostile = await page.evaluate(INSPECT_JS, 0)

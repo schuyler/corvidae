@@ -108,7 +108,7 @@ class EchoPlugin(CorvidaePlugin):
         self._max_chars = raw
 
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         tool_registry.append(self.echo)  # bare async callables are auto-wrapped
 
     async def echo(self, text: str) -> str:
@@ -149,7 +149,7 @@ async def test_registers_tool_through_the_real_pm():
     pm.register(EchoPlugin(), name="echo")
     await pm.ahook.on_init(pm=pm, config={})
     registry: list = []
-    pm.hook.register_tools(tool_registry=registry)  # register_tools is sync
+    await pm.ahook.on_register_tools(tool_registry=registry)
     assert [Tool.from_function(f).name for f in registry] == ["echo"]
 
 

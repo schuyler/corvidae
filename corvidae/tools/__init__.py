@@ -45,7 +45,7 @@ class ShellToolPlugin(CorvidaePlugin):
         self._shell_timeout = config.get("tools", {}).get("shell_timeout", 30)
 
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         # The tool closures read this plugin's settings live, at call time.
         plugin = self
 
@@ -67,7 +67,7 @@ class ShellToolPlugin(CorvidaePlugin):
         # plugin registers it: disabling shell_tools removes both.
         from corvidae.tools.task_pipeline import TaskPipelinePlugin
 
-        TaskPipelinePlugin(self.pm).register_tools(tool_registry)
+        await TaskPipelinePlugin(self.pm).on_register_tools(tool_registry)
 
         tool_registry.append(Tool.from_function(shell))
 
@@ -106,7 +106,7 @@ class FileToolsPlugin(CorvidaePlugin):
         return registry.resolve_config(ctx.channel)["max_context_tokens"]
 
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         # The tool closures read this plugin's settings live, at call time.
         plugin = self
 
@@ -207,7 +207,7 @@ class WebToolsPlugin(CorvidaePlugin):
             await self._session.close()
 
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         # The tool closures read this plugin's settings live, at call time.
         plugin = self
 

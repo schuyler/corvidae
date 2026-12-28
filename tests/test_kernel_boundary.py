@@ -85,11 +85,6 @@ def test_kernel_files_import_nothing_from_held() -> None:
 # Hookspecs corvidae/hooks.py declares that docs/kernel-contract.md does not
 # list under that name, each with the reason it is declared there (#1511).
 OUTSIDE_CONTRACT: dict[str, str] = {
-    "send": "the contract lists it as on_send",
-    "register_tools": "the contract lists it as on_register_tools",
-    "persist_message": "the contract lists on_message_logged in its place",
-    "on_message_persisted": "the contract lists it as on_trace_started",
-    "on_turn_ended_without_final": "the contract lists on_turn_ended in its place",
     "resolve_conversation": "two firers: the loop and the ACP transport",
     "should_start_work": (
         "several firers: every tool that starts work, through admission.offer_work"

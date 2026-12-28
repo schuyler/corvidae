@@ -141,7 +141,7 @@ async def build_dedup_env(config=None):
     # Kernel plugins the memory plugin resolves with get_dependency (#1180).
     add_kernel_registry(pm)
     install_kernel_clock(pm)
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db, persistence.writer = await attach_store(db)
     pm.register(persistence, name="persistence")
 
@@ -175,7 +175,7 @@ async def seed_dialog(persistence, channel, texts: list[tuple[str, str]]) -> lis
     rowids = []
     for role, content in texts:
         rowids.append(
-            await persistence.persist_message(
+            await persistence.log_message(
                 channel=channel,
                 message={"role": role, "content": content},
                 message_type=MessageType.MESSAGE,

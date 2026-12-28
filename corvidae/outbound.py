@@ -74,5 +74,5 @@ class OutboundProgress:
     text: str
 
 
-# Every event the ``send`` hook can carry.
+# Every event the ``on_send`` hook can carry.
 Outbound = OutboundMessage | OutboundThinking | OutboundToolStatus | OutboundProgress

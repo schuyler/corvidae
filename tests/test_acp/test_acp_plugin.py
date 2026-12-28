@@ -97,7 +97,7 @@ class TestAcpSendMessageFilter:
         plugin._conn.session_update = AsyncMock()
 
         cli_channel = registry.get_or_create("cli", "local")
-        await plugin.send(channel=cli_channel, event=OutboundMessage(text="hello"))
+        await plugin.on_send(channel=cli_channel, event=OutboundMessage(text="hello"))
 
         plugin._conn.session_update.assert_not_called()
 
@@ -127,7 +127,7 @@ class TestAcpSessionsAndPrompt:
             # The transport mints a real (non-empty string) trace id (#95).
             assert isinstance(trace_id, str) and trace_id
             # Simulate the agent loop finishing a text-only turn.
-            await plugin.send(channel=channel, event=OutboundMessage(text=f"reply:{text}"))
+            await plugin.on_send(channel=channel, event=OutboundMessage(text=f"reply:{text}"))
 
         plugin.pm.ahook_raise.on_message = _fake_on_message
 
@@ -145,10 +145,10 @@ class TestAcpSessionsAndPrompt:
         created = await agent.new_session(cwd=str(tmp_path))
         channel = plugin._registry.get(f"acp:{created.session_id}")
 
-        await plugin.send(channel=channel, event=OutboundThinking(text="hmm"))
-        await plugin.send(channel=channel, event=OutboundToolStatus(tool_name="shell", status="dispatched", args_summary="ls"))
-        await plugin.send(channel=channel, event=OutboundToolStatus(tool_name="shell", status="completed", result_summary="ok"))
-        await plugin.send(channel=channel, event=OutboundProgress(text="working…"))
+        await plugin.on_send(channel=channel, event=OutboundThinking(text="hmm"))
+        await plugin.on_send(channel=channel, event=OutboundToolStatus(tool_name="shell", status="dispatched", args_summary="ls"))
+        await plugin.on_send(channel=channel, event=OutboundToolStatus(tool_name="shell", status="completed", result_summary="ok"))
+        await plugin.on_send(channel=channel, event=OutboundProgress(text="working…"))
 
         assert plugin._conn.session_update.await_count >= 4
 
@@ -166,7 +166,7 @@ class TestAcpSessionsAndPrompt:
             channel.pending_tool_call_ids.add("call_1")
             await gate.wait()
             channel.pending_tool_call_ids.discard("call_1")
-            await plugin.send(channel=channel, event=OutboundMessage(text="done"))
+            await plugin.on_send(channel=channel, event=OutboundMessage(text="done"))
 
         plugin.pm.ahook_raise.on_message = _fake_on_message
 
@@ -261,7 +261,7 @@ class TestAcpCancel:
         # alone. send_message is the path that completes unconditionally, so
         # this is the reachable form of the bug.
         channel.pending_tool_call_ids.clear()
-        await plugin.send(
+        await plugin.on_send(
             channel=channel,
             event=OutboundMessage(text="late one", trace_id=first_trace),
         )
@@ -271,7 +271,7 @@ class TestAcpCancel:
         )
 
         # The second turn's own final resolves it.
-        await plugin.send(
+        await plugin.on_send(
             channel=channel,
             event=OutboundMessage(text="two", trace_id=second_trace),
         )
@@ -303,7 +303,7 @@ class TestAcpCancel:
         # A reminder firing on this channel, carrying its own trace. It is a
         # sent final, so it reaches send_message -- the path that completes.
         channel.pending_tool_call_ids.clear()
-        await plugin.send(
+        await plugin.on_send(
             channel=channel,
             event=OutboundMessage(text="reminder text", trace_id="trace-from-a-reminder"),
         )
@@ -403,7 +403,7 @@ class TestAcpIgnoredClientInput:
         created = await agent.new_session(cwd=str(tmp_path))
 
         async def _fake_on_message(channel, sender: str, text: str, trace_id: str) -> None:
-            await plugin.send(channel=channel, event=OutboundMessage(text=f"reply:{text}"))
+            await plugin.on_send(channel=channel, event=OutboundMessage(text=f"reply:{text}"))
 
         plugin.pm.ahook_raise.on_message = _fake_on_message
 
@@ -458,10 +458,10 @@ class TestPromptAlwaysCompletes:
 
         async def _fake_on_message(channel, sender: str, text: str, trace_id: str) -> None:
             # Mimic the agent loop: delivery happens on its own task, and the
-            # Agent logs (does not re-raise) a failed send hook.
+            # Agent logs (does not re-raise) a failed on_send.
             async def _deliver() -> None:
                 try:
-                    await plugin.send(channel=channel, event=OutboundMessage(text="reply"))
+                    await plugin.on_send(channel=channel, event=OutboundMessage(text="reply"))
                 except Exception:
                     pass
 

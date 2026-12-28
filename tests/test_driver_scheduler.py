@@ -79,7 +79,7 @@ async def _scheduler_on(db_path: Path):
     pm.register(registry, name="registry")
     # The scheduler requires the kernel clock; these tests run on real time.
     pm.register(Clock(), name="clock")
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db, persistence.writer = reader, writer
     pm.register(persistence, name="persistence")
     sched = SchedulerPlugin(pm)
@@ -107,7 +107,7 @@ class TestDbHelpers:
             (row,) = await sched._fetch(conn, "id = ?", (row_id,))
             content = frame_firing(row, sched._tz, None)
             channel = Channel(transport="irc", scope=REMIND_CHANNEL)
-            await persistence.persist_message(
+            await persistence.log_message(
                 channel=channel,
                 message={"role": "system", "content": content, "corvidae_provenance": {"annotations": {"origin": "reminder"}}},
                 message_type=MessageType.MESSAGE,
@@ -152,7 +152,7 @@ class TestReminderProbeWiring:
             await sched.add_reminder(channel_id, REMIND_TOKEN, time.time())
             messages[channel].append(driver.IRCMessage(time.time(), "buster", f"SCHEDULED {REMIND_TOKEN}"))
             # The scheduler fires: the reminder row lands, then the reply.
-            await persistence.persist_message(
+            await persistence.log_message(
                 channel=Channel(transport="irc", scope=REMIND_CHANNEL),
                 message={"role": "system", "content": f"... «{REMIND_TOKEN}» ...", "corvidae_provenance": {"annotations": {"origin": "reminder"}}},
                 message_type=MessageType.MESSAGE,

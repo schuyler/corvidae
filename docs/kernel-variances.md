@@ -82,9 +82,6 @@ Hooks in `hooks.py` that the contract does not list:
 - `on_compaction`: `compaction` fires it with the summary that replaced a
   window's oldest rows. Persistence stores the summary from it, and the loop
   refreshes the channel's system prompt and tool set.
-- `send`, `register_tools`, `persist_message`, `on_message_persisted`,
-  `on_turn_ended_without_final`: the contract lists what replaces each. See
-  the "Hooks" entries under Known gaps.
 
 One plugin fires each of `before_compaction`, `on_compaction` and
 `register_llm_stages`, so by the contract's rule each belongs to that plugin.
@@ -137,7 +134,7 @@ meet. The list is not complete, and nothing depends on it being so.
   id; the trace id is on the item's `queue item timing` record. An exception
   outside the model call sends the channel no notice.
 - Loop 7: a message coalesced into a later message's turn keeps its trace id
-  through admission and `on_message_persisted`; the reply and every later hook
+  through admission and `on_trace_started`; the reply and every later hook
   carry the last message's id, and nothing closes the earlier ones.
 - Loop 8, reload: a window rebuilt from the log can differ from the window it
   replaces. The loop rebuilds one after a restart, and after an ACP
@@ -178,31 +175,21 @@ meet. The list is not complete, and nothing depends on it being so.
   runs admission and enqueues; `Agent.on_notify` enqueues). `hooks.py`, a
   kernel file, declares the loop's hooks. The loop reaches kernel objects
   beyond what "The kernel" states, for example `pending_items` on a queue.
-- The loop, its hooks: `tool_collection` fires `register_tools` and `tool`
+- The loop, its hooks: `tool_collection` fires `on_register_tools` and `tool`
   fires `transform_tool_result`. Neither is a loop file.
 - Persistence 5: a write whose statement cannot be interrupted is abandoned
-  and may still commit; one whose rollback fails twice leaves its transaction
-  open. Either way every later write is refused until restart
+  and may still commit, with no `on_message_logged` for a message that does;
+  one whose rollback fails twice leaves its transaction open. Either way every later write is refused until restart
   (`WriteAbandoned`). The goals plugin's `_seed_cmd` and `_repair_cmd` write
   the database from a second process, with no deadline.
 - Hooks, `should_`: `should_execute_tool` and the final `should_send_response`
   wait no longer than the channel's check allowance, so a refusal that arrives
   later does not win. The other `should_send_response` firings lose every
   verdict when one implementation raises.
-- Hooks, names: `hooks.py` declares `on_send` as `send`, `on_register_tools`
-  as `register_tools` and `on_trace_started` as `on_message_persisted`.
-- Hooks, `on_send`: `send` is not dispatched as an observe hook, so an
-  implementation that raises raises to the caller.
-- Hooks, `on_message_logged`: not declared. The loop fires
-  `persist_message` for each message but a summary. Persistence writes the
-  message from its implementation and returns the id, and `jsonl_log`
-  implements it too, so the JSONL mirror gets a message whether or not the
-  write to the log succeeded. Persistence and `jsonl_log` write a summary from
-  their `on_compaction` implementations.
-- Hooks, `on_turn_ended`: declared as `on_turn_ended_without_final`, which
-  carries no outcome and fires only where the outcome would be `nothing`.
-- Hooks, `on_register_tools`: an implementation of `register_tools` that
-  raises stops the ones after it from running.
+- Hooks, `on_turn_ended`: it does not fire for a message absorbed into a
+  coalesced burst, only for the burst's last message. The loop records the
+  outcome before it logs, sends or dispatches the model's answer, so an item
+  that raises after that point still reports `replied` or `continues`.
 - Who decides: modules the contract does not name keep some of its
   guarantees: `context` the window limit, `tool_collection` the tool time
   limits, `provenance` and `context` the header and fence of Loop 14. A

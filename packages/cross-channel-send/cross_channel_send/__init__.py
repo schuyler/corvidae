@@ -84,7 +84,7 @@ class CrossChannelSendPlugin(CorvidaePlugin):
         self._registry = get_dependency(self.pm, "registry", ChannelRegistry)
 
     @hookimpl
-    def register_tools(self, tool_registry):
+    async def on_register_tools(self, tool_registry):
         tool_registry.append(self.notify_other_channel)
         tool_registry.append(self.list_channels)
 

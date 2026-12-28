@@ -66,7 +66,7 @@ commit; CI installs with `uv sync --locked`, so a stale lock fails the run
 ## Hook Specifications
 
 Defined in `hooks.py`. All hooks are async (called via `pm.ahook`)
-except `register_tools` and `register_llm_stages`, which are sync. This is a representative subset of
+except `register_llm_stages`, which is sync. This is a representative subset of
 `AgentSpec` covering the turn-loop and message-lifecycle hooks; the
 [Hook reference](#hook-reference) table below is the complete, authoritative
 list of every hook (including lifecycle hooks like `on_init` not shown
@@ -77,8 +77,8 @@ class AgentSpec:
     async def on_start(self, config: dict) -> None
     async def on_stop(self) -> None
     async def on_message(self, channel: Channel, sender: str, text: str, trace_id: str) -> None
-    async def send(self, channel: Channel, event: Outbound) -> None  # corvidae/outbound.py
-    def register_tools(self, tool_registry: list) -> None  # sync; plugins append Tool instances or bare callables
+    async def on_send(self, channel: Channel, event: Outbound) -> None  # corvidae/outbound.py
+    async def on_register_tools(self, tool_registry: list) -> None  # plugins append Tool instances or bare callables
     def register_llm_stages(self, stages: dict[str, str]) -> None  # sync; plugins add stages[name] = "chat" | "embedding"
     async def on_agent_response(self, channel: Channel, request_text: str, response_text: str, trace_id: str | None, annotations: dict, logprobs: dict | None) -> None
     async def on_notify(self, channel: Channel, source: str, text: str, tool_call_id: str | None, annotations: dict | None) -> None
@@ -87,15 +87,16 @@ class AgentSpec:
     async def should_start_work(self, channel: Channel, kind: str, source_channel: str | None, trace_id: str | None, annotations: dict) -> WorkRefusal | None  # corvidae/admission.py
     async def on_message_admitted(self, channel: Channel, trace_id: str, sender: str, text: str) -> None
     async def on_message_rejected(self, channel: Channel, trace_id: str, sender: str, text: str) -> None
-    async def on_message_persisted(self, channel: Channel, trace_id: str, rowid: int | None, text: str, annotations: dict) -> None
+    async def on_trace_started(self, channel: Channel, trace_id: str, rowid: int | None, text: str, annotations: dict) -> None
     async def transform_tool_result(self, tool_name: str, result: str, channel: Channel | None) -> str | None
     async def before_agent_turn(self, channel: Channel, trace_id: str | None, annotations: dict) -> None
     async def transform_system_prompt(self, channel: Channel, text: str) -> str | None
     async def resolve_conversation(self, channel: Channel) -> list[dict] | None
     async def resolve_channel(self, channel_id: str) -> Channel | None
-    async def persist_message(self, channel: Channel, message: dict, message_type: MessageType) -> int | None
+    async def on_message_logged(self, channel: Channel, message: dict, message_type: MessageType, message_id: int) -> None
     async def before_compaction(self, channel: Channel, compacted_ids: list[int], cut: int) -> None
     async def on_compaction(self, channel: Channel, summary_msg: dict, retain_count: int, compacted_ids: list[int]) -> None
+    async def on_turn_ended(self, channel: Channel, trace_id: str | None, outcome: TurnOutcome) -> None
 ```
 
 `create_plugin_manager()` in `hooks.py` creates the manager and adds
@@ -192,7 +193,7 @@ Text that reaches a channel without being a message or a tool result (a late che
 - **A contribution that misses the allowance** is held as a `once` batch when it arrives (`gather`'s `on_late`) and is admitted at the channel's next turn that can take it. It wakes nothing. A newer `once` batch from the same source replaces an older held one, at WARNING, and the older one's `on_held_admitted` fires with no keys.
 - **Stragglers.** `gather` returns one future per implementation still running at the deadline, which `held` keeps for the channel. A future resolves `True` when `held`'s late handler held a non-empty `Contribution` (after it was held), `False` otherwise. `held.in_flight(channel_id)` returns them for `ponder`; finished ones are dropped at the channel's next `admit_for_turn`.
 - A retry does not fire `before_agent_turn`, so it admits nothing.
-- **Rows.** `held` appends each admitted batch to the window with `conv.append(message, MessageType.CONTEXT)` and nothing else; the loop's persist sweep after `before_agent_turn` hands every row added during the hook that has no row id to `persist_message`, in window order. `on_held_admitted` therefore fires before the row is logged. `held`'s rows have no promised place among the rows other plugins add before the same model call. What a `before_agent_turn` implementation does before its first suspension has happened by the time any `on_held_admitted` implementation runs.
+- **Rows.** `held` appends each admitted batch to the window with `conv.append(message, MessageType.CONTEXT)` and nothing else; the loop's persist sweep after `before_agent_turn` hands every row added during the hook that has no row id to `PersistencePlugin.log_message`, in window order. `on_held_admitted` therefore fires before the row is logged. `held`'s rows have no promised place among the rows other plugins add before the same model call. What a `before_agent_turn` implementation does before its first suspension has happened by the time any `on_held_admitted` implementation runs.
 
 **Admission, `admit_for_turn`.** It collects, in this order, the channel's next-turn batches (`hold`, late checks, late contributions), the batches held for this turn's origin (`annotations["origin"]`, none on a turn whose annotations hold `task_id`) and the turn's in-time contributions. Each is a `HeldBatch(source, entries, keys, created, trace_id, once, origin)`; `created` is `Clock.monotonic()` at the moment it was held. The store calls `transform_held_admission(channel, conversation, batches)` once and gets one `BatchPlan(batch, admit, duplicate, drop)` per batch it decides on, entry indexes in admission order. For each plan, in the order returned, it appends one CONTEXT row of the admitted entries, framed (below). Then it fires `on_held_admitted(channel, source, trace_id, admitted_keys, duplicate_keys)` once per offered batch, one with nothing admitted included; a key is the entry's key, or its text when the batch has no keys, and `trace_id` is the trace that produced the batch.
 
@@ -244,19 +245,18 @@ resolver function is involved. `transform_tool_result` and
 implementations compose transforms over an identity seed.
 
 Pure broadcast hooks (e.g. `on_start`, `on_stop`) resolve neither way;
-their return values are ignored. `persist_message` and
-`on_agent_notify_received` are broadcast hooks resolved with
-`resolve_single_result`: every implementation runs and at most one returns a
-value (persistence for the first, `spill` for the second); a second answer
-is logged at ERROR and the first in hook order is used.
+their return values are ignored. `on_agent_notify_received` is a broadcast
+hook resolved with `resolve_single_result`: every implementation runs and at
+most one returns a value (`spill`); a second answer is logged at ERROR and the
+first in hook order is used.
 
 Hook names follow a grammar: the prefix tells you the resolution
 (`on_`/`before_`/`after_` observe, `should_` vetoes, `resolve_` takes the
 first non-None result, `transform_` runs a wrapper chain; observe hooks
 fail soft in the kernel's dispatch, so one implementation's failure is
 logged and the rest still run, and a caller may combine the returned
-values), and a short
-allowlist of bare imperatives covers the rest. The table and the rule for
+values), and an
+allowlist of bare imperatives (`register_llm_stages`) covers the rest. The table and the rule for
 adding a hook are in [plugin-guide.md](plugin-guide.md#hook-grammar);
 `tests/test_hook_grammar.py` enforces the name/option half for
 `AgentSpec`, and `install_plugin_hookspecs` enforces it at startup for
@@ -271,8 +271,8 @@ owner's plugin name after the prefix.
 | `on_start` | broadcast | daemon startup, after config load |
 | `on_stop` | broadcast | SIGINT/SIGTERM |
 | `on_message` | broadcast | inbound message from any transport; the transport mints and passes `trace_id` (required, no default) |
-| `send` | broadcast (imperative) | outbound delivery. `Agent` sends `OutboundMessage` (replies, error text), `OutboundThinking` (when the LLM response carries `reasoning_content`, or tool-turn text under `tool_turn_text: reasoning`), `OutboundProgress` (the text of a dispatching tool-call turn, under `tool_turn_text: progress`) and `OutboundToolStatus` (a tool call dispatched and completed). Transports receive it through `TransportPlugin.send`, which filters by `owns(channel)` and dispatches by event type |
-| `register_tools` | broadcast (sync) | startup tool collection |
+| `on_send` | broadcast | outbound delivery. `Agent` sends `OutboundMessage` (replies, error text), `OutboundThinking` (when the LLM response carries `reasoning_content`, or tool-turn text under `tool_turn_text: reasoning`), `OutboundProgress` (the text of a dispatching tool-call turn, under `tool_turn_text: progress`) and `OutboundToolStatus` (a tool call dispatched and completed). Transports receive it through `TransportPlugin.on_send`, which filters by `owns(channel)` and dispatches by event type. A raising implementation is logged and the caller gets no exception |
+| `on_register_tools` | broadcast | tool collection, each time `ToolCollectionPlugin` builds the registry (at startup and on a rebuild) |
 | `register_llm_stages` | broadcast (sync, imperative) | `LLMPlugin.on_start`, once, before it creates clients: plugins add `stages[name] = kind` (`chat` or `embedding`) for each model-calling stage they own |
 | `on_agent_response` | broadcast | after agent loop produces a text response, including a final the gate vetoed (or an empty one): the assistant row is already in the window, tagged `UNSENT` when not sent (`final_was_unsent`), and the transport send comes after. Discord, Signal, Zulip, ACP and CLI implement it to release per-turn state for an unsent final; `SilencePlugin` records declines; `MemoryPlugin` runs its turn consolidation trigger from it, awaiting nothing, since the send waits on the hook |
 | `on_notify` | broadcast | inject a notification into a channel queue |
@@ -282,7 +282,7 @@ owner's plugin name after the prefix.
 | `should_start_work` | veto, called by hand / first `WorkRefusal` wins | the [admission seam](#the-admission-seam-should_start_work) (K1, #1050): `subagent` (kind `task`), `fork_self` (kind `fork_self`) and `notify_other_channel` (kind `note`) call `offer_work` before they enqueue anything; `channel` is the queue the work would land on, `source_channel` the channel it comes from; a raising implementation is logged and treated as no opinion; `LimitsPlugin` refuses past `limits.max_waiting` (`core-periphery` extra); no kernel implementation, so with none registered everything starts |
 | `on_message_admitted` | broadcast | `on_message`, after a USER message is admitted; fires exactly once per admitted message |
 | `on_message_rejected` | broadcast | `on_message`, after a USER message is vetoed; fires exactly once per rejected message |
-| `on_message_persisted` | broadcast | dequeue, after the trace-originating row is persisted; fires once per originating item regardless of outcome (`rowid` may be None). Each message of a coalesced burst fires it under its own trace, in arrival order, before the turn's model call |
+| `on_trace_started` | broadcast | dequeue, after the write of the trace-originating row; fires once per originating item whether or not the row was written (`rowid` is None if not). Each message of a coalesced burst fires it under its own trace, in arrival order, before the turn's model call |
 | `resolve_agent_turn_error` | firstresult=True; declared by `agent` | `_run_turn`, after LLM exception; return error string or None for default |
 | `resolve_agent_compaction` | firstresult=True; declared by `agent` | `_process_queue_item`, step 6; the first non-None return stops the chain (`CompactionPlugin` is `trylast`, so a default-priority replacement runs first); the caller ignores the value |
 | `should_execute_tool` | broadcast / resolve_reject_wins, under the [check allowance](#the-check-allowance) | `dispatch_tool_call`, once a call's arguments parse and validate and before it runs, on every dispatch path (main turn, subagent, `fork_self`), with the calling channel, the tool name, the validated arguments and the trace id; any `False` or `Refusal` refuses and the [refusal text](#the-tool-veto) is the call's result; a raising implementation is no refusal; no kernel implementation, so with none registered nothing is refused (#148) |
@@ -296,7 +296,8 @@ owner's plugin name after the prefix.
 | `resolve_conversation` | firstresult=True | `_process_queue_item`, when `channel.conversation is None`; return list of tagged message dicts or None to defer |
 | `resolve_agent_register_prompt` | firstresult=True; declared by `agent` | `Agent`, when a conversation starts on a channel with no `register_prompt` configured at any layer; the owning transport returns its default register text, others return None. `SignalPlugin`, `DiscordPlugin`, `ZulipPlugin` and `IRCPlugin` implement it, from fragments shipped in `corvidae/channels/registers/`. ACP, web and CLI return nothing. No answer means no register |
 | `resolve_channel` | firstresult=True | `SchedulerPlugin`, for a persisted channel id the registry does not hold (e.g. a reminder due after a restart); a transport returns the live Channel for ids it owns, created with transport-specific config, or None to defer. `SignalPlugin`, `DiscordPlugin` and `ZulipPlugin` implement it. A transport may also return None for an id it owns but cannot build yet (Signal before its first alias resolution). For an id whose prefix names a transport that implements the hook, the scheduler retries; for other ids, callers fall back to `registry.get_or_create` from the split id |
-| `persist_message` | broadcast (imperative) | `_process_queue_item` after every `conv.append()`, `held`'s CONTEXT rows included; every implementation runs (persistence, JSONL logging). `PersistencePlugin` returns the `message_log` rowid and the caller resolves the list with `resolve_single_result` into `_db_id` |
+| `on_message_logged` | broadcast | `PersistencePlugin`, after each row it writes to `message_log`, compaction summaries included, with the row's id; not fired for a failed write. `JsonlLogPlugin` implements it |
+| `on_turn_ended` | broadcast | `Agent`, once for each queue item it processes, for the item that owned the turn (a coalesced burst's last message); `outcome` is `replied` (a final reply was produced, sent or not), `continues` (tool calls dispatched, a reply still owed) or `nothing`. Transports release typing indicators on `nothing` |
 | `before_compaction` | broadcast, awaited | `CompactionPlugin`, after the summary succeeded and before `replace_with_summary()`; the window still holds `messages[:cut]`, so a plugin can fork over the dropped prefix (see [Forks](#forks)); failures logged, never block compaction |
 | `on_compaction` | broadcast | `CompactionPlugin`, after `replace_with_summary()`; side effects only (persistence) |
 | `on_llm_request` | broadcast; declared by `llm` | `LLMClient.chat()` via LLMPlugin's injected observer, before the retry loop; side effects only (observability) |
@@ -1070,10 +1071,10 @@ All operations are synchronous; no database access:
   mid-window, so there is no method for removing entries by type; stale
   `CONTEXT` entries retire by aging past the compaction boundary.
 
-After each `conv.append()`, `Agent` fires `persist_message` (broadcast)
-so persistence plugins can write to their storage. After `replace_with_summary()`,
-`CompactionPlugin` fires `on_compaction` (broadcast) so persistence plugins can
-update the DB boundary.
+`Agent` hands each message it appends to `PersistencePlugin.log_message`, when
+that plugin is loaded; after a successful write persistence fires
+`on_message_logged`. After `replace_with_summary()`, `CompactionPlugin` fires
+`on_compaction` (broadcast) so persistence can update the DB boundary.
 
 ### Append-only log
 
@@ -1130,9 +1131,8 @@ In-memory message dicts carry a `_message_type` metadata key (set by `append()`)
 `build_prompt()` strips it before returning messages to the LLM.
 
 The `before_agent_turn` hook gives plugins a chance to inject entries (e.g., `CONTEXT`
-rows) into the conversation before each LLM call. `Agent` fires
-`persist_message` for each injected message after the hook returns, in window
-order. Text meant for the next prompt (retrieval, a reviewer's verdict, a late
+rows) into the conversation before each LLM call. `Agent` logs each injected
+message after the hook returns, in window order. Text meant for the next prompt (retrieval, a reviewer's verdict, a late
 check) does not use it: a source returns it from `before_held_compose` or hands
 it to the `held` store, which frames it as data and appends the row from its
 own `before_agent_turn` ([Held text](#held-text-and-before_held_compose)).
@@ -1398,7 +1398,7 @@ A transport mints the trace id for each inbound user message
 (`corvidae.trace.mint_trace_id()`, a stdlib-only leaf module;
 `corvidae.agent` re-exports it) and passes it to `on_message`. `Agent.on_message`
 uses it verbatim for the gate, the admitted/rejected hooks and the
-`QueueItem`, so `on_message_persisted` carries the same id. It never mints
+`QueueItem`, so `on_trace_started` carries the same id. It never mints
 for a USER item: a falsy id raises `ValueError`, checked before the
 readiness check so a mis-wired transport fails even while the agent starts.
 Omitting the argument entirely fails at the hook call (`HookCallError`).
@@ -1445,12 +1445,12 @@ attribute; replace the asyncio.Queue with an owned deque plus an Event if
 it ever moves.`
 
 Inside `_process_queue_item_attributed`, steps 1 to 4 below run once. Step 5
-(append, `persist_message`, then `on_message_persisted`, one helper,
+(append, the log write, then `on_trace_started`, one helper,
 `_append_and_persist_message`, after `_build_conversation_message` builds
 the item's message) runs once per absorbed item, in arrival
 order and each under its own item's trace, then for the owner as usual.
 Steps 5b onward run once, for the owner. The result: every message is its
-own `message_log` row with its own persisted event, all before the model
+own `message_log` row with its own `on_trace_started`, all before the model
 call; `turn_counter` resets once, on the owner, so a burst is one exchange
 for `max_turns`; a burst that arrives mid-tool-cycle is charged to that
 cycle and leaves the pending set alone. A retry (below) copies the owner;
@@ -1482,9 +1482,9 @@ that trace.
    by scheduler notifications would otherwise exhaust it after ten
    responses and have every later tool call suppressed.
 4. Resolves channel config (including `max_turns`)
-5. Appends the inbound message to conversation; fires `persist_message`
-   (broadcast: every implementation runs; `PersistencePlugin`'s rowid is
-   resolved with `resolve_single_result` and stored as `_db_id`)
+5. Appends the inbound message to conversation and, when the persistence
+   plugin is loaded, writes it with `log_message`; the returned rowid is
+   stored as `_db_id`
 5b. **Tool result batching** — if the item is a tool-result notification
     (`role=NOTIFICATION` with `tool_call_id` set), removes the ID from
     `channel.pending_tool_call_ids`. If the set is non-empty after the
@@ -1499,8 +1499,8 @@ that trace.
    `conv.fit_to_budget(max_context_tokens)` (also when no compaction
    plugin is loaded) and logs one WARNING if it dropped rows, truncated
    the newest row, or the window is still over budget
-7. Calls `before_agent_turn` hook (broadcast), then fires `persist_message`
-   for every row added during the hook that has no row id yet, in window order.
+7. Calls `before_agent_turn` hook (broadcast), then logs every row added
+   during the hook that has no row id yet, in window order.
    The [held-text store](#held-text-and-before_held_compose) is one of the
    hook's implementations: it gathers `before_held_compose` under the
    channel's check allowance and admits what is due, the channel's held text
@@ -1560,7 +1560,7 @@ that trace.
     whitespace is left unsent as a decline (`UNSENT`, final marker) without
     firing the gate (#355).
 9. Appends the assistant message to conversation (as `UNSENT` after a
-   final veto, else `MESSAGE`); fires `persist_message`. Then sends
+   final veto, else `MESSAGE`) and logs it. Then sends
    `OutboundThinking` for `reasoning_content`, unless the final was vetoed
    (the reasoning goes with it) or `should_send_response(emission="thinking")`
    vetoes it
@@ -1743,7 +1743,7 @@ same state when `final_was_unsent(channel)` (newest assistant row is
 `UNSENT`) is true. A sent final releases only in `send_message`, so each
 final releases once. This runs whether or not any plugin vetoed, so an empty
 final ends the turn too. Web clears its "working" indicator the same way,
-in `send_message`, `on_agent_response` and `on_turn_ended_without_final`,
+in `send_message`, `on_agent_response` and `on_turn_ended` (outcome `nothing`),
 unless a reply is still owed. The rule for plugin authors is in
 [plugin-guide.md](plugin-guide.md#transports-with-per-turn-state).
 
@@ -1958,7 +1958,7 @@ class QueueItem:
 `retry` marks the re-run of a turn whose LLM call could not reach the backend
 (#281). The item's message is already in the window and the log, so the
 retry skips the `turn_counter` reset, the append/persist,
-`on_message_persisted`, tool-result batching, compaction and
+`on_trace_started`, tool-result batching, compaction and
 `before_agent_turn` and goes straight to the LLM call; the
 `max_context_tokens` ceiling (`fit_to_budget`, #308) still runs first.
 
@@ -2390,20 +2390,25 @@ the row and repair it by hand (#232):
   `message_fts` backfill): see
   [cognition.md](cognition.md#corrupt-message_log-rows).
 
-### persist_message
+### log_message
 
-Implements `persist_message` (broadcast). Called after every `conv.append()`.
-Strips `_message_type` from the message dict before inserting into `message_log`.
+A method, not a hook: `Agent` calls it for each message it appends to a window.
+Strips every `_`-prefixed key, inserts the row into `message_log`, fires
+`on_message_logged` with the stored message and its rowid, and returns the
+rowid. A write that fails is logged at WARNING and returns None, and no hook
+fires.
 
 ### on_compaction
 
 Implements `on_compaction` (broadcast). Called after `replace_with_summary()`.
 Determines the timestamp boundary from the most-recent non-retained row, inserts
 the summary row with `timestamp = boundary - 1e-6`, in one write unit that also
-reads the boundary.
+reads the boundary. After the write it fires `on_message_logged` for the
+summary, with type `summary`.
 
-**Graceful degradation:** without `PersistencePlugin`, `resolve_conversation` returns
-no history and conversation events are not persisted.
+**Graceful degradation:** without `PersistencePlugin` no history loads, nothing
+is logged and the JSONL mirror records nothing; turns still run. Plugins that
+declare `persistence` in `depends_on` have to be disabled with it.
 
 ## JsonlLogPlugin
 
@@ -2415,16 +2420,12 @@ absent, the plugin is a complete no-op — all hookimpls return early.
 When configured, `on_start` resolves the directory relative to
 `_base_dir` and creates it if necessary.
 
-### persist_message
+### on_message_logged
 
-Implements `persist_message` (broadcast). Strips `_message_type`
-from the message dict and writes a JSON line with `ts`, `channel`,
-`type`, and `message` fields to a per-channel `.jsonl` file.
-
-### on_compaction
-
-Implements `on_compaction` (broadcast). Writes the compaction summary as
-a JSON line with `type: "summary"`.
+Implements `on_message_logged`. Writes a JSON line with `ts`, `channel`,
+`type`, and `message` fields to a per-channel `.jsonl` file, for each message
+the conversation log wrote; a compaction summary has `type: "summary"`. With
+`PersistencePlugin` disabled nothing is recorded.
 
 ### File handles
 
@@ -2994,7 +2995,7 @@ fork's prefill is just its instruction. Containment for consolidation is
 exact: every `message`-type row in the range must be a `_db_id` in the
 fork's window (summary rows are skipped; a live window's summary has no
 rowid and summaries are never consolidated). Appraisal and the stylistic lenses check
-the originating rowid recorded by their own `on_message_persisted`
+the originating rowid recorded by their own `on_trace_started`
 (critique per lens, right before each fork, since an earlier lens's fork
 is an await during which compaction can drop the exchange), and read the
 window at run time, so a fork after the user has said more still sees the
@@ -3371,7 +3372,7 @@ setup.
 
 - `on_start` — reads `tools.max_result_chars` from config (default 100,000).
   Falls back to `agent.max_tool_result_chars` with a deprecation warning.
-  Calls `pm.hook.register_tools(tool_registry=collected)` (sync broadcast) to
+  Calls `pm.ahook.on_register_tools(tool_registry=collected)` (broadcast) to
   collect tools from all plugins, then builds a `ToolRegistry`. Tools whose
   name is in `tools.disabled` are dropped from the registry here — the
   single chokepoint every registered tool passes through, so there are no
@@ -3588,10 +3589,10 @@ await pm.ahook.on_notify(
 ```
 
 From there the normal pipeline runs: serial queue, persistence,
-origin-keyed consumers, attribution, and `send`, whose reply on the
+origin-keyed consumers, attribution, and `on_send`, whose reply on the
 row's channel is the unprompted message. A job on a channel no
 transport owns (such as `internal:notes`) reaches the log and persistence
-only, because `TransportPlugin.send` delivers only to the transport that
+only, because `TransportPlugin.on_send` delivers only to the transport that
 owns a channel. The originating notification resets `turn_counter`
 (step 3 of [Message processing](#message-processing)).
 
@@ -3720,7 +3721,7 @@ step-by-step and summarize results on completion.
 ## McpClientPlugin
 
 `mcp_client.py` — connects to external MCP servers during `on_start`, caches
-their tool lists, and exposes them to the agent loop via `register_tools`.
+their tool lists, and exposes them to the agent loop via `on_register_tools`.
 
 ### Lifecycle
 
@@ -3738,8 +3739,8 @@ their tool lists, and exposes them to the agent loop via `register_tools`.
   broadcast returns, so `Agent.on_start`, which `Runtime` runs after the
   broadcast, sees them. A failed rebuild logs a WARNING naming the servers
   and does not abort startup.
-- `register_tools` — extends `tool_registry` with the cached `Tool` instances
-  (sync). It runs on every `rebuild_registry`: the tools plugin's own build
+- `on_register_tools` — extends `tool_registry` with the cached `Tool`
+  instances. It runs on every `rebuild_registry`: the tools plugin's own build
   in `on_start` (possibly before any server has connected, which gives an
   empty list), the rebuild at the end of this plugin's `on_start`, and the
   rebuild after a retry reconnects a server.
@@ -4020,7 +4021,7 @@ Every transport (CLI, IRC, Signal, Discord, Zulip, web, ACP) subclasses
 `TransportPlugin` (`hooks.py`) and sets `transport` to the name its
 channel ids start with. A chat transport also sets
 `conversational = True` (IRC, Discord, Signal and Zulip do; the default is False),
-which a `transform_system_prompt` wrapper can read to tailor the prompt to chats. The base class implements the outbound `send`
+which a `transform_system_prompt` wrapper can read to tailor the prompt to chats. The base class implements the outbound `on_send`
 hook once: it drops events for channels the transport does not own
 (`owns(channel)`, by default `channel.matches_transport(self.transport)`;
 `WebPlugin` narrows it to also require that it is enabled), then
@@ -4278,7 +4279,7 @@ envelope whose send timestamp is more than five minutes old gets a
 `[sent YYYY-MM-DD HH:MM UTC]` prefix prepended, so backlog delivered after
 a reconnect reads as backlog rather than as current.
 
-**Outbound files.** `register_tools` offers `send_signal_attachment` when a
+**Outbound files.** `on_register_tools` offers `send_signal_attachment` when a
 `signal:` block is present. It takes a `signal:<aci>` channel the registry
 knows, a path, an optional caption and an optional `voice_note` flag, and
 sends one `send` RPC with the file as a data URI (`data:<type>;filename=<name>;base64,<payload>`; the type is
@@ -4370,13 +4371,13 @@ monitored.
   WARNING rather than holding the inbound processor or the reply path
   (#413). The bound covers typing and receipts only: `send` is not bounded
   this way, because a send that times out may have been delivered.
-- *Read receipt.* Sent from `on_message_persisted` — processing start —
+- *Read receipt.* Sent from `on_trace_started` — processing start —
   not on arrival. A message can sit queued behind contended local
   inference, and a "read" marker followed by a long silence is worse than
   no marker. Envelope timestamps are held per channel keyed by trace
   id and popped by that id when the matching turn starts, so a vetoed or
   dropped message cannot shift a later receipt onto the wrong timestamp.
-  `on_message_persisted` also fires for notification-originated turns,
+  `on_trace_started` also fires for notification-originated turns,
   whose ids were never recorded, so those are a no-op. An admitted message
   whose turn dies before persistence (conversation init raised, the item
   was dropped) would otherwise keep its entry and its typing slot until some
@@ -4438,7 +4439,7 @@ Neither is an allowlist: there is no cross-channel allowlist in corvidae, by
 PRD decision (the decision table's "No cross-channel allowlist and no memory
 compartments").
 
-**Reaction tools.** `register_tools` also offers `signal_react(emoji)` and
+**Reaction tools.** `on_register_tools` also offers `signal_react(emoji)` and
 `signal_unreact(emoji)` under the same `signal:` guard as the attachment tool.
 Neither takes a message or a channel: the target is always the message that
 started the current turn, and the model cannot aim them anywhere else.
@@ -4647,7 +4648,7 @@ have registered it had someone typed in the thread first. A permission refusal
 is reported as the permission Discord wanted (Create Public Threads), not as an
 SDK exception.
 
-**Reactions.** `register_tools` offers `discord_react(emoji)` and
+**Reactions.** `on_register_tools` offers `discord_react(emoji)` and
 `discord_unreact(emoji)` next to the other Discord tools (only when a token is
 set). Neither takes a message id or a channel: the target is the message that
 started the current turn. Data flow: `_handle_message` mints the trace id and,
@@ -4946,7 +4947,7 @@ the entry and passed to `on_message`, plus an `admitted` flag. The admitted
 and rejected hooks find their entry by that id, with no ambient state:
 admission sets `admitted`, rejection removes the entry (and the `rejected`
 frame carries its display id, so the right item is marked even when two
-tabs send the same text), and `on_message_persisted` removes the entry.
+tabs send the same text), and `on_trace_started` removes the entry.
 A hook carrying an id no entry holds changes nothing (a rejection reports a
 null id). Admission and rejection fire before `on_message` returns, so the
 send handler's `finally` removes any entry still un-admitted: dropped,
@@ -4955,7 +4956,7 @@ raised or cancelled. Removal is idempotent.
 **Working indicator.** On at admission. Off when a turn on the channel ends
 with nothing more owed: after the final's `send_message` frame, on
 `on_agent_response` for a final a gate kept from sending, and on
-`on_turn_ended_without_final`. A reply is still owed while an admitted
+`on_turn_ended` with outcome `nothing`. A reply is still owed while an admitted
 message is not yet persisted (a later turn answers it) or tool calls are
 pending; the turn that answers them re-checks. Web never reads the Agent's
 queues, so a queued notification that is not a tool result (a scheduler
@@ -5147,7 +5148,7 @@ Known limitations:
 - a turn that ends in an exception without a `send_message` leaves the
   indicator on until the channel's next `send_message`;
 - an exception in the agent after dequeue but before step 4c
-  (`on_message_persisted`) leaves that message's entry until restart: the
+  (`on_trace_started`) leaves that message's entry until restart: the
   indicator stays on and the message keeps appearing at the end of
   history. That path is logged at ERROR, and such a channel gets no
   replies at all;
@@ -5206,7 +5207,7 @@ identity, because trims fire no hook:
 | head trim, compaction (`replace_with_summary`), newest-row truncation | resync |
 | system prompt or tool view changed (late prompt refresh) | resync |
 
-**Live events.** `send` runs for every channel; while the panel is serving
+**Live events.** `on_send` runs for every channel; while the panel is serving
 it buffers thinking, progress and tool-status events per channel, each with
 a global sequence number. The buffer is stamped with the window's mark, the
 row count and a digest of row 0, when its first event arrives. `/poll`
@@ -5816,7 +5817,7 @@ WARNING for an impl of a hook owned by an absent optional dependency.
 ### Current dependency graph
 
 ```
-Agent               → "registry", "llm", "tools", "clock"
+Agent               → "registry", "llm", "tools", "clock"; optional "config_watcher", "persistence"
 HeldContext         → "registry", "spill", "clock"; optional "agent"
 NotificationSpill   → "clock", "tools"; optional "agent", "persistence"  (kernel object, registered as "spill")
 ShellToolPlugin     → (none)
@@ -5880,7 +5881,7 @@ corvidae/
 ├── context.py            # ContextWindow, MessageType, DEFAULT_CHARS_PER_TOKEN
 ├── checks.py             # gather(), the one deadline gather (before-effect checks, before_held_compose)
 ├── held.py               # HeldContext (the held-text store), HeldSpec, Contribution, HeldBatch, BatchPlan
-├── jsonl_log.py          # JsonlLogPlugin (persist_message, on_compaction)
+├── jsonl_log.py          # JsonlLogPlugin (on_message_logged)
 ├── logging.py            # StructuredFormatter, configure_logging()
 ├── agent.py              # Agent (single-turn dispatch)
 ├── persistence.py        # PersistencePlugin (DB lifecycle, conversation init)

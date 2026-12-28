@@ -341,7 +341,7 @@ class MemoryToolsPlugin(CorvidaePlugin):
         ]
 
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         plugin = self
 
         async def search_memory(

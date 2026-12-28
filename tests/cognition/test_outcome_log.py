@@ -26,7 +26,7 @@ async def _setup(db, *, registry: ChannelRegistry | None = None):
     from corvidae.persistence import PersistencePlugin
 
     pm = create_plugin_manager()
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db = db
     pm.register(persistence, name="persistence")
     add_trace(pm)
@@ -108,7 +108,7 @@ class TestOwnRecords:
         db, path = file_db
         plugin = await _setup(db)
         await plugin.on_message_admitted(channel=CH, trace_id="t1", sender="u", text="hi")
-        await plugin.on_message_persisted(
+        await plugin.on_trace_started(
             channel=CH, trace_id="t1", rowid=7, text="hi", annotations={},
         )
         lines = read_outcomes(outcomes_file(path))
@@ -121,11 +121,11 @@ class TestOwnRecords:
     async def test_persisted_without_admission_takes_annotation_origin(self, file_db):
         db, path = file_db
         plugin = await _setup(db)
-        await plugin.on_message_persisted(
+        await plugin.on_trace_started(
             channel=CH, trace_id="hb", rowid=3, text="beat",
             annotations={"origin": "heartbeat"},
         )
-        await plugin.on_message_persisted(
+        await plugin.on_trace_started(
             channel=CH, trace_id="tk", rowid=None, text="note", annotations={},
         )
         lines = {line["trace_id"]: line for line in read_outcomes(outcomes_file(path))}
@@ -147,7 +147,7 @@ class TestOriginIndex:
         plugin = await _setup(db)
         pm = plugin.pm
         await plugin.on_message_admitted(channel=CH, trace_id="t1", sender="u", text="hi")
-        await plugin.on_message_persisted(
+        await plugin.on_trace_started(
             channel=CH, trace_id="t1", rowid=1, text="hi",
             annotations={"origin": "heartbeat"},
         )

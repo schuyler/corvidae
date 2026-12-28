@@ -131,7 +131,7 @@ async def _ranged_read_file(
     pm.register(files, name="file_tools")
     await files.on_init(pm=pm, config=config)
     await collection.rebuild_registry()
-    return _tool_fns(files)["read_file"], collection
+    return (await _tool_fns(files))["read_file"], collection
 
 
 class TestReadFileRange:
@@ -143,11 +143,11 @@ class TestReadFileRange:
         assert await fn(str(f)) == "file contents here"
         assert await fn(str(f), offset=None, length=None) == "file contents here"
 
-    def test_schema_exposes_nullable_offset_and_length(self):
+    async def test_schema_exposes_nullable_offset_and_length(self):
         """R1: the schema lists offset and length as nullable integers."""
         from corvidae.tool import Tool
         registry: list = []
-        FileToolsPlugin(None).register_tools(tool_registry=registry)
+        await FileToolsPlugin(None).on_register_tools(tool_registry=registry)
         tool = next(t for t in registry if isinstance(t, Tool) and t.name == "read_file")
         props = tool.schema["function"]["parameters"]["properties"]
         # A parameter with a default is optional, so the schema says so (#1161).
@@ -259,10 +259,10 @@ _LINE_HEADER = re.compile(
 
 
 class TestReadFileLines:
-    def test_schema_exposes_nullable_start_line_and_end_line(self):
+    async def test_schema_exposes_nullable_start_line_and_end_line(self):
         from corvidae.tool import Tool
         registry: list = []
-        FileToolsPlugin(None).register_tools(tool_registry=registry)
+        await FileToolsPlugin(None).on_register_tools(tool_registry=registry)
         tool = next(t for t in registry if isinstance(t, Tool) and t.name == "read_file")
         props = tool.schema["function"]["parameters"]["properties"]
         # A parameter with a default is optional, so the schema says so (#1161).
@@ -361,11 +361,11 @@ class TestReadFileLines:
 # ---------------------------------------------------------------------------
 
 
-def test_read_file_and_shell_declare_spill_reading():
+async def test_read_file_and_shell_declare_spill_reading():
     """The read_file and shell tools declare, statically, that they read spill files."""
     from corvidae.tool import declares_spill_reader
 
-    fns = _tool_fns(FileToolsPlugin(None)) | _tool_fns(ShellToolPlugin(None))
+    fns = (await _tool_fns(FileToolsPlugin(None))) | (await _tool_fns(ShellToolPlugin(None)))
     assert declares_spill_reader(fns["read_file"])
     assert declares_spill_reader(fns["shell"])
 
@@ -624,13 +624,13 @@ async def test_dispatched_read_file_is_sized_to_the_calling_channel(tmp_path):
     assert 5_000 <= len(result.content) <= 5_760
 
 
-def test_read_file_schema_has_no_ctx_and_keeps_its_parameters():
+async def test_read_file_schema_has_no_ctx_and_keeps_its_parameters():
     """R6: the schema does not expose _ctx and the parameter list is unchanged."""
     from corvidae.tool import Tool
 
     # Register the tools and find read_file.
     registry: list = []
-    FileToolsPlugin(None).register_tools(tool_registry=registry)
+    await FileToolsPlugin(None).on_register_tools(tool_registry=registry)
     tool = next(t for t in registry if isinstance(t, Tool) and t.name == "read_file")
     # The exposed parameters are exactly the original five.
     props = tool.schema["function"]["parameters"]["properties"]
@@ -1174,10 +1174,10 @@ class TestWebFetchErrorContext:
 # ---------------------------------------------------------------------------
 
 
-def _tool_fns(plugin) -> dict:
+async def _tool_fns(plugin) -> dict:
     """Map tool name -> callable for everything the plugin registers."""
     reg: list = []
-    plugin.register_tools(tool_registry=reg)
+    await plugin.on_register_tools(tool_registry=reg)
     return {t.name: t.fn for t in reg}
 
 
@@ -1191,7 +1191,7 @@ async def test_shell_and_web_fetch_declare_live_own_timeout():
     await shell_plugin.on_init(pm=MagicMock(), config=config)
     await web_plugin.on_init(pm=MagicMock(), config=config)
     try:
-        fns = _tool_fns(shell_plugin) | _tool_fns(web_plugin)
+        fns = (await _tool_fns(shell_plugin)) | (await _tool_fns(web_plugin))
         assert resolve_own_timeout(fns["shell"]) == 7
         assert resolve_own_timeout(fns["web_fetch"]) == 9
 
@@ -1228,7 +1228,7 @@ async def test_shell_cancelled_by_call_timeout_kills_process(tmp_path):
 
     plugin = ShellToolPlugin(None)
     await plugin.on_init(pm=MagicMock(), config={"tools": {"shell_timeout": 30}})
-    shell_fn = _tool_fns(plugin)["shell"]
+    shell_fn = (await _tool_fns(plugin))["shell"]
 
     pidfile = tmp_path / "pid"
     marker = tmp_path / "marker"
@@ -1300,11 +1300,11 @@ def test_declares_untrusted_output_is_true_only_for_the_literal_true():
     assert declares_untrusted_output(fn) is True
 
 
-def test_read_file_web_fetch_and_web_search_declare_untrusted_output():
+async def test_read_file_web_fetch_and_web_search_declare_untrusted_output():
     """R5/R6: the built-in tools that return outside text declare it."""
     from corvidae.tool import declares_untrusted_output
 
-    fns = _tool_fns(FileToolsPlugin(None)) | _tool_fns(WebToolsPlugin(None))
+    fns = (await _tool_fns(FileToolsPlugin(None))) | (await _tool_fns(WebToolsPlugin(None)))
     for name in ("read_file", "web_fetch", "web_search"):
         assert declares_untrusted_output(fns[name]), f"{name} must declare returns_untrusted"
 

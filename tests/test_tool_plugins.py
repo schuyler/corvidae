@@ -25,10 +25,10 @@ _COGNITION_DISABLED = [
 ]
 
 
-def _tool_names(plugin) -> set[str]:
-    """Names of the tools a plugin's register_tools adds."""
+async def _tool_names(plugin) -> set[str]:
+    """Names of the tools a plugin's on_register_tools adds."""
     registry: list = []
-    plugin.register_tools(tool_registry=registry)
+    await plugin.on_register_tools(tool_registry=registry)
     return {item.name if isinstance(item, Tool) else item.__name__ for item in registry}
 
 
@@ -53,13 +53,13 @@ def _plugins():
     ],
     ids=["shell", "file", "web"],
 )
-def test_each_plugin_registers_exactly_its_tools(index: int, expected: set[str]) -> None:
+async def test_each_plugin_registers_exactly_its_tools(index: int, expected: set[str]) -> None:
     """Each plugin registers its own tools and no others (R1).
 
     task_pipeline rides with shell: PRD §3.5.3 makes them one capability.
     """
     plugin_cls = _plugins()[index]
-    assert _tool_names(plugin_cls()) == expected
+    assert (await _tool_names(plugin_cls())) == expected
 
 
 # ---------------------------------------------------------------------------

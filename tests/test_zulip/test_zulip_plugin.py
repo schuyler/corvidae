@@ -1540,10 +1540,10 @@ class TestOutbound:
             await stop(h)
 
     async def test_send_hook_only_delivers_for_owned_channels(self):
-        """The base-class send hook drops events for other transports."""
+        """The base-class on_send hook drops events for other transports."""
         h = await _start()
         try:
-            await h.plugin.send(
+            await h.plugin.on_send(
                 channel=Channel(transport="irc", scope="#lex"),
                 event=OutboundMessage(text="not mine", latency_ms=None),
             )

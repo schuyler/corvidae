@@ -63,7 +63,7 @@ async def _start_daemon_plugins(state_dir: Path):
     install_kernel_clock(pm)
     add_kernel_registry(pm)
     await add_kernel_held(pm)
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     pm.register(persistence, name="persistence")
     llm = LLMPlugin()
     pm.register(llm, name="llm")

@@ -452,7 +452,7 @@ async def test_pre_363_usage_log_gains_lease_key_on_start(tmp_path) -> None:
         await db.commit()
 
         pm = create_plugin_manager()
-        persistence = PersistencePlugin()
+        persistence = PersistencePlugin(pm)
         persistence.db, persistence.writer = await attach_store(db)
         pm.register(persistence, name="persistence")
         usage_log = UsageLogPlugin(pm)
@@ -593,8 +593,8 @@ async def install_spawn_tools(stack: Stack) -> None:
     await fork.on_start(config={})
     # Collect the tools the plugins declare, as the daemon does.
     declared: list = []
-    subagent.register_tools(tool_registry=declared)
-    fork.register_tools(tool_registry=declared)
+    await subagent.on_register_tools(tool_registry=declared)
+    await fork.on_register_tools(tool_registry=declared)
     for tool in declared:
         registry.add(tool)
     stack.plugin._tools = registry.as_dict()

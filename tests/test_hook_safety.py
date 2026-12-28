@@ -42,7 +42,7 @@ class RaisingPlugin(TransportPlugin):
 
     It is also a transport for the "test" channels, so naming
     ``"send_message"`` makes the transport's delivery raise (the exception
-    propagates out of ``TransportPlugin.send``).
+    propagates out of ``TransportPlugin.on_send``).
 
     Registered by tests to inject a failure into a specific hook call.
     Each hookimpl is marked with ``trylast=True`` so it runs after the
@@ -159,19 +159,10 @@ class TestOnAgentResponseHookSafety:
 
 
 class TestSendMessageNormalPathHookSafety:
-    """send_message raising on the normal response path must be caught.
+    """send_message raising on the normal response path is logged by the
+    dispatcher, and the queue consumer keeps running."""
 
-    The user won't receive the response, but the queue consumer must keep running.
-
-    Expected behavior (not yet implemented):
-      - An ERROR is logged (user lost their response)
-      - The queue consumer does not crash
-
-    Current behavior (causing test to FAIL):
-      - The exception propagates and crashes the SerialQueue consumer.
-    """
-
-    async def test_send_message_raise_is_caught_with_error_log(self, caplog):
+    async def test_send_message_raise_is_logged_and_the_queue_survives(self, caplog):
         plugin, channel, db = await build_plugin_and_channel(mock_send=False, mock_on_agent_response=False)
         try:
             pm = plugin.pm
@@ -187,7 +178,7 @@ class TestSendMessageNormalPathHookSafety:
             plugin._client = mock_client
             plugin._mark_started()
 
-            with caplog.at_level(logging.ERROR, logger="corvidae.agent"):
+            with caplog.at_level(logging.WARNING, logger="corvidae.plugin_manager"):
                 await plugin.on_message(channel=channel, sender="user", text="hi", trace_id=mint_trace_id())
                 await drain(plugin, channel)
 
@@ -196,14 +187,11 @@ class TestSendMessageNormalPathHookSafety:
                 "Expected send_message to be called at least once"
             )
 
-            # An ERROR must be logged (not just a warning — the user lost their response)
-            error_records = [
-                r for r in caplog.records
-                if r.levelno >= logging.ERROR
-            ]
-            assert error_records, (
-                "Expected an ERROR log when send_message raises on the normal response path"
-            )
+            warnings = [r.getMessage() for r in caplog.records]
+            assert (
+                "hook on_send: the implementation in plugin 'raising' raised; skipped"
+                in warnings
+            ), warnings
 
             # The queue consumer must still be alive: a second message must be processed
             mock_client.chat = AsyncMock(

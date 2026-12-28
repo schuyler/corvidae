@@ -122,7 +122,7 @@ class MemoryPlugin(CorvidaePlugin):
 
 `CONTEXT` entries are never summarized — `CompactionPlugin` only summarizes `MESSAGE` entries — but a CONTEXT row in the range a compaction drops leaves the window with it.
 
-Each message injected during `before_agent_turn` is individually persisted by `Agent` via `persist_message`, in a loop that runs after the hook completes (`Agent._process_queue_item_attributed`).
+Each message injected during `before_agent_turn` is individually written to the log by `Agent` (when the persistence plugin is loaded), in a loop that runs after the hook completes (`Agent._process_queue_item_attributed`).
 
 ### Avoiding duplicate injections
 
@@ -147,12 +147,12 @@ The full sequence for processing a queue item (`agent.py:_process_queue_item`):
 
 1. **Lazy-init conversation** — on first message, resolve config, build the system prompt from the identity and the channel's register (`resolve_system_prompt()`, `resolve_agent_register_prompt` hook), restore persisted history via the `resolve_conversation` hook (the return value is assigned directly to `conv.messages`).
 2. **Append user message** — add to `conv.messages` as `MessageType.MESSAGE`.
-3. **Persist** — fire `persist_message` hook for the user message.
+3. **Persist** — write the user message to the log (`PersistencePlugin.log_message`), when the persistence plugin is loaded.
 4. **Compact if needed** — fire `resolve_agent_compaction` hook. `CompactionPlugin` summarizes old messages if the token budget is near full (runs `trylast=True`, returns `True` to stop the chain). A `tryfirst` handler may return None, which lets `CompactionPlugin` still run after it.
-5. **Inject context** — fire `before_agent_turn` hook; plugins append `CONTEXT` entries. The held-text store is one of them: it gathers `before_held_compose` under the channel's check allowance, frames what plugins contribute (and anything held for this turn) and appends it as `CONTEXT`, unless a tool call is outstanding on the channel. Each entry added during the hook is then individually persisted via `persist_message`, in window order.
+5. **Inject context** — fire `before_agent_turn` hook; plugins append `CONTEXT` entries. The held-text store is one of them: it gathers `before_held_compose` under the channel's check allowance, frames what plugins contribute (and anything held for this turn) and appends it as `CONTEXT`, unless a tool call is outstanding on the channel. Each entry added during the hook is then individually written to the log, in window order.
 6. **Build prompt** — call `conv.build_prompt()` to produce the final message list.
 7. **Call LLM** — send `[system, ...history, ...injected context]` plus tool schemas.
-8. **Append assistant response** — add to `conv.messages`, fire `persist_message`.
+8. **Append assistant response** — add to `conv.messages`, write it to the log.
 9. **Dispatch** — handle tool calls (re-enters the pipeline) or send text response to the channel.
 
 ---

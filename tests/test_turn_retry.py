@@ -183,7 +183,7 @@ async def test_model_not_loaded_is_retried():
 
 
 async def test_retry_keeps_trace_and_does_not_refire_persisted():
-    """R5: same trace id, on_message_persisted and before_agent_turn fire once."""
+    """R5: same trace id, on_trace_started and before_agent_turn fire once."""
     plugin, channel, db, clock = await _setup(
         [_conn_error(), _make_text_response("real reply")]
     )
@@ -194,7 +194,7 @@ async def test_retry_keeps_trace_and_does_not_refire_persisted():
         """Records how often the once-per-exchange hooks fire."""
 
         @hookimpl
-        async def on_message_persisted(self, channel, trace_id, rowid, text, annotations):
+        async def on_trace_started(self, channel, trace_id, rowid, text, annotations):
             persisted.append(trace_id)
 
         @hookimpl

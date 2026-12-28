@@ -94,24 +94,24 @@ async def _make_started_plugin(config=None) -> SubagentPlugin:
 
 
 class TestToolRegistration:
-    async def test_register_tools_adds_subagent_tool(self):
-        """After register_tools is called, the tool registry contains 'subagent'."""
+    async def test_on_register_tools_adds_subagent_tool(self):
+        """After on_register_tools is called, the tool registry contains 'subagent'."""
         pm = create_plugin_manager()
         plugin = SubagentPlugin(pm)
-        # Simulate the register_tools hook with a plain list (as hookspec specifies)
+        # Simulate the on_register_tools hook with a plain list (as hookspec specifies)
         tool_list = []
-        plugin.register_tools(tool_registry=tool_list)
+        await plugin.on_register_tools(tool_registry=tool_list)
 
         tool_names = [t.name for t in tool_list]
         assert "subagent" in tool_names
 
-    async def test_register_tools_schema_includes_instructions_and_description(self):
+    async def test_on_register_tools_schema_includes_instructions_and_description(self):
         """The subagent tool schema includes 'instructions' and 'description'
         parameters and omits '_ctx'."""
         pm = create_plugin_manager()
         plugin = SubagentPlugin(pm)
         tool_list = []
-        plugin.register_tools(tool_registry=tool_list)
+        await plugin.on_register_tools(tool_registry=tool_list)
 
         subagent_tool = next(t for t in tool_list if t.name == "subagent")
         schema = subagent_tool.schema
@@ -121,12 +121,12 @@ class TestToolRegistration:
         assert "description" in properties, "schema must include 'description'"
         assert "_ctx" not in properties, "schema must omit '_ctx'"
 
-    async def test_register_tools_appends_tool_instances(self):
-        """register_tools appends Tool instances (not bare callables) to the list."""
+    async def test_on_register_tools_appends_tool_instances(self):
+        """on_register_tools appends Tool instances (not bare callables) to the list."""
         pm = create_plugin_manager()
         plugin = SubagentPlugin(pm)
         tool_list = []
-        plugin.register_tools(tool_registry=tool_list)
+        await plugin.on_register_tools(tool_registry=tool_list)
 
         assert len(tool_list) >= 1
         for item in tool_list:

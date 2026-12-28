@@ -49,7 +49,7 @@ from corvidae.channel import Channel, ChannelRegistry
 from corvidae.context import MessageType, unsent_marker_emission
 from corvidae.persistence import PersistencePlugin, decode_message_row, parse_message_type
 from corvidae.trace import mint_trace_id
-from corvidae.hooks import TransportPlugin, final_was_unsent, get_dependency, hookimpl, hookspec
+from corvidae.hooks import TransportPlugin, TurnOutcome, final_was_unsent, get_dependency, hookimpl, hookspec
 from corvidae.outbound import (
     OutboundMessage,
     OutboundProgress,
@@ -1269,8 +1269,10 @@ class WebPlugin(TransportPlugin):
             self._turn_over(channel)
 
     @hookimpl
-    async def on_turn_ended_without_final(self, channel: Channel) -> None:
-        if not self.owns(channel):
+    async def on_turn_ended(
+        self, channel: Channel, trace_id: str | None, outcome: TurnOutcome
+    ) -> None:
+        if outcome != "nothing" or not self.owns(channel):
             return
         self._turn_over(channel)
 
@@ -1327,7 +1329,7 @@ class WebPlugin(TransportPlugin):
                                      "text": text, "id": entry.id if entry else None})
 
     @hookimpl
-    async def on_message_persisted(
+    async def on_trace_started(
         self, channel: Channel, trace_id: str, rowid: int | None, text: str, annotations: dict
     ) -> None:
         if not self.owns(channel):

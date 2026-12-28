@@ -53,7 +53,7 @@ async def make(config: dict, root: Path, tmp_path: Path) -> SimpleNamespace:
     db = await aiosqlite.connect(":memory:")
     await init_db(db)
     pm = create_plugin_manager()
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db = db
     pm.register(persistence, name="persistence")
     # Kernel clock MarkdownRecallPlugin.on_start resolves.
@@ -199,7 +199,7 @@ async def test_unconfigured_source_is_inert_in_before_compose(tmp_path):
     db = await aiosqlite.connect(":memory:")
     await init_db(db)
     pm = create_plugin_manager()
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db = db
     pm.register(persistence, name="persistence")
     # Kernel clock MarkdownRecallPlugin.on_start resolves.

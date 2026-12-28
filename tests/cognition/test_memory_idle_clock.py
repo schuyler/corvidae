@@ -1,7 +1,7 @@
 """Memory's idle consolidation and retention: on_idle and the kernel clock.
 
 The tests call ``memory.on_idle()`` as the loop's tick would and drive a
-FakeClock; nothing sleeps real time. Rows written through persist_message
+FakeClock; nothing sleeps real time. Rows written through log_message
 carry ``time.time()``, so tests that gate on a row's age stamp it relative
 to the fake clock with ``Env.stamp``. After each step the tests await
 ``memory.wait_for_background_tasks()``, because ``advance`` only waits for
@@ -109,7 +109,7 @@ class Env:
         channel = channel or self.channel
         rowids = []
         for role, text in [("user", "old talk"), ("assistant", "old reply")]:
-            rowids.append(await self.persistence.persist_message(
+            rowids.append(await self.persistence.log_message(
                 channel=channel,
                 message={"role": role, "content": text},
                 message_type=MessageType.MESSAGE,
@@ -174,7 +174,7 @@ async def make_env(retention_runs):
             db = await aiosqlite.connect(fresh_session_db_path(), isolation_level=None)
             await init_db(db)
             pm = create_plugin_manager()
-            persistence = PersistencePlugin()
+            persistence = PersistencePlugin(pm)
             persistence.db, persistence.writer = await attach_store(db)
             pm.register(persistence, name="persistence")
             channel = Channel(transport="irc", scope="#test")
@@ -458,7 +458,7 @@ async def test_retention_write_failure_retries_at_bounded_rate(
     db = await aiosqlite.connect(fresh_session_db_path(), isolation_level=None)
     await init_db(db)
     pm = create_plugin_manager()
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db, persistence.writer = await attach_store(db)
     pm.register(persistence, name="persistence")
     caplog.set_level(logging.WARNING)
@@ -514,7 +514,7 @@ async def test_retention_arm_before_db_opens_logs_one_plain_warning(
     db = await aiosqlite.connect(fresh_session_db_path(), isolation_level=None)
     await init_db(db)
     pm = create_plugin_manager()
-    persistence = PersistencePlugin()  # DB not open yet, as at boot
+    persistence = PersistencePlugin(pm)  # DB not open yet, as at boot
     pm.register(persistence, name="persistence")
     channel = Channel(transport="irc", scope="#test")
 

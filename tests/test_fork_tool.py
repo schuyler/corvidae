@@ -84,18 +84,18 @@ async def _make_started_plugin(config=None) -> ForkToolPlugin:
 
 
 class TestToolRegistration:
-    async def test_register_tools_adds_fork_tool(self):
+    async def test_on_register_tools_adds_fork_tool(self):
         pm = create_plugin_manager()
         plugin = ForkToolPlugin(pm)
         tool_list = []
-        plugin.register_tools(tool_registry=tool_list)
+        await plugin.on_register_tools(tool_registry=tool_list)
         assert [t.name for t in tool_list] == ["fork_self"]
 
-    async def test_register_tools_appends_tool_instances(self):
+    async def test_on_register_tools_appends_tool_instances(self):
         pm = create_plugin_manager()
         plugin = ForkToolPlugin(pm)
         tool_list = []
-        plugin.register_tools(tool_registry=tool_list)
+        await plugin.on_register_tools(tool_registry=tool_list)
         assert len(tool_list) >= 1
         for item in tool_list:
             assert isinstance(item, Tool)

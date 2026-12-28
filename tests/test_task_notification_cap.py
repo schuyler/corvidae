@@ -54,7 +54,7 @@ class Readers:
     """A tool plugin whose one tool declares it reads spill files."""
 
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         async def read_file(path: str) -> str:
             """Stub tool."""
             return ""

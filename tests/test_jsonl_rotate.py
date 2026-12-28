@@ -95,7 +95,7 @@ async def test_both_sinks_rotate(tmp_path):
         await plugin.on_start(config=config)
     channel = type("Ch", (), {"id": "cli:default"})()
     for i in range(10):
-        await transcript.persist_message(channel, {"role": "user", "content": f"hello {i}"}, MessageType.MESSAGE)
+        await transcript.on_message_logged(channel, {"role": "user", "content": f"hello {i}"}, MessageType.MESSAGE)
         await metrics.on_metrics(name="llm.latency_ms", value=float(i), tags={})
     await transcript.on_stop()
     await metrics.on_stop()

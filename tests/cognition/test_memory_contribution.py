@@ -73,7 +73,7 @@ async def build_env(config: dict | None = None, *, with_spy_funnel: bool = False
     await init_db(db)
     pm = create_plugin_manager()
     install_kernel_clock(pm)
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db, persistence.writer = await attach_store(db)
     pm.register(persistence, name="persistence")
     recorder = add_trace(pm, TraceRecorder())

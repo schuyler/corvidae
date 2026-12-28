@@ -145,7 +145,7 @@ class TestUsageLogPlugin:
         from corvidae.persistence import PersistencePlugin
 
         pm = create_plugin_manager()
-        persistence = PersistencePlugin()
+        persistence = PersistencePlugin(pm)
         persistence.db, persistence.writer = await attach_store(db)
         pm.register(persistence, name="persistence")
         plugin = UsageLogPlugin()

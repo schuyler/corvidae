@@ -562,7 +562,7 @@ async def _appraise(tmp_path, reply, offer=OFFER, fork_prompt="Score it."):
     if offer is not None:
         # A peer offers the lenses at the idle trigger (on_appraisal_prompts).
         _wire(env, PeerSpy({"idle": offer}))
-    await env.appraisal.on_message_persisted(
+    await env.appraisal.on_trace_started(
         channel=env.channel, trace_id="k", rowid=41, text="is it Friday?", annotations={})
     # The reply row stage 2 cuts its fork at (#341).
     env.appraisal._record_reply(env.channel, "k")

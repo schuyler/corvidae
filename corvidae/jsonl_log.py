@@ -1,8 +1,8 @@
 """JSONL conversation log plugin.
 
 Writes an append-only JSONL log alongside the SQLite conversation store.
-Each conversation event (message append, compaction summary) is written as
-a single JSON line to a per-channel file.
+Each message written to the conversation log (compaction summaries included)
+is written as a single JSON line to a per-channel file.
 
 Config:
     daemon:
@@ -24,8 +24,8 @@ logger = logging.getLogger(__name__)
 class JsonlLogPlugin(CorvidaePlugin):
     """Plugin that writes conversation events to per-channel JSONL files.
 
-    Implements persist_message and on_compaction hookimpls. Each
-    append and compaction summary produces one JSON line in the log file
+    Implements on_message_logged: each message the conversation log wrote,
+    compaction summaries included, produces one JSON line in the log file
     for that channel.
 
     If ``jsonl_log_dir`` is not configured, the plugin is a complete no-op.
@@ -60,37 +60,15 @@ class JsonlLogPlugin(CorvidaePlugin):
         logger.info("JSONL log directory: %s", self._log_dir)
 
     @hookimpl
-    async def persist_message(self, channel, message: dict, message_type) -> None:
-        """Write a JSONL record for a conversation message event."""
+    async def on_message_logged(self, channel, message: dict, message_type) -> None:
+        """Write a JSONL record for a message written to the conversation log."""
         if self._log_dir is None:
             return
-        # Strip internal window tags if present
-        clean = {k: v for k, v in message.items() if not k.startswith("_")}
         record = {
             "ts": time.time(),
             "channel": channel.id,
             "type": str(message_type.value) if hasattr(message_type, "value") else str(message_type),
-            "message": clean,
-        }
-        await asyncio.to_thread(self._write_record, channel.id, record)
-
-    @hookimpl
-    async def on_compaction(
-        self, channel, summary_msg: dict, retain_count: int, compacted_ids: list[int]
-    ) -> None:
-        """Write a JSONL record for a compaction summary event.
-
-        compacted_ids is ignored — it exists for consolidation consumers.
-        """
-        if self._log_dir is None:
-            return
-        # Strip internal window tags if present
-        clean = {k: v for k, v in summary_msg.items() if not k.startswith("_")}
-        record = {
-            "ts": time.time(),
-            "channel": channel.id,
-            "type": "summary",
-            "message": clean,
+            "message": message,
         }
         await asyncio.to_thread(self._write_record, channel.id, record)
 

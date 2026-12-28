@@ -132,7 +132,7 @@ class TestMarkdownRecall:
         await init_db(db)
         try:
             pm = create_plugin_manager()
-            persistence = PersistencePlugin()
+            persistence = PersistencePlugin(pm)
             persistence.db = db
             pm.register(persistence, name="persistence")
             install_kernel_clock(pm)

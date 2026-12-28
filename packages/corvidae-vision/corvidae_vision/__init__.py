@@ -57,7 +57,7 @@ class VisionPlugin(CorvidaePlugin):
         ))
 
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         tool_registry.append(Tool(
             name="view_image",
             fn=self.view_image,

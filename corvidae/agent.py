@@ -40,6 +40,7 @@ from corvidae.clock import Clock, Timer
 from corvidae.llm import LLMHTTPError, is_backend_unreachable
 
 if TYPE_CHECKING:
+    from corvidae.persistence import PersistencePlugin
     from corvidae.tool_collection import ToolCollectionPlugin
 from corvidae.turn import AgentTurnResult, run_agent_turn
 from corvidae.attribution import (
@@ -76,6 +77,7 @@ from corvidae.checks import gather, resolve_check_allowance
 from corvidae.hooks import (
     CorvidaePlugin,
     Refusal,
+    TurnOutcome,
     get_dependency,
     hookimpl,
     hookspec,
@@ -204,7 +206,7 @@ class QueueItem:
             (USER items, and dequeue-minted notifications). False for
             tool-result notifications that inherited an id from a prior
             item. Tracked on the item, never re-derived, so
-            on_message_persisted firing discipline stays correct.
+            on_trace_started firing discipline stays correct.
         retry: True for the re-run of a turn whose LLM call could not reach
             the backend (#281). The item is a copy of the failed one with
             ``originating=False``; its message is already in the window and
@@ -227,11 +229,11 @@ class QueueItem:
     #: corvidae/provenance.py); never a hook argument. None only for items
     #: tests build by hand.
     metadata: ItemMetadata | None = None
-    #: Whether this item's turn produced a final, sent or unsent. Kernel-owned
-    #: and per item: an annotation would be inherited by every tool-result
-    #: notification of the cycle through the attribution contextvar, so the
-    #: later hops would never report that they ended with no final (#424).
-    final_sent: bool = False
+    #: How this item finished, reported by on_turn_ended. Kernel-owned and per
+    #: item: an annotation would be inherited by every tool-result notification
+    #: of the cycle through the attribution contextvar, so the later hops would
+    #: report an earlier hop's outcome (#424).
+    outcome: TurnOutcome = "nothing"
 
 
 #: Backoff for re-running a turn the backend could not answer (#281): the
@@ -535,7 +537,7 @@ class Agent(CorvidaePlugin):
     """
 
     depends_on = frozenset({"registry", "llm", "tools", "clock"})
-    optional_depends_on = frozenset({"config_watcher"})
+    optional_depends_on = frozenset({"config_watcher", "persistence"})
 
     def __init__(self, pm=None) -> None:
         if pm is not None:
@@ -558,6 +560,8 @@ class Agent(CorvidaePlugin):
         # Set once the no-clock fallback in _check_clock has logged.
         self._warned_no_clock = False
         self._registry: ChannelRegistry | None = None
+        # None when the persistence plugin is not loaded: nothing is logged.
+        self._persistence: "PersistencePlugin | None" = None
         # Per-call tool time bounds, copied from ToolCollectionPlugin at start.
         self._tool_call_timeouts: ToolTimeouts = DEFAULT_TOOL_TIMEOUTS
         self._chars_per_token: float = DEFAULT_CHARS_PER_TOKEN
@@ -686,6 +690,7 @@ class Agent(CorvidaePlugin):
     @hookimpl
     async def on_init(self, pm, config: dict) -> None:
         await super().on_init(pm, config)
+        self._persistence = pm.get_plugin("persistence")
         agent_config = config.get("agent", {})
         self._chars_per_token = agent_config.get("chars_per_token", DEFAULT_CHARS_PER_TOKEN)
         # Static operator-only flag (not a per-channel runtime tunable, so it
@@ -1100,7 +1105,7 @@ class Agent(CorvidaePlugin):
         """Call run_agent_turn and handle LLM errors.
 
         Returns the AgentTurnResult on success, or None on error (error message
-        already sent to the channel via the send hook, unless a
+        already sent to the channel via the on_send hook, unless a
         should_send_response gate vetoed the "error" emission). ``item``
         supplies the trace id and annotations for that gate.
         """
@@ -1196,20 +1201,13 @@ class Agent(CorvidaePlugin):
                     extra={"channel": channel.id},
                 )
                 return None
-            try:
-                await self.pm.ahook.send(
-                    channel=channel,
-                    event=OutboundMessage(
-                        text=error_msg,
-                        trace_id=item.trace_id if item is not None else None,
-                    ),
-                )
-            except Exception:
-                logger.warning(
-                    "send hook failed on error path",
-                    exc_info=True,
-                    extra={"channel": channel.id},
-                )
+            await self.pm.ahook.on_send(
+                channel=channel,
+                event=OutboundMessage(
+                    text=error_msg,
+                    trace_id=item.trace_id if item is not None else None,
+                ),
+            )
             return None
         # Any successful turn makes a pending retry of this channel redundant.
         self._cancel_turn_retry(channel.id)
@@ -1421,6 +1419,23 @@ class Agent(CorvidaePlugin):
         )
         return tool_refusal_text(tool_name, reasons)
 
+    async def _log_message(
+        self,
+        channel: Channel,
+        window_row: dict,
+        message: dict,
+        message_type: MessageType,
+    ) -> int | None:
+        """Write ``message`` to the conversation log, if persistence is loaded,
+        and stamp the log id on its window row.
+        """
+        if self._persistence is None:
+            return None
+        rowid = await self._persistence.log_message(channel, message, message_type)
+        if rowid is not None:
+            window_row["_db_id"] = rowid
+        return rowid
+
     async def _append_unsent_marker(
         self, channel: Channel, emission: str, text: str
     ) -> None:
@@ -1441,18 +1456,7 @@ class Agent(CorvidaePlugin):
         # would otherwise be what `messages[-1]` names when the id comes back,
         # and the marker's log id would land on its neighbour (#517).
         window_row = conv.messages[-1]
-        try:
-            results = await self.pm.ahook.persist_message(
-                channel=channel, message=marker, message_type=MessageType.CONTEXT,
-            )
-            rowid = resolve_single_result(results, "persist_message")
-            if rowid is not None:
-                window_row["_db_id"] = rowid
-        except Exception:
-            logger.warning(
-                "persist_message hook failed for the not-sent marker on %s",
-                channel.id, exc_info=True, extra={"channel": channel.id},
-            )
+        await self._log_message(channel, window_row, marker, MessageType.CONTEXT)
 
     async def _resolve_display_text(
         self,
@@ -1512,20 +1516,7 @@ class Agent(CorvidaePlugin):
         # `messages[-1]` names when the id comes back, and the marker's log id
         # would land on its neighbour (#517).
         window_row = conv.messages[-1]
-        try:
-            results = await self.pm.ahook.persist_message(
-                channel=channel, message=marker, message_type=MessageType.CONTEXT,
-            )
-            rowid = resolve_single_result(results, "persist_message")
-            if rowid is not None:
-                window_row["_db_id"] = rowid
-        except Exception:
-            logger.warning(
-                "persist_message hook failed for the suppressed tool calls "
-                "marker on %s",
-                channel.id, exc_info=True, extra={"channel": channel.id},
-            )
-
+        await self._log_message(channel, window_row, marker, MessageType.CONTEXT)
 
     async def _handle_response(
         self,
@@ -1564,12 +1555,9 @@ class Agent(CorvidaePlugin):
             # leaves the row alone and marks the window instead.
             if result.text:
                 if await self._gate_send(channel, result.text, "progress", item):
-                    try:
-                        await self.pm.ahook.send(
-                            channel=channel, event=OutboundProgress(text=result.text)
-                        )
-                    except Exception:
-                        logger.warning("send hook failed for progress", exc_info=True, extra={"channel": channel.id})
+                    await self.pm.ahook.on_send(
+                        channel=channel, event=OutboundProgress(text=result.text)
+                    )
                 else:
                     await self._append_unsent_marker(channel, "progress", result.text)
             tool_calls = result.tool_calls
@@ -1638,21 +1626,14 @@ class Agent(CorvidaePlugin):
         # window already carries its marker.
         if unsent:
             return
-        try:
-            await self.pm.ahook.send(
-                channel=channel,
-                event=OutboundMessage(
-                    text=display_response,
-                    latency_ms=result.latency_ms,
-                    trace_id=trace_id,
-                ),
-            )
-        except Exception:
-            logger.error(
-                "send hook failed, response not delivered",
-                exc_info=True,
-                extra={"channel": channel.id},
-            )
+        await self.pm.ahook.on_send(
+            channel=channel,
+            event=OutboundMessage(
+                text=display_response,
+                latency_ms=result.latency_ms,
+                trace_id=trace_id,
+            ),
+        )
 
     async def _process_queue_item(self, item: QueueItem) -> None:
         """Process one item from the channel queue.
@@ -1742,19 +1723,11 @@ class Agent(CorvidaePlugin):
                 reset_attribution(attribution_token)
         finally:
             # A turn that ends with no final leaves any transport-side
-            # typing indicator owed forever; tell the hooks the turn is
-            # over and nothing will answer it (#424).
-            if not item.final_sent:
-                try:
-                    await self.pm.ahook.on_turn_ended_without_final(
-                        channel=channel, trace_id=item.trace_id,
-                    )
-                except Exception:
-                    logger.warning(
-                        "on_turn_ended_without_final hook failed on channel %s "
-                        "(trace_id %s)", channel.id, item.trace_id, exc_info=True,
-                        extra={"channel": channel.id, "trace_id": item.trace_id},
-                    )
+            # typing indicator owed forever; the "nothing" outcome tells the
+            # hooks the turn is over and nothing will answer it (#424).
+            await self.pm.ahook.on_turn_ended(
+                channel=channel, trace_id=item.trace_id, outcome=item.outcome,
+            )
 
     async def _append_and_persist_message(
         self,
@@ -1768,7 +1741,7 @@ class Agent(CorvidaePlugin):
 
         Returns the seconds spent persisting, for the turn's phase timing.
         """
-        # 4. Append message to conversation log and fire persistence event.
+        # 4. Append the message to the window and write it to the log.
         # The resolved rowid attaches to the WINDOW copy: `conv.append` stores a
         # shallow copy, so the local dict would not update the window. Hold that
         # row before the await below, because anything appended while it
@@ -1780,34 +1753,20 @@ class Agent(CorvidaePlugin):
         _t_persist_start = time.monotonic()
         conv.append(conversation_message)
         window_row = conv.messages[-1]
-        rowid = None
-        try:
-            results = await self.pm.ahook.persist_message(
-                channel=channel,
-                message=conversation_message,
-                message_type=MessageType.MESSAGE,
-            )
-            rowid = resolve_single_result(results, "persist_message")
-            if rowid is not None:
-                window_row["_db_id"] = rowid
-        except Exception:
-            logger.warning(
-                "persist_message hook failed for a message on channel %s "
-                "(trace_id %s); it stays in the window but not in the log",
-                channel.id, item.trace_id, exc_info=True,
-                extra={"channel": channel.id, "trace_id": item.trace_id},
-            )
+        rowid = await self._log_message(
+            channel, window_row, conversation_message, MessageType.MESSAGE
+        )
         persist_seconds = time.monotonic() - _t_persist_start
 
-        # 4c. Fire on_message_persisted only when this item originates its
+        # 4c. Fire on_trace_started only when this item originates its
         # trace (USER items, and notification items whose id was
         # minted at dequeue). Mid-exchange tool-result rows, injected
         # CONTEXT, and assistant rows never fire it — per-row firing under
         # one id would overwrite the rowid with each successive row. Fires
-        # regardless of persistence outcome (rowid may be None).
+        # whether or not the message was written (rowid may be None).
         if item.originating and item.trace_id is not None:
             # Observe hook, as above (#1094, #1097).
-            await self.pm.ahook.on_message_persisted(
+            await self.pm.ahook.on_trace_started(
                 channel=channel, trace_id=item.trace_id,
                 rowid=rowid, text=request_text, annotations=item.annotations,
             )
@@ -1927,7 +1886,7 @@ class Agent(CorvidaePlugin):
             if not item.retry:
                 # 4 + 4c. Absorbed burst messages first, in arrival order, each
                 # under its own trace (they are USER items, so each one fires
-                # on_message_persisted); then the owner's message.
+                # on_trace_started); then the owner's message.
                 # Persist time covers every row the turn writes, burst included.
                 persist_seconds = 0.0
                 for absorbed_item in absorbed:
@@ -2004,24 +1963,14 @@ class Agent(CorvidaePlugin):
                 await self.pm.ahook.before_agent_turn(
                     channel=channel, trace_id=item.trace_id, annotations=item.annotations,
                 )
-                # Fire persist_message for any messages injected by
-                # before_agent_turn. Messages already carrying a _db_id were
-                # persisted by their producer — firing again would double-store
-                # them.
+                # Log any messages injected by before_agent_turn. Messages
+                # already carrying a _db_id were persisted by their producer —
+                # logging again would double-store them.
                 for msg in conv.messages[msg_count_before:]:
                     if isinstance(msg.get("_db_id"), int):
                         continue
                     mt = msg.get("_message_type", MessageType.MESSAGE)
-                    clean = {k: v for k, v in msg.items() if not k.startswith("_")}
-                    try:
-                        results = await self.pm.ahook.persist_message(
-                            channel=channel, message=clean, message_type=mt,
-                        )
-                        rowid = resolve_single_result(results, "persist_message")
-                        if rowid is not None:
-                            msg["_db_id"] = rowid
-                    except Exception:
-                        logger.warning("persist_message hook failed", exc_info=True)
+                    await self._log_message(channel, msg, msg, mt)
                 _phases["before_turn"] = time.monotonic() - _t_before_turn_start
 
             # 7. Build prompt and call run_agent_turn (single LLM invocation)
@@ -2091,27 +2040,19 @@ class Agent(CorvidaePlugin):
                 else:
                     unsent = not await self._gate_send(channel, display_text, "final", item)
 
-            # 8. Append assistant message and fire persistence event, attaching
-            # the resolved rowid to the window copy (same rule as step 4). A
-            # vetoed final persists as UNSENT: in the window, never sent.
-            # This turn produced a final, sent or unsent; the response
-            # hooks release the transport's typing slot on it, so the
-            # turn-end observation below must not fire too (#424).
-            item.final_sent = True
+            # 8. Append assistant message and log it, attaching the resolved
+            # rowid to the window copy (same rule as step 4). A vetoed final
+            # persists as UNSENT: in the window, never sent.
+            # The response hooks release a transport's typing slot on a final,
+            # so an item that replied or dispatched never reports "nothing"
+            # (#424).
+            item.outcome = "continues" if will_dispatch else "replied"
             message_type = MessageType.UNSENT if unsent else MessageType.MESSAGE
             conv.append(assistant_message, message_type)
             assistant_in_window = conv.messages[-1]
-            try:
-                results = await self.pm.ahook.persist_message(
-                    channel=channel,
-                    message=assistant_message,
-                    message_type=message_type,
-                )
-                rowid = resolve_single_result(results, "persist_message")
-                if rowid is not None:
-                    assistant_in_window["_db_id"] = rowid
-            except Exception:
-                logger.warning("persist_message hook failed", exc_info=True)
+            await self._log_message(
+                channel, assistant_in_window, assistant_message, message_type
+            )
 
             # 8b. Send an OutboundThinking event if the LLM produced
             # reasoning_content, unless the thinking gate vetoes it.
@@ -2124,12 +2065,9 @@ class Agent(CorvidaePlugin):
             # the whole response, so the thinking gate is not consulted.
             if reasoning_text and not unsent:
                 if await self._gate_send(channel, reasoning_text, "thinking", item):
-                    try:
-                        await self.pm.ahook.send(
-                            channel=channel, event=OutboundThinking(text=reasoning_text)
-                        )
-                    except Exception:
-                        logger.warning("send hook failed for thinking", exc_info=True, extra={"channel": channel.id})
+                    await self.pm.ahook.on_send(
+                        channel=channel, event=OutboundThinking(text=reasoning_text)
+                    )
                 else:
                     unsent_markers.append(("thinking", reasoning_text))
 
@@ -2410,18 +2348,16 @@ class Agent(CorvidaePlugin):
 
         for call in tool_calls:
             # Notify transports that a tool call has been dispatched
-            try:
-                await self.pm.ahook.send(
-                    channel=channel,
-                    event=OutboundToolStatus(
-                        tool_name=call["function"]["name"],
-                        status="dispatched",
-                        args_summary=call["function"].get("arguments", "")[:200],
-                        tool_call_id=call["id"],
-                    ),
-                )
-            except Exception:
-                logger.warning("send hook failed for tool status", exc_info=True, extra={"channel": channel.id})
+            await self.pm.ahook.on_send(
+                channel=channel,
+                event=OutboundToolStatus(
+                    tool_name=call["function"]["name"],
+                    status="dispatched",
+                    # A backend can send arguments as an object or null.
+                    args_summary=str(call["function"].get("arguments") or "")[:200],
+                    tool_call_id=call["id"],
+                ),
+            )
 
             running = asyncio.create_task(
                 self._run_call(call, channel, trace_id, annotations)
@@ -2474,18 +2410,15 @@ class Agent(CorvidaePlugin):
                         f"Error: tool '{name}' did not return a result; it may "
                         "have run, so check its effects before retrying"
                     )
-            try:
-                await self.pm.ahook.send(
-                    channel=channel,
-                    event=OutboundToolStatus(
-                        tool_name=name,
-                        status="completed",
-                        result_summary=text[:200] if text else None,
-                        tool_call_id=call_id,
-                    ),
-                )
-            except Exception:
-                logger.warning("send hook failed for tool status", exc_info=True, extra={"channel": channel.id})
+            await self.pm.ahook.on_send(
+                channel=channel,
+                event=OutboundToolStatus(
+                    tool_name=name,
+                    status="completed",
+                    result_summary=text[:200] if text else None,
+                    tool_call_id=call_id,
+                ),
+            )
             item = await self._notification_item(
                 channel, "tool", text, call_id, {"trace_id": trace_id, **annotations}
             )

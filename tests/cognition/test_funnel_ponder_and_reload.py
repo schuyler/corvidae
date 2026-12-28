@@ -95,7 +95,7 @@ class TestPonderSchema:
     async def test_schema_takes_no_arguments_and_description_states_the_bounds(self):
         env = await make()
         registry: list = []
-        env.pm.hook.register_tools(tool_registry=registry)
+        await env.pm.ahook.on_register_tools(tool_registry=registry)
         tool = next(t for t in registry if t.name == "ponder")
         assert tool.schema["function"]["parameters"].get("properties", {}) == {}
         desc = tool.schema["function"]["description"].lower()
@@ -114,7 +114,7 @@ class TestPonderBounds:
         other: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         register_held_with(env, {"test:other": [other]})
         start = time.monotonic()
-        out = await asyncio.wait_for(ponder_tool(env)(_ctx=ctx_for(env)), 1.5)
+        out = await asyncio.wait_for((await ponder_tool(env))(_ctx=ctx_for(env)), 1.5)
         assert time.monotonic() - start < 1.5
         assert "nothing is being recalled" in out.lower()
 
@@ -123,7 +123,7 @@ class TestPonderBounds:
         done: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         done.set_result(True)
         register_held_with(env, {env.channel.id: [done]})
-        out = await asyncio.wait_for(ponder_tool(env)(_ctx=ctx_for(env)), 1.0)
+        out = await asyncio.wait_for((await ponder_tool(env))(_ctx=ctx_for(env)), 1.0)
         assert "already landed" in out.lower() and "next turn" in out.lower()
 
     async def test_times_out_and_leaves_the_straggler_running(self, monkeypatch):
@@ -132,7 +132,7 @@ class TestPonderBounds:
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         register_held_with(env, {env.channel.id: [future]})
         start = time.monotonic()
-        out = await ponder_tool(env)(_ctx=ctx_for(env))
+        out = await (await ponder_tool(env))(_ctx=ctx_for(env))
         assert 0.18 <= time.monotonic() - start < 1.0
         # Names the wait and what happens to the recall; the future is untouched.
         assert "still waiting" in out.lower() and "0.2" in out and "later turn" in out.lower()
@@ -142,7 +142,7 @@ class TestPonderBounds:
         env = await make()
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         register_held_with(env, {env.channel.id: [future]})
-        task = asyncio.create_task(ponder_tool(env)(_ctx=ctx_for(env)))
+        task = asyncio.create_task((await ponder_tool(env))(_ctx=ctx_for(env)))
         await settle()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -153,5 +153,5 @@ class TestPonderBounds:
     async def test_missing_channel_context_is_an_error(self, ctx):
         env = await make()
         # None is a direct call; channel=None is what dispatch gives a sub-agent loop.
-        out = await ponder_tool(env)(_ctx=ctx)
+        out = await (await ponder_tool(env))(_ctx=ctx)
         assert out.startswith("Error:") and "channel" in out and "do not call ponder" in out

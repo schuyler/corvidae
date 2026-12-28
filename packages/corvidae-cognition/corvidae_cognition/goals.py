@@ -353,7 +353,7 @@ class GoalsPlugin(CorvidaePlugin):
         return await self.open_goals()
 
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         plugin = self
 
         async def add_goal(text: str, position: str = "append", _ctx=None) -> str:

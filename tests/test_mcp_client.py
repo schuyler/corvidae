@@ -4,7 +4,7 @@ All tests are expected to FAIL until corvidae/mcp_client.py is implemented.
 
 Design assumptions (from plans/mcp-client-plugin.md):
 - McpClientPlugin.on_start(config) is an async hookimpl.
-- McpClientPlugin.register_tools(tool_registry) is a sync hookimpl.
+- McpClientPlugin.on_register_tools(tool_registry) is an async hookimpl.
 - McpClientPlugin.on_stop() is an async hookimpl.
 - Tool naming: "{prefix}__{mcp_tool_name}" when prefix is set, else just "{mcp_tool_name}".
 - prefix defaults to the server name if tool_prefix not specified in config.
@@ -387,9 +387,9 @@ class TestOnStartUnknownTransport:
 
 
 class TestRegisterTools:
-    """register_tools extends tool_registry with cached tools."""
+    """on_register_tools extends tool_registry with cached tools."""
 
-    def test_extends_registry_with_cached_tools(self):
+    async def test_extends_registry_with_cached_tools(self):
         """Cached tools are appended to the provided tool_registry list."""
         from corvidae.tool import Tool
 
@@ -403,20 +403,20 @@ class TestRegisterTools:
         plugin._cached_tools = [fake_tool]
 
         registry = []
-        plugin.register_tools(tool_registry=registry)
+        await plugin.on_register_tools(tool_registry=registry)
 
         assert len(registry) == 1
         assert registry[0] is fake_tool
 
-    def test_empty_cached_tools_extends_nothing(self):
-        """When no servers are configured, register_tools is a no-op."""
+    async def test_empty_cached_tools_extends_nothing(self):
+        """When no servers are configured, on_register_tools is a no-op."""
         plugin = McpClientPlugin(None)
         registry = []
-        plugin.register_tools(tool_registry=registry)
+        await plugin.on_register_tools(tool_registry=registry)
         assert registry == []
 
-    def test_does_not_replace_existing_registry_items(self):
-        """register_tools extends (not replaces) an existing registry."""
+    async def test_does_not_replace_existing_registry_items(self):
+        """on_register_tools extends (not replaces) an existing registry."""
         from corvidae.tool import Tool
 
         plugin = McpClientPlugin(None)
@@ -432,7 +432,7 @@ class TestRegisterTools:
         plugin._cached_tools = [mcp_tool]
 
         registry = [existing_tool]
-        plugin.register_tools(tool_registry=registry)
+        await plugin.on_register_tools(tool_registry=registry)
 
         assert len(registry) == 2
         assert registry[0] is existing_tool
