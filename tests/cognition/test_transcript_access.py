@@ -49,7 +49,7 @@ def _hit(result: str, rid: int) -> str | None:
 
 async def _search_tool(memory_tools):
     """Return the registered search_transcripts fn, asserting it exists."""
-    fn = get_tools(memory_tools).get("search_transcripts")
+    fn = (await get_tools(memory_tools)).get("search_transcripts")
     assert fn is not None, "search_transcripts tool is not registered"
     return fn
 
@@ -202,7 +202,7 @@ class TestRecallRange:
         _memory, memory_tools, db = await build_tools_env()
         a1, _b1, a2, _b2, a3 = await self._interleaved(db)
 
-        result = await get_tools(memory_tools)["recall_raw"](
+        result = await (await get_tools(memory_tools))["recall_raw"](
             memory_id=None, channel="irc:#a", start_id=a1, end_id=a3,
         )
 
@@ -222,7 +222,7 @@ class TestRecallRange:
             msg_id_start=a1, msg_id_end=a3,
         )
 
-        result = await get_tools(memory_tools)["recall_raw"](
+        result = await (await get_tools(memory_tools))["recall_raw"](
             memory_id=None, channel="irc:#a", start_id=a1, end_id=a3,
         )
 
@@ -239,7 +239,7 @@ class TestRecallRange:
         _memory, memory_tools, db = await build_tools_env()
         a1, *_rest, a3 = await self._interleaved(db)
 
-        result = await get_tools(memory_tools)["recall_raw"](
+        result = await (await get_tools(memory_tools))["recall_raw"](
             memory_id=None, channel="irc:#zzz", start_id=a1, end_id=a3,
         )
 
@@ -255,7 +255,7 @@ class TestRecallRawForms:
     async def test_mixed_form_error(self):
         """R6: memory_id together with the range arguments is rejected."""
         _memory, memory_tools, db = await build_tools_env()
-        result = await get_tools(memory_tools)["recall_raw"](
+        result = await (await get_tools(memory_tools))["recall_raw"](
             memory_id=1, channel="irc:#a", start_id=1, end_id=2,
         )
 
@@ -270,7 +270,7 @@ class TestRecallRawForms:
     async def test_partial_range_error(self):
         """R6: channel with start_id but no end_id is rejected."""
         _memory, memory_tools, db = await build_tools_env()
-        result = await get_tools(memory_tools)["recall_raw"](
+        result = await (await get_tools(memory_tools))["recall_raw"](
             memory_id=None, channel="irc:#a", start_id=1, end_id=None,
         )
 
@@ -285,7 +285,7 @@ class TestRecallRawForms:
     async def test_no_arguments_error(self):
         """R6: a call with nothing set says it got no arguments."""
         _memory, memory_tools, db = await build_tools_env()
-        result = await get_tools(memory_tools)["recall_raw"]()
+        result = await (await get_tools(memory_tools))["recall_raw"]()
 
         assert result.startswith("Error: recall_raw takes either memory_id alone"), result
         assert "channel, start_id and end_id together" in result, result
@@ -296,7 +296,7 @@ class TestRecallRawForms:
     async def test_inverted_range_error(self):
         """R6: start_id after end_id names both ids and both forms."""
         _memory, memory_tools, db = await build_tools_env()
-        result = await get_tools(memory_tools)["recall_raw"](
+        result = await (await get_tools(memory_tools))["recall_raw"](
             memory_id=None, channel="irc:#a", start_id=9, end_id=3,
         )
 
@@ -313,7 +313,7 @@ class TestFence:
     async def test_both_tools_declare_untrusted_output(self):
         """R7: declares_untrusted_output is true for search_transcripts and recall_raw."""
         _memory, memory_tools, db = await build_tools_env()
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
 
         assert "search_transcripts" in tools, "search_transcripts tool is not registered"
         assert declares_untrusted_output(tools["search_transcripts"])
@@ -510,7 +510,7 @@ class TestSchemaRetry:
         import corvidae_cognition.memory_tools as memory_tools_module
 
         memory, memory_tools, db = await build_tools_env()
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         search = await _search_tool(memory_tools)
 
         # The schema never appears; count the attempts and skip the waits.

@@ -109,7 +109,7 @@ async def make_env(tmp_path, monkeypatch):
     async def make(*, with_goals: bool) -> SimpleNamespace:
         config = {**CONFIG, "_base_dir": str(tmp_path)}
         pm = create_plugin_manager()
-        persistence = PersistencePlugin()
+        persistence = PersistencePlugin(pm)
         pm.register(persistence, name="persistence")
         pm.register(ChannelRegistry(), name="registry")
 
@@ -165,7 +165,7 @@ async def make_env(tmp_path, monkeypatch):
         cleanups.append(memory.on_stop)
 
         registry: list = []
-        pm.hook.register_tools(tool_registry=registry)
+        await pm.ahook.on_register_tools(tool_registry=registry)
         tools = {t.name: t.fn for t in registry}
         async def advance(seconds: float) -> None:
             # Time passes with no work, then the loop's tick fires on_idle.

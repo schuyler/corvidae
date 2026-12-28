@@ -56,7 +56,7 @@ async def build_memory_plugin(config: dict | None = None):
     # Kernel plugins the memory plugin resolves with get_dependency (#1180).
     add_kernel_registry(pm)
     install_kernel_clock(pm)
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db, persistence.writer = await attach_store(db)
     pm.register(persistence, name="persistence")
 
@@ -203,7 +203,7 @@ class TestEncoderMismatch:
         # Kernel plugins the memory plugin resolves with get_dependency (#1180).
         add_kernel_registry(pm)
         install_kernel_clock(pm)
-        persistence = PersistencePlugin()
+        persistence = PersistencePlugin(pm)
         persistence.db, persistence.writer = await attach_store(db)
         pm.register(persistence, name="persistence")
         llm = LLMPlugin()
@@ -279,7 +279,7 @@ class TestPrefixSupport:
         # Kernel plugins the memory plugin resolves with get_dependency (#1180).
         add_kernel_registry(pm)
         install_kernel_clock(pm)
-        persistence = PersistencePlugin()
+        persistence = PersistencePlugin(pm)
         persistence.db, persistence.writer = await attach_store(db)
         pm.register(persistence, name="persistence")
         llm = LLMPlugin()
@@ -320,7 +320,7 @@ class TestPrefixSupport:
         # Kernel plugins the memory plugin resolves with get_dependency (#1180).
         add_kernel_registry(pm)
         install_kernel_clock(pm)
-        persistence = PersistencePlugin()
+        persistence = PersistencePlugin(pm)
         persistence.db, persistence.writer = await attach_store(db)
         pm.register(persistence, name="persistence")
         llm = LLMPlugin()
@@ -362,7 +362,7 @@ class TestPrefixSupport:
         # Kernel plugins the memory plugin resolves with get_dependency (#1180).
         add_kernel_registry(pm)
         install_kernel_clock(pm)
-        persistence = PersistencePlugin()
+        persistence = PersistencePlugin(pm)
         persistence.db, persistence.writer = await attach_store(db)
         pm.register(persistence, name="persistence")
         llm = LLMPlugin()

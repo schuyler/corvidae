@@ -54,7 +54,7 @@ class _Recorder:
         self.events.append(("rejected", trace_id))
 
     @hookimpl
-    async def on_message_persisted(self, channel, trace_id, rowid, text, annotations):
+    async def on_trace_started(self, channel, trace_id, rowid, text, annotations):
         self.events.append(("persisted", trace_id))
 
 
@@ -83,7 +83,7 @@ async def agent_env():
 class TestAgentUsesCallerId:
     async def test_admit_path_uses_supplied_id(self, agent_env):
         """O1: a caller-supplied trace_id reaches should_process_message,
-        on_message_admitted and on_message_persisted unchanged."""
+        on_message_admitted and on_trace_started unchanged."""
         plugin, channel, rec = agent_env
 
         # Call through the plugin manager, as a transport does.

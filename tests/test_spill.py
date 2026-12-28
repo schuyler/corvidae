@@ -66,7 +66,7 @@ class Readers:
         self.extra = extra
 
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         fns = [declaring("read_file"), declaring("shell"), plain("write_file"), *self.extra]
         tool_registry.extend(Tool.from_function(fn) for fn in fns)
 
@@ -338,7 +338,7 @@ async def test_the_header_names_arguments_the_registered_read_file_takes(make, t
     from corvidae.tools import FileToolsPlugin
 
     registered: list = []
-    FileToolsPlugin(h.pm).register_tools(registered)
+    await FileToolsPlugin(h.pm).on_register_tools(registered)
     tools = [
         tool if isinstance(tool, Tool) else Tool.from_function(tool)
         for tool in registered
@@ -742,7 +742,7 @@ def test_a_source_cannot_imitate_header_or_fence_markup():
 
 async def persistence_on(db, *, busy_timeout_ms: int | None = None) -> PersistencePlugin:
     """A PersistencePlugin whose store is opened on the file ``db`` seeds."""
-    plugin = PersistencePlugin()
+    plugin = PersistencePlugin(create_plugin_manager())
     plugin.db, plugin.writer = await attach_store(db, busy_timeout_ms=busy_timeout_ms)
     return plugin
 

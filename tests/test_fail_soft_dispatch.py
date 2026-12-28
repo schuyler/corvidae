@@ -649,7 +649,7 @@ def test_a_sync_implementation_of_a_sync_hook_is_accepted() -> None:
 
     class Sync:
         @hookimpl
-        def register_tools(self, tool_registry):
+        def register_llm_stages(self, stages):
             return None
 
     pm = create_plugin_manager()

@@ -217,7 +217,7 @@ class OutcomeLogPlugin(CorvidaePlugin):
         await self._append(trace_id, channel.id, SOURCE, "user", {"event": "rejected"})
 
     @hookimpl
-    async def on_message_persisted(
+    async def on_trace_started(
         self, channel, trace_id: str, rowid: int | None, text: str, annotations: dict,
     ) -> None:
         # A notification-born exchange has no admission record, so its

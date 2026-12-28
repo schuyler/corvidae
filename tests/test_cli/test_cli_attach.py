@@ -82,7 +82,7 @@ async def test_attach_makes_the_cli_display_the_attached_channel():
     plugin.attach(core)
 
     with patch("sys.stdout", new_callable=io.StringIO) as fake_stdout:
-        await plugin.send(core, OutboundMessage(text="hi there"))
+        await plugin.on_send(core, OutboundMessage(text="hi there"))
 
     assert "hi there" in fake_stdout.getvalue()
 
@@ -92,7 +92,7 @@ async def test_without_attach_the_cli_ignores_a_foreign_channel():
     core = registry.get_or_create("discord", "room")
 
     with patch("sys.stdout", new_callable=io.StringIO) as fake_stdout:
-        await plugin.send(core, OutboundMessage(text="hi there"))
+        await plugin.on_send(core, OutboundMessage(text="hi there"))
 
     assert "hi there" not in fake_stdout.getvalue()
 

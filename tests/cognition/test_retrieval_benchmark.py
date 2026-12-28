@@ -79,7 +79,7 @@ async def build_benchmark_env(config=None):
     pm = create_plugin_manager()
     # Kernel clock MemoryPlugin.on_start resolves.
     install_kernel_clock(pm)
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db = db
     pm.register(persistence, name="persistence")
 

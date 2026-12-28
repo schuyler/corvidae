@@ -64,7 +64,7 @@ async def _fork_once(tmp_path, offer=None, reply=_REPLY):
         trace_id="k", channel_id=env.channel.id, source="memory", origin=None,
         record={"retrieval_top_score": 0.87, "retrieval_hit_count": 3},
     )
-    await env.appraisal.on_message_persisted(
+    await env.appraisal.on_trace_started(
         channel=env.channel, trace_id="k", rowid=41, text="what did we agree?", annotations={})
     # The reply row stage 2 cuts its fork at (#341), as on_agent_response notes it.
     env.appraisal._record_reply(env.channel, "k")
@@ -160,7 +160,7 @@ async def test_consolidation_uses_memorys_own_rating_and_stores_no_valence(tmp_p
         install_kernel_clock(pm)
         # memory's consolidation commit resolves the kernel registry (#1180).
         add_kernel_registry(pm)
-        persistence = PersistencePlugin()
+        persistence = PersistencePlugin(pm)
         persistence.db, persistence.writer = await attach_store(db)
         pm.register(persistence, name="persistence")
         # The trace protocol plugin first: outcome_log depends on it.
@@ -196,7 +196,7 @@ async def test_consolidation_uses_memorys_own_rating_and_stores_no_valence(tmp_p
         rowids = []
         for role, content in [("user", "here is the plan"),
                               ("assistant", "understood, I will do it")]:
-            rowids.append(await persistence.persist_message(
+            rowids.append(await persistence.log_message(
                 channel=channel, message={"role": role, "content": content},
                 message_type=MessageType.MESSAGE,
             ))

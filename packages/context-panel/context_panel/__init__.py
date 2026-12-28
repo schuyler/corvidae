@@ -172,7 +172,7 @@ class ContextPanelPlugin(CorvidaePlugin):
         )
 
     @hookimpl
-    async def send(self, channel: Channel, event: Outbound) -> None:
+    async def on_send(self, channel: Channel, event: Outbound) -> None:
         """Observe every channel's outbound events; buffer the live ones."""
         if not self._serving:
             return

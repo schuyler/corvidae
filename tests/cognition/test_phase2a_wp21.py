@@ -13,8 +13,8 @@ WP2.1 section, PASSED re-review #1 at HEAD bb03fa5). Covers:
      turn inherits the same key (no second exchange row); final
      on_agent_response carries originating_text.
   5. Standalone notification (no tool_call_id, no annotations key): key minted
-     at dequeue, one on_message_persisted firing, origin='task'.
-  6. Mid-exchange tool-result rows never fire on_message_persisted (count
+     at dequeue, one on_trace_started firing, origin='task'.
+  6. Mid-exchange tool-result rows never fire on_trace_started (count
      firings) — folded into test 4's assertion and a dedicated multi-tool
      count test.
   7. before_agent_turn receives (channel, trace_id, origin); retrieval
@@ -116,7 +116,7 @@ class _TurnRecorderPlugin:
 
 
 class _AdmissionRecorderPlugin:
-    """Records on_message_admitted / on_message_rejected / on_message_persisted firings."""
+    """Records on_message_admitted / on_message_rejected / on_trace_started firings."""
 
     def __init__(self):
         self.admitted: list[dict] = []
@@ -136,7 +136,7 @@ class _AdmissionRecorderPlugin:
         )
 
     @hookimpl
-    async def on_message_persisted(self, channel, trace_id, rowid, text, annotations):
+    async def on_trace_started(self, channel, trace_id, rowid, text, annotations):
         self.persisted.append(
             {
                 "channel": channel,
@@ -553,7 +553,7 @@ class TestStandaloneNotificationAndPersistedFiring:
 
         await db.close()
 
-    async def test_standalone_notification_fires_on_message_persisted_exactly_once(self):
+    async def test_standalone_notification_fires_on_trace_started_exactly_once(self):
         plugin, channel, db = await build_plugin_and_channel()
 
         recorder = _AdmissionRecorderPlugin()
@@ -601,8 +601,8 @@ class TestStandaloneNotificationAndPersistedFiring:
 
         await db.close()
 
-    async def test_mid_exchange_tool_result_rows_never_fire_on_message_persisted(self):
-        """A tool cycle with N tool results fires on_message_persisted exactly
+    async def test_mid_exchange_tool_result_rows_never_fire_on_trace_started(self):
+        """A tool cycle with N tool results fires on_trace_started exactly
         once total (on the originating USER row), never per tool-result row."""
         plugin, channel, db = await build_plugin_and_channel()
 
@@ -642,7 +642,7 @@ class TestStandaloneNotificationAndPersistedFiring:
         await drain_task_queue(plugin)
         await drain(plugin, channel)
 
-        # Exactly one on_message_persisted firing for the whole exchange,
+        # Exactly one on_trace_started firing for the whole exchange,
         # despite two tool-result notifications passing through the queue.
         assert len(recorder.persisted) == 1
 

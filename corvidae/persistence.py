@@ -1,8 +1,7 @@
 """PersistencePlugin — SQLite database lifecycle and conversation persistence.
 
-Manages the SQLite database connection. Implements resolve_conversation,
-persist_message, and on_compaction hooks for persisting conversation
-history to SQLite.
+Manages the SQLite database connection. Implements the resolve_conversation
+and on_compaction hooks, and writes the conversation log (log_message).
 
 Config:
     daemon:
@@ -26,6 +25,7 @@ from typing import TypeVar
 
 import aiosqlite
 
+from corvidae.context import MessageType
 from corvidae.hooks import CorvidaePlugin, hookimpl
 from corvidae.shutdown import parse_shutdown_timeouts
 from corvidae.session_writer import (
@@ -510,31 +510,30 @@ class PersistencePlugin(CorvidaePlugin):
         )
         return result
 
-    @hookimpl
-    async def persist_message(
-        self, channel, message: dict, message_type
+    async def log_message(
+        self, channel, message: dict, message_type: MessageType
     ) -> int | None:
-        """Persist a conversation message to SQLite and return its rowid.
+        """Write a conversation message to the log and return its rowid.
 
-        Strips every _-prefixed key from the message dict before writing to
-        the DB to avoid serializing internal metadata. This is the single
-        implementation of this hook allowed to return non-None
-        (bootstrap-mapping §4.8).
+        Strips every _-prefixed key from the message dict before writing, and
+        fires on_message_logged with the stored message once it is written.
+        Returns None, having logged why, when it could not be written.
         """
         ts = time.time()
         # Strip internal window tags (must not be written to the JSON column)
         clean = _strip_internal_keys(message)
-        payload = json.dumps(clean)
-
-        # One unit: the insert, returning its rowid.
-        def insert(cur: WriteCursor) -> int | None:
-            return cur.execute(
-                "INSERT INTO message_log (channel_id, message, timestamp, message_type) "
-                "VALUES (?, ?, ?, ?)",
-                (channel.id, payload, ts, message_type),
-            ).lastrowid
 
         try:
+            payload = json.dumps(clean)
+
+            # One unit: the insert, returning its rowid.
+            def insert(cur: WriteCursor) -> int | None:
+                return cur.execute(
+                    "INSERT INTO message_log (channel_id, message, timestamp, message_type) "
+                    "VALUES (?, ?, ?, ?)",
+                    (channel.id, payload, ts, message_type),
+                ).lastrowid
+
             rowid = await self.write(insert, owner="persistence")
         except Exception:
             # A locked, revoked or failing write must not stall the turn.
@@ -547,6 +546,10 @@ class PersistencePlugin(CorvidaePlugin):
                 extra={"channel_id": channel.id},
             )
             return None
+        await self.pm.ahook.on_message_logged(
+            channel=channel, message=clean,
+            message_type=message_type, message_id=rowid,
+        )
         return rowid
 
     @hookimpl
@@ -565,7 +568,7 @@ class PersistencePlugin(CorvidaePlugin):
         payload = json.dumps(clean)
 
         # One unit: find the boundary timestamp and insert the summary.
-        def insert(cur: WriteCursor) -> None:
+        def insert(cur: WriteCursor) -> int | None:
             if retain_count > 0:
                 rows = cur.execute(
                     "SELECT timestamp FROM message_log "
@@ -576,10 +579,14 @@ class PersistencePlugin(CorvidaePlugin):
                 summary_ts = rows[0][0] - 1e-6 if rows else time.time()
             else:
                 summary_ts = time.time()
-            cur.execute(
+            return cur.execute(
                 "INSERT INTO message_log (channel_id, message, timestamp, message_type) "
                 "VALUES (?, ?, ?, ?)",
                 (channel.id, payload, summary_ts, "summary"),
-            )
+            ).lastrowid
 
-        await self.write(insert, owner="persistence")
+        rowid = await self.write(insert, owner="persistence")
+        await self.pm.ahook.on_message_logged(
+            channel=channel, message=clean,
+            message_type=MessageType.SUMMARY, message_id=rowid,
+        )

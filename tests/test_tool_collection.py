@@ -66,8 +66,8 @@ def test_tool_collection_plugin_get_registry_returns_registry():
 async def test_tool_collection_plugin_reads_tools_max_result_chars():
     from corvidae.tool_collection import ToolCollectionPlugin
     pm = MagicMock()
-    pm.hook = MagicMock()
-    pm.hook.register_tools = MagicMock(return_value=[])
+    pm.ahook = MagicMock()
+    pm.ahook.on_register_tools = AsyncMock(return_value=[])
     plugin = ToolCollectionPlugin(pm)
     config = {"tools": {"max_result_chars": 50_000}}
     await plugin.on_init(pm=pm, config=config)
@@ -83,8 +83,8 @@ async def test_tool_collection_plugin_reads_tools_max_result_chars():
 async def test_tool_collection_plugin_falls_back_to_agent_max_tool_result_chars():
     from corvidae.tool_collection import ToolCollectionPlugin
     pm = MagicMock()
-    pm.hook = MagicMock()
-    pm.hook.register_tools = MagicMock(return_value=[])
+    pm.ahook = MagicMock()
+    pm.ahook.on_register_tools = AsyncMock(return_value=[])
     plugin = ToolCollectionPlugin(pm)
     config = {"agent": {"max_tool_result_chars": 75_000}}
     await plugin.on_init(pm=pm, config=config)
@@ -100,8 +100,8 @@ async def test_tool_collection_plugin_falls_back_to_agent_max_tool_result_chars(
 async def test_tool_collection_plugin_defaults_max_result_chars():
     from corvidae.tool_collection import ToolCollectionPlugin
     pm = MagicMock()
-    pm.hook = MagicMock()
-    pm.hook.register_tools = MagicMock(return_value=[])
+    pm.ahook = MagicMock()
+    pm.ahook.on_register_tools = AsyncMock(return_value=[])
     plugin = ToolCollectionPlugin(pm)
     config = {}
     await plugin.on_start(config=config)
@@ -109,7 +109,7 @@ async def test_tool_collection_plugin_defaults_max_result_chars():
 
 
 # ---------------------------------------------------------------------------
-# 8. on_start calls pm.hook.register_tools and builds a ToolRegistry
+# 8. on_start calls pm.ahook.on_register_tools and builds a ToolRegistry
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
@@ -124,17 +124,17 @@ async def test_tool_collection_plugin_on_start_builds_registry():
     tool = Tool.from_function(my_test_tool)
 
     pm = MagicMock()
-    pm.hook = MagicMock()
-    # Simulate pluggy collecting tools: register_tools fills the list passed as tool_registry
-    def fake_register_tools(tool_registry):
+    pm.ahook = MagicMock()
+    # Simulate pluggy collecting tools: on_register_tools fills the list passed as tool_registry
+    def fake_on_register_tools(tool_registry):
         tool_registry.append(tool)
 
-    pm.hook.register_tools = MagicMock(side_effect=fake_register_tools)
+    pm.ahook.on_register_tools = AsyncMock(side_effect=fake_on_register_tools)
 
     plugin = ToolCollectionPlugin(pm)
     await plugin.on_start(config={})
 
-    pm.hook.register_tools.assert_called_once()
+    pm.ahook.on_register_tools.assert_awaited_once()
     assert plugin.registry is not None
     assert isinstance(plugin.registry, ToolRegistry)
     assert "my_test_tool" in plugin.registry.as_dict()
@@ -147,7 +147,7 @@ async def test_tool_collection_plugin_on_start_builds_registry():
 
 
 def _fake_register_two_tools(pm):
-    """Wire pm.hook.register_tools to collect tool_a and tool_b."""
+    """Wire pm.ahook.on_register_tools to collect tool_a and tool_b."""
     from corvidae.tool import Tool
 
     async def tool_a(x: str) -> str:
@@ -158,11 +158,11 @@ def _fake_register_two_tools(pm):
         """Tool B."""
         return x
 
-    def fake_register_tools(tool_registry):
+    def fake_on_register_tools(tool_registry):
         tool_registry.append(Tool.from_function(tool_a))
         tool_registry.append(Tool.from_function(tool_b))
 
-    pm.hook.register_tools = MagicMock(side_effect=fake_register_tools)
+    pm.ahook.on_register_tools = AsyncMock(side_effect=fake_on_register_tools)
 
 
 @pytest.mark.asyncio
@@ -173,7 +173,7 @@ async def test_tools_disabled_filters_named_tools():
     from corvidae.tool_collection import ToolCollectionPlugin
 
     pm = MagicMock()
-    pm.hook = MagicMock()
+    pm.ahook = MagicMock()
     _fake_register_two_tools(pm)
 
     plugin = ToolCollectionPlugin(pm)
@@ -194,7 +194,7 @@ async def test_tools_disabled_logs_dropped_count_at_info(caplog):
     from corvidae.tool_collection import ToolCollectionPlugin
 
     pm = MagicMock()
-    pm.hook = MagicMock()
+    pm.ahook = MagicMock()
     _fake_register_two_tools(pm)
 
     plugin = ToolCollectionPlugin(pm)
@@ -217,7 +217,7 @@ async def test_tools_disabled_absent_key_is_noop():
     from corvidae.tool_collection import ToolCollectionPlugin
 
     pm = MagicMock()
-    pm.hook = MagicMock()
+    pm.ahook = MagicMock()
     _fake_register_two_tools(pm)
 
     plugin = ToolCollectionPlugin(pm)
@@ -236,7 +236,7 @@ async def test_tools_disabled_absent_key_is_noop():
 
 
 async def _generation_plugin(tool_fns: list):
-    """A started ToolCollectionPlugin whose register_tools yields the live
+    """A started ToolCollectionPlugin whose on_register_tools yields the live
     contents of ``tool_fns``; mutate the list, then ``rebuild_registry``."""
     from corvidae.hooks import create_plugin_manager, hookimpl
     from corvidae.tool_collection import ToolCollectionPlugin
@@ -245,7 +245,7 @@ async def _generation_plugin(tool_fns: list):
 
     class Source:
         @hookimpl
-        def register_tools(self, tool_registry):
+        async def on_register_tools(self, tool_registry):
             # Offer whatever the test currently has in the list.
             tool_registry.extend(tool_fns)
 
@@ -419,8 +419,8 @@ async def test_unknown_timeouts_entry_warns_and_is_kept(caplog):
         return x
 
     pm = MagicMock()
-    pm.hook = MagicMock()
-    pm.hook.register_tools = MagicMock(
+    pm.ahook = MagicMock()
+    pm.ahook.on_register_tools = AsyncMock(
         side_effect=lambda tool_registry: tool_registry.append(Tool.from_function(echo))
     )
 

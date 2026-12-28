@@ -93,7 +93,7 @@ class RuntimeSettingsPlugin(CorvidaePlugin):
         logger.debug("on_config_watcher_reloaded: blocklist reset and re-applied")
 
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         plugin = self
 
         async def set_settings(settings: dict, _ctx) -> str:

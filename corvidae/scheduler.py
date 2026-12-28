@@ -1270,7 +1270,7 @@ class SchedulerPlugin(CorvidaePlugin):
     # ------------------------------------------------------------------
 
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         """Register remind_me, list_reminders, cancel_reminder, add_job,
         update_job.
 

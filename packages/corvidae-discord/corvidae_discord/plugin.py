@@ -46,7 +46,7 @@ from corvidae.channel import (
 )
 from corvidae.channels._registers import shipped_register
 from corvidae.channels.split import split_message
-from corvidae.hooks import TransportPlugin, final_was_unsent, get_dependency, hookimpl
+from corvidae.hooks import TransportPlugin, TurnOutcome, final_was_unsent, get_dependency, hookimpl
 from corvidae.outbound import OutboundMessage, OutboundProgress
 from corvidae.trace import mint_trace_id
 
@@ -1175,10 +1175,14 @@ class DiscordPlugin(TransportPlugin):
                 logger.warning("discord: failed to deliver message: %s", exc, exc_info=True)
 
     @hookimpl
-    async def on_turn_ended_without_final(self, channel: Channel, trace_id: str | None) -> None:
-        """Release this channel's typing slots when a turn ends with no final
+    async def on_turn_ended(
+        self, channel: Channel, trace_id: str | None, outcome: TurnOutcome
+    ) -> None:
+        """Release this channel's typing slots when a turn ends with nothing
         (#424). Without this, an admitted message whose turn dies before a
         response leaves the indicator refreshing forever."""
+        if outcome != "nothing":
+            return
         self._release_all(channel)
 
     @hookimpl
@@ -1231,7 +1235,7 @@ class DiscordPlugin(TransportPlugin):
         await self._deliver(channel, event.text)
 
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         """Offer the agent a way to post a file (#521) and to start a thread
         (#593).
 

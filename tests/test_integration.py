@@ -248,8 +248,10 @@ async def _build_harness(config: dict) -> IntegrationHarness:
     install_plugin_hookspecs(pm)
     validate_dependencies(pm)
 
-    # The harness broadcasts no on_init; the spill service reads its config there.
+    # The harness broadcasts no on_init; the spill service reads its config
+    # there, and the Agent finds the persistence plugin.
     await spill.on_init(pm=pm, config=config)
+    await agent_loop.on_init(pm=pm, config=config)
     await fork_plugin.on_init(pm=pm, config=config)
 
     # Patch LLMClient so LLMPlugin.on_start() uses the mock instead of creating a real session.

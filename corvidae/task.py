@@ -452,7 +452,7 @@ class TaskPlugin(CorvidaePlugin):
             self._results_path = Path(base_dir) / results_path
 
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         plugin = self  # captured by closure
 
         async def task_status() -> str:

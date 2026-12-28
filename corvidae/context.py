@@ -4,8 +4,8 @@ Provides the ContextWindow class, MessageType enum, count_tokens function, and
 DEFAULT_CHARS_PER_TOKEN constant. Token counting uses tiktoken (cl100k_base
 encoding) when available, falling back to character-based estimation if tiktoken
 cannot be imported. This module is purely in-memory: no database access, no
-async I/O. Persistence is handled externally via the persist_message and
-on_compaction hook infrastructure.
+async I/O. Persistence is handled externally: the agent hands each message to the
+persistence plugin, which also implements on_compaction.
 
 Logging:
     - WARNING: logged once at import time if tiktoken is unavailable
@@ -426,8 +426,9 @@ class ContextWindow:
     """In-memory conversation context window.
 
     Maintains a list of tagged message dicts. All operations are synchronous
-    and purely in-memory. Persistence is handled externally by plugins that
-    implement the persist_message and on_compaction hooks.
+    and purely in-memory. Persistence is handled externally: the agent
+    hands each message to the persistence plugin, which also implements
+    on_compaction.
 
     Attributes:
         channel_id: Identifies the channel this window belongs to.

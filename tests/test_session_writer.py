@@ -20,6 +20,7 @@ import aiosqlite
 import pytest
 
 from corvidae.context import MessageType
+from corvidae.hooks import create_plugin_manager
 from corvidae.persistence import PersistencePlugin
 from corvidae.session_writer import (
     SessionWriter,
@@ -49,8 +50,8 @@ class Outcome:
 
     write_error: BaseException | None  # what the stalled ``write`` raised
     after_revoke: list[BaseException]  # what the unit's follow-up statement raised
-    row_id: int | None  # persist_message's return value
-    elapsed: float  # seconds persist_message took
+    row_id: int | None  # log_message's return value
+    elapsed: float  # seconds log_message took
 
 
 @dataclass
@@ -66,7 +67,7 @@ class Store:
 async def store(tmp_path: Path) -> AsyncIterator[Store]:
     """A real file-backed store with the injection pair set on persistence."""
     reader, writer = await open_session_store(tmp_path / "sessions.db")
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(create_plugin_manager())
     # Inject the pair the way on_start expects test code to.
     persistence.db, persistence.writer = reader, writer
     try:
@@ -90,7 +91,7 @@ async def _scratch_rows(reader: aiosqlite.Connection) -> int:
 async def _stall_and_collide(
     store: Store, stall: Callable[[WriteCursor, threading.Event], None]
 ) -> Outcome:
-    """Run a stalling unit and a concurrent kernel persist_message.
+    """Run a stalling unit and a concurrent kernel log_message.
 
     ``stall`` runs inside the unit after its INSERT; an exception it raises
     (an interrupted statement) is swallowed. The unit then tries one more
@@ -145,7 +146,7 @@ async def _stall_and_collide(
         # Bounded so a route that never revokes fails this test instead of
         # tripping pytest's whole-run timeout.
         row_id = await asyncio.wait_for(
-            store.persistence.persist_message(
+            store.persistence.log_message(
                 channel, {"role": "user", "content": "hi"}, MessageType.MESSAGE
             ),
             STALL_DEADLINE_S + MARGIN_S + 1,
@@ -190,7 +191,7 @@ async def test_r1_r2_stalled_unit_is_rolled_back_and_revoked(
 
     # R1: the caller of the stalled write is told it was revoked.
     assert isinstance(out.write_error, WriteRevoked)
-    # R1: the kernel's persist_message succeeded within deadline plus margin.
+    # R1: the kernel's log_message succeeded within deadline plus margin.
     assert isinstance(out.row_id, int)
     assert out.elapsed < STALL_DEADLINE_S + MARGIN_S
     # R2: the stalled unit's next call raised WriteRevoked rather than writing.

@@ -32,17 +32,17 @@ async def test_register_plugin_with_hookimpl():
     assert called_with == {"config": {"key": "value"}}
 
 
-def test_sync_hook_register_tools():
+async def test_on_register_tools_collects_from_a_plugin():
     tool_registry = []
 
     class MyPlugin:
         @hookimpl
-        def register_tools(self, tool_registry):
+        async def on_register_tools(self, tool_registry):
             tool_registry.append("my_tool")
 
     pm = create_plugin_manager()
     pm.register(MyPlugin())
-    pm.hook.register_tools(tool_registry=tool_registry)
+    await pm.ahook.on_register_tools(tool_registry=tool_registry)
 
     assert tool_registry == ["my_tool"]
 

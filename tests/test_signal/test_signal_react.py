@@ -158,7 +158,7 @@ class TestTargeting:
 
         # Register through the real plugin manager, as startup does.
         tools: list = []
-        h.pm.hook.register_tools(tool_registry=tools)
+        await h.pm.ahook.on_register_tools(tool_registry=tools)
         by_name = {t.__name__: t for t in tools if hasattr(t, "__name__")}
         for name in ("signal_react", "signal_unreact"):
             assert name in by_name, f"{name} not registered"
@@ -231,9 +231,9 @@ class TestRegistration:
     """R6: tools register only when the signal block configures the transport."""
 
     async def test_registered_through_the_plugin_manager_when_configured(self, h):
-        """Both tools appear in register_tools once signal is configured."""
+        """Both tools appear in on_register_tools once signal is configured."""
         tools: list = []
-        h.pm.hook.register_tools(tool_registry=tools)
+        await h.pm.ahook.on_register_tools(tool_registry=tools)
         names = {t.__name__ for t in tools if hasattr(t, "__name__")}
         assert {"signal_react", "signal_unreact"} <= names
 
@@ -243,7 +243,7 @@ class TestRegistration:
         inert = await _start_plugin(tmp_path, omit_signal_block=True, wait_connect=False)
         try:
             tools: list = []
-            inert.pm.hook.register_tools(tool_registry=tools)
+            await inert.pm.ahook.on_register_tools(tool_registry=tools)
             names = {t.__name__ for t in tools if hasattr(t, "__name__")}
             assert not names & {"signal_react", "signal_unreact"}
         finally:

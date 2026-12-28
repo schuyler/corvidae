@@ -141,7 +141,7 @@ class TestConfig:
         channel = env.registry.get("web:main")
         for event in (OutboundThinking(text="t"), OutboundProgress(text="p"),
                       OutboundToolStatus(tool_name="x", status="dispatched")):
-            await env.pm.ahook.send(channel=channel, event=event)
+            await env.pm.ahook.on_send(channel=channel, event=event)
         assert plugin._live == {}
 
     @pytest.mark.parametrize("with_web_block", [True, False])
@@ -155,7 +155,7 @@ class TestConfig:
         channel.conversation = ContextWindow(channel.id)
         await pm.ahook.on_init(pm=pm, config=config)
         await pm.ahook.on_start(config=config)
-        await pm.ahook.send(channel=channel, event=OutboundThinking(text="t"))
+        await pm.ahook.on_send(channel=channel, event=OutboundThinking(text="t"))
         await pm.ahook.on_stop()
         assert plugin._live == {}
 
@@ -527,7 +527,7 @@ class TestLive:
             OutboundToolStatus(tool_name="web_search", status="dispatched",
                                args_summary="q=cats", tool_call_id="call_1"),
         ):
-            await env.pm.ahook.send(channel=channel, event=event)
+            await env.pm.ahook.on_send(channel=channel, event=event)
         body = await poll(env, "testtx:room")
         live = body["live"]
         assert [e["kind"] for e in live] == ["thinking", "progress", "tool_status"]
@@ -544,12 +544,12 @@ class TestLive:
         env, _ = await panel_env(make_env)
         win = seed(env, numbered(3))
         channel = env.registry.get("web:main")
-        await env.pm.ahook.send(channel=channel, event=OutboundThinking(text="first"))
-        await env.pm.ahook.send(channel=channel, event=OutboundProgress(text="second"))
+        await env.pm.ahook.on_send(channel=channel, event=OutboundThinking(text="first"))
+        await env.pm.ahook.on_send(channel=channel, event=OutboundProgress(text="second"))
         assert len((await poll(env, "web:main"))["live"]) == 2
         win.append({"role": "tool", "tool_call_id": "c1", "content": "out"})
         assert (await poll(env, "web:main"))["live"] == []
-        await env.pm.ahook.send(channel=channel, event=OutboundProgress(text="later"))
+        await env.pm.ahook.on_send(channel=channel, event=OutboundProgress(text="later"))
         live = (await poll(env, "web:main"))["live"]
         assert [e["text"] for e in live] == ["later"]
 
@@ -558,7 +558,7 @@ class TestLive:
         win = seed(env, numbered(2))
         win.append({"role": "assistant", "content": "reply", "reasoning_content": "secret thought"})
         channel = env.registry.get("web:main")
-        await env.pm.ahook.send(channel=channel, event=OutboundThinking(text="secret thought"))
+        await env.pm.ahook.on_send(channel=channel, event=OutboundThinking(text="secret thought"))
         del win.messages[-1]["reasoning_content"]
         live = (await poll(env, "web:main"))["live"]
         assert [e["text"] for e in live] == ["secret thought"]
@@ -567,7 +567,7 @@ class TestLive:
         env, _ = await panel_env(make_env)
         win = seed(env, numbered(4))
         channel = env.registry.get("web:main")
-        await env.pm.ahook.send(channel=channel, event=OutboundThinking(text="old turn"))
+        await env.pm.ahook.on_send(channel=channel, event=OutboundThinking(text="old turn"))
         assert len((await poll(env, "web:main"))["live"]) == 1
         win.replace_with_summary({"role": "user", "content": "summary"}, 1)
         win.append({"role": "user", "content": "a"})

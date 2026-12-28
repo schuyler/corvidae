@@ -192,7 +192,7 @@ class TestRecallRawRoundTrip:
         ]
         assert len(found) == 1, lines_of(conv)
 
-        result = await get_tools(memory_tools)["recall_raw"](found[0])
+        result = await (await get_tools(memory_tools))["recall_raw"](found[0])
         assert "user: where's the gauge?" in result
         assert "assistant: on the north fence now" in result
         await db.close()
@@ -202,7 +202,7 @@ class TestRecallRawRoundTrip:
         description, so that line must name where memory ids appear."""
         _, memory_tools, db = await build_tools_env()
         tools = []
-        memory_tools.register_tools(tools)
+        await memory_tools.on_register_tools(tools)
         schema = next(t.schema for t in tools if t.name == "recall_raw")
         description = schema["function"]["description"]
         assert "(age, memory <id>)" in description

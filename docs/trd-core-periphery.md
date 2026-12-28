@@ -291,7 +291,7 @@ cannot leave a state no turn can leave (base §3.13.7).
 
 `Channel.record_only: bool`. While it is set, the Agent persists an
 admitted inbound message at the tail of the channel's window, fires
-`on_message_persisted`, and makes no model call. A turn already in
+`on_trace_started`, and makes no model call. A turn already in
 flight is not interrupted.
 
 ### K6. A channel can take its window's head from another (§3.5)
@@ -554,11 +554,11 @@ It is framed as data from the source channel by the kernel's prompt
 build, like any notification from another channel (§3.4.6).
 
 **Structural rules.** These act on a person's message only.
-`on_message_persisted` also fires for a notification that starts its
+`on_trace_started` also fires for a notification that starts its
 own trace (`corvidae/agent.py`), an instruction among them, so
 `periphery` records the trace id and sender of each message in
 `on_message_admitted`, which fires for admitted inbound messages, and
-acts in `on_message_persisted` only for a trace it recorded there. It
+acts in `on_trace_started` only for a trace it recorded there. It
 does nothing on a channel that is pass-through (K5). For such a message
 it escalates with reason `structural`, with no model deciding it, when
 the message has an attachment, the sender has no earlier row on the

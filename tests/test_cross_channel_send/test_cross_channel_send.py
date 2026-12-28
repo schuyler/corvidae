@@ -43,7 +43,7 @@ async def _build_harness(
         "max_turns": 3,
     }
     pm.register(registry, name="registry")
-    pm.ahook.send = AsyncMock()
+    pm.ahook.on_send = AsyncMock()
     pm.ahook.on_agent_response = AsyncMock()
 
     task_plugin = TaskPlugin()
@@ -51,7 +51,7 @@ async def _build_harness(
     await task_plugin.on_init(pm=pm, config=full_config)
     await task_plugin.on_start(config=full_config)
 
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db = db
     persistence._registry = registry
     pm.register(persistence, name="persistence")
@@ -65,6 +65,7 @@ async def _build_harness(
     pm.add_hookspecs(Agent.hookspecs)
     plugin.pm = pm
     plugin._registry = registry
+    plugin._persistence = persistence
 
     return CrossChannelSendPlugin(), registry, db, plugin
 
@@ -693,16 +694,16 @@ class TestIntegration:
             "max_turns": 3,
         }
         pm.register(registry, name="registry")
-        pm.ahook.send = AsyncMock()
+        pm.ahook.on_send = AsyncMock()
         pm.ahook.on_agent_response = AsyncMock()
-        pm.ahook.on_message_persisted = AsyncMock()
+        pm.ahook.on_trace_started = AsyncMock()
 
         task_plugin = TaskPlugin()
         pm.register(task_plugin, name="task")
         await task_plugin.on_init(pm=pm, config={})
         await task_plugin.on_start(config={})
 
-        persistence = PersistencePlugin()
+        persistence = PersistencePlugin(pm)
         persistence.db = db
         persistence._registry = registry
         pm.register(persistence, name="persistence")
@@ -716,6 +717,7 @@ class TestIntegration:
         pm.add_hookspecs(Agent.hookspecs)
         agent.pm = pm
         agent._registry = registry
+        agent._persistence = persistence
         agent._fence_key = b"k" * 32
 
         ch_a = registry.get_or_create("signal", "alice", config=ChannelConfig())
@@ -762,8 +764,8 @@ class TestIntegration:
         assert len(agent_send_msg) == 1
         assert agent_send_msg[0]["corvidae_provenance"]["origin_channel"] == ch_a.id
 
-        # on_message_persisted should have fired for B
-        assert pm.ahook.on_message_persisted.call_count >= 1
+        # on_trace_started should have fired for B
+        assert pm.ahook.on_trace_started.call_count >= 1
 
         await db.close()
 
@@ -781,7 +783,7 @@ class TestIntegration:
             "max_turns": 2,  # low limit to test exhaustion
         }
         pm.register(registry, name="registry")
-        pm.ahook.send = AsyncMock()
+        pm.ahook.on_send = AsyncMock()
         pm.ahook.on_agent_response = AsyncMock()
 
         task_plugin = TaskPlugin()
@@ -789,7 +791,7 @@ class TestIntegration:
         await task_plugin.on_init(pm=pm, config={})
         await task_plugin.on_start(config={})
 
-        persistence = PersistencePlugin()
+        persistence = PersistencePlugin(pm)
         persistence.db = db
         persistence._registry = registry
         pm.register(persistence, name="persistence")
@@ -803,6 +805,7 @@ class TestIntegration:
         pm.add_hookspecs(Agent.hookspecs)
         agent.pm = pm
         agent._registry = registry
+        agent._persistence = persistence
 
         ch_a = registry.get_or_create("signal", "alice", config=ChannelConfig())
         ch_b = registry.get_or_create("signal", "bob", config=ChannelConfig())
@@ -866,7 +869,7 @@ class TestIntegration:
             "max_turns": 3,
         }
         pm.register(registry, name="registry")
-        pm.ahook.send = AsyncMock()
+        pm.ahook.on_send = AsyncMock()
         pm.ahook.on_agent_response = AsyncMock()
 
         task_plugin = TaskPlugin()
@@ -874,7 +877,7 @@ class TestIntegration:
         await task_plugin.on_init(pm=pm, config={})
         await task_plugin.on_start(config={})
 
-        persistence = PersistencePlugin()
+        persistence = PersistencePlugin(pm)
         persistence.db = db
         persistence._registry = registry
         pm.register(persistence, name="persistence")
@@ -888,6 +891,7 @@ class TestIntegration:
         pm.add_hookspecs(Agent.hookspecs)
         agent.pm = pm
         agent._registry = registry
+        agent._persistence = persistence
 
         ch_a = registry.get_or_create("signal", "alice", config=ChannelConfig())
         ch_b = registry.get_or_create("signal", "bob", config=ChannelConfig())
@@ -1095,7 +1099,7 @@ class TestHopPropagation:
             "max_turns": 3,
         }
         pm.register(registry, name="registry")
-        pm.ahook.send = AsyncMock()
+        pm.ahook.on_send = AsyncMock()
         pm.ahook.on_agent_response = AsyncMock()
 
         task_plugin = TaskPlugin()
@@ -1103,7 +1107,7 @@ class TestHopPropagation:
         await task_plugin.on_init(pm=pm, config={})
         await task_plugin.on_start(config={})
 
-        persistence = PersistencePlugin()
+        persistence = PersistencePlugin(pm)
         persistence.db = db
         persistence._registry = registry
         pm.register(persistence, name="persistence")
@@ -1117,6 +1121,7 @@ class TestHopPropagation:
         pm.add_hookspecs(Agent.hookspecs)
         agent.pm = pm
         agent._registry = registry
+        agent._persistence = persistence
         agent._fence_key = b"k" * 32
 
         ch_a = registry.get_or_create("signal", "alice", config=ChannelConfig())
@@ -1162,7 +1167,7 @@ class TestHopPropagation:
 
     async def test_target_mints_own_trace(self):
         """B's turn has a different trace_id from A's, and
-        on_message_persisted fires for B."""
+        on_trace_started fires for B."""
         db = await aiosqlite.connect(":memory:")
         await init_db(db)
         pm = create_plugin_manager()
@@ -1174,16 +1179,16 @@ class TestHopPropagation:
             "max_turns": 3,
         }
         pm.register(registry, name="registry")
-        pm.ahook.send = AsyncMock()
+        pm.ahook.on_send = AsyncMock()
         pm.ahook.on_agent_response = AsyncMock()
-        pm.ahook.on_message_persisted = AsyncMock()
+        pm.ahook.on_trace_started = AsyncMock()
 
         task_plugin = TaskPlugin()
         pm.register(task_plugin, name="task")
         await task_plugin.on_init(pm=pm, config={})
         await task_plugin.on_start(config={})
 
-        persistence = PersistencePlugin()
+        persistence = PersistencePlugin(pm)
         persistence.db = db
         persistence._registry = registry
         pm.register(persistence, name="persistence")
@@ -1197,6 +1202,7 @@ class TestHopPropagation:
         pm.add_hookspecs(Agent.hookspecs)
         agent.pm = pm
         agent._registry = registry
+        agent._persistence = persistence
 
         ch_a = registry.get_or_create("signal", "alice", config=ChannelConfig())
         ch_b = registry.get_or_create("signal", "bob", config=ChannelConfig())
@@ -1226,8 +1232,8 @@ class TestHopPropagation:
         if ch_b.id in agent.queues:
             await agent.queues[ch_b.id].drain()
 
-        # on_message_persisted should have fired (B got a new trace)
-        assert pm.ahook.on_message_persisted.call_count >= 1
+        # on_trace_started should have fired (B got a new trace)
+        assert pm.ahook.on_trace_started.call_count >= 1
 
         await db.close()
 
@@ -1286,13 +1292,13 @@ class TestHopDoesNotPersist:
 class TestMinorCoverage:
     """Minor test coverage gaps from the review."""
 
-    async def test_register_tools(self):
+    async def test_on_register_tools(self):
         plugin, registry, db, agent = await _build_harness()
         pm = agent.pm
         await _init_plugin(plugin, pm)
 
         tools = []
-        plugin.register_tools(tools)
+        await plugin.on_register_tools(tools)
         assert len(tools) == 2
         assert tools[0].__name__ == "notify_other_channel"
         assert tools[1].__name__ == "list_channels"

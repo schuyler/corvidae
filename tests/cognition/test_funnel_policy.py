@@ -349,10 +349,10 @@ class TestConfigValidation:
         assert plan_of(plans, 0).admit == [0]
 
 
-def ponder_tool(env: Env) -> Any:
+async def ponder_tool(env: Env) -> Any:
     # The ponder callable as the tool registry receives it.
     registry: list = []
-    env.pm.hook.register_tools(tool_registry=registry)
+    await env.pm.ahook.on_register_tools(tool_registry=registry)
     by_name = {t.name: t.fn for t in registry}
     assert "ponder" in by_name, f"funnel registered {sorted(by_name)}, not ponder"
     return by_name["ponder"]
@@ -383,14 +383,14 @@ class TestPonder:
         env = await make()
         register_held_with(env, {})
         # wait_for is the "at once" bound: a wait on nothing would run to 5 s.
-        out = await asyncio.wait_for(ponder_tool(env)(_ctx=ctx_for(env)), 1.0)
+        out = await asyncio.wait_for((await ponder_tool(env))(_ctx=ctx_for(env)), 1.0)
         assert "nothing is being recalled" in out.lower()
 
     async def test_reports_landed_when_a_future_resolves_true_within_the_wait(self):
         env = await make()
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         register_held_with(env, {env.channel.id: [future]})
-        task = asyncio.create_task(ponder_tool(env)(_ctx=ctx_for(env)))
+        task = asyncio.create_task((await ponder_tool(env))(_ctx=ctx_for(env)))
         await settle()
         assert not task.done(), "ponder must wait while a future is running"
         future.set_result(True)
@@ -404,7 +404,7 @@ class TestPonder:
         loop = asyncio.get_running_loop()
         first, second = loop.create_future(), loop.create_future()
         register_held_with(env, {env.channel.id: [first, second]})
-        task = asyncio.create_task(ponder_tool(env)(_ctx=ctx_for(env)))
+        task = asyncio.create_task((await ponder_tool(env))(_ctx=ctx_for(env)))
         await settle()
         first.set_result(False)
         await settle()

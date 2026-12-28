@@ -220,7 +220,7 @@ class TestStartThread:
         h = await _start_plugin()
         try:
             tools: list = []
-            h.plugin.register_tools(tools)
+            await h.plugin.on_register_tools(tools)
             assert h.plugin.start_thread in tools
         finally:
             await h.plugin.on_stop()

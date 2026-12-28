@@ -241,7 +241,7 @@ class TestInbound:
         from unittest.mock import AsyncMock
 
         send = AsyncMock()
-        pm.ahook.send = send
+        pm.ahook.on_send = send
         plugin, counts = await _make(
             pm, monkeypatch, {"limits": {"inbound_per_channel": 1}}
         )

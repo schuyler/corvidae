@@ -72,7 +72,7 @@ class TestOnStart:
         pm = create_plugin_manager()
         registry = ChannelRegistry(AGENT_DEFAULTS)
         pm.register(registry, name="registry")
-        pm.ahook.send = AsyncMock()
+        pm.ahook.on_send = AsyncMock()
         pm.ahook.on_agent_response = AsyncMock()
 
         # Register PersistencePlugin with injected in-memory DB
@@ -115,7 +115,7 @@ class TestOnStart:
         await db.close()
 
     async def test_on_start_collects_tools(self):
-        """Register a test plugin implementing register_tools. Verify tools
+        """Register a test plugin implementing on_register_tools. Verify tools
         are collected via ToolCollectionPlugin and available on Agent."""
         async def my_test_tool(x: str) -> str:
             """A test tool."""
@@ -127,12 +127,12 @@ class TestOnStart:
 
         class ToolPlugin:
             @hookimpl
-            def register_tools(self, tool_registry):
+            async def on_register_tools(self, tool_registry):
                 tool_registry.append(my_test_tool)
 
         pm = create_plugin_manager()
         pm.register(ChannelRegistry(AGENT_DEFAULTS), name="registry")
-        pm.ahook.send = AsyncMock()
+        pm.ahook.on_send = AsyncMock()
         pm.ahook.on_agent_response = AsyncMock()
 
         tool_plugin = ToolPlugin()
@@ -173,7 +173,7 @@ class TestOnStart:
         pm = create_plugin_manager()
         registry = ChannelRegistry(AGENT_DEFAULTS)
         pm.register(registry, name="registry")
-        pm.ahook.send = AsyncMock()
+        pm.ahook.on_send = AsyncMock()
         pm.ahook.on_agent_response = AsyncMock()
 
         db, _reader, _writer = await open_test_store()
@@ -218,7 +218,7 @@ class TestOnStart:
         pm = create_plugin_manager()
         registry = ChannelRegistry(AGENT_DEFAULTS)
         pm.register(registry, name="registry")
-        pm.ahook.send = AsyncMock()
+        pm.ahook.on_send = AsyncMock()
         pm.ahook.on_agent_response = AsyncMock()
 
         db, _reader, _writer = await open_test_store()
@@ -275,7 +275,7 @@ class TestOnStart:
 
         pm = create_plugin_manager()
         pm.register(ChannelRegistry(AGENT_DEFAULTS), name="registry")
-        pm.ahook.send = AsyncMock()
+        pm.ahook.on_send = AsyncMock()
         pm.ahook.on_agent_response = AsyncMock()
 
         mock_main_client = MagicMock()
@@ -449,7 +449,7 @@ class TestOnMessagePersistenceAndLoop:
         await db.close()
 
     async def test_on_message_sends_response(self):
-        """Verify send hook and on_agent_response hook are called
+        """Verify on_send hook and on_agent_response hook are called
         with the display text."""
         plugin, channel, db = await build_plugin_and_channel()
 
@@ -860,7 +860,7 @@ class TestOnMessageCompactionAndConfig:
             "max_context_tokens": 8000,
         })
         pm.register(registry, name="registry")
-        pm.ahook.send = AsyncMock()
+        pm.ahook.on_send = AsyncMock()
         pm.ahook.on_agent_response = AsyncMock()
 
         persistence = PersistencePlugin(pm)
@@ -871,6 +871,7 @@ class TestOnMessageCompactionAndConfig:
         plugin = Agent(pm)
         pm.register(plugin, name="agent")
         plugin._registry = registry
+        plugin._persistence = persistence
 
         cfg_a = ChannelConfig(register_prompt="Channel A prompt.")
         cfg_b = ChannelConfig(register_prompt="Channel B prompt.")
@@ -921,7 +922,7 @@ class TestOnStop:
         """on_stop cancels all channel queue consumers."""
         pm = create_plugin_manager()
         pm.register(ChannelRegistry(AGENT_DEFAULTS), name="registry")
-        pm.ahook.send = AsyncMock()
+        pm.ahook.on_send = AsyncMock()
         pm.ahook.on_agent_response = AsyncMock()
 
         plugin = Agent(pm)

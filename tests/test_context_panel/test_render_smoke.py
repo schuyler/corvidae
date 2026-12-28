@@ -180,7 +180,7 @@ def fill_every_category(win: ContextWindow) -> None:
 
 
 async def send_live(env, event) -> None:
-    await env.pm.ahook.send(channel=env.registry.get(CID), event=event)
+    await env.pm.ahook.on_send(channel=env.registry.get(CID), event=event)
 
 
 @pytest.mark.timeout(60)
@@ -853,7 +853,7 @@ async def test_chat_frame_and_working_while_tab_shown_are_in_chat_after_return(m
             await wait_view_text(page, "system prompt")
 
             await seed_chat(env, CID, ["away-reply"])
-            await env.pm.ahook.send(channel=channel, event=OutboundMessage(text="away-reply"))
+            await env.pm.ahook.on_send(channel=channel, event=OutboundMessage(text="away-reply"))
             env.plugin._set_working(channel, True)
             await page.wait_for_function(
                 "() => document.getElementById('items').textContent.includes('away-reply')", timeout=3000)

@@ -881,11 +881,11 @@ class CritiquePlugin(CorvidaePlugin):
         # random.Random; never the module-level random functions.
         self._rng = random.Random()
         # Bounded map of trace id -> originating row's message_log
-        # rowid, fed by on_message_persisted: a lens forks only while that
+        # rowid, fed by on_trace_started: a lens forks only while that
         # row is still in the window (#51).
         self._originating_rowid: collections.OrderedDict[str, int] = collections.OrderedDict()
         # Bounded map of trace id -> the exchange's true originating text,
-        # fed by on_message_persisted (the opening message a lens quotes).
+        # fed by on_trace_started (the opening message a lens quotes).
         self._originating_texts: collections.OrderedDict[str, str] = collections.OrderedDict()
         # Bounded map of trace id -> (rowid of the exchange's final reply or
         # None, the channel's compaction count then): where the provenance
@@ -1285,7 +1285,7 @@ class CritiquePlugin(CorvidaePlugin):
             await self._probe.close()
 
     @hookimpl
-    async def on_message_persisted(self, channel, trace_id, rowid, text, annotations) -> None:
+    async def on_trace_started(self, channel, trace_id, rowid, text, annotations) -> None:
         """Record the exchange's originating text, and its rowid for the fork
         containment check. Unpersisted exchanges (rowid None) are never forked."""
         # The opening text a lens quotes, kept whether or not it persisted.

@@ -84,7 +84,7 @@ async def build_stack(db_path):
     # Kernel plugins the memory plugin resolves with get_dependency (#1180).
     add_kernel_registry(pm)
     install_kernel_clock(pm)
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db, persistence.writer = await attach_store(db)
     pm.register(persistence, name="persistence")
 
@@ -122,7 +122,7 @@ async def test_recall_across_restart_and_channels(tmp_path):
         ("assistant", "try a silicone-based lubricant on the track"),
         ("user", "that worked, thanks!"),
     ]:
-        rowids.append(await persistence.persist_message(
+        rowids.append(await persistence.log_message(
             channel=channel,
             message={"role": role, "content": content},
             message_type=MessageType.MESSAGE,

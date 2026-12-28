@@ -69,7 +69,7 @@ async def _setup(db, *, registry=None):
     on_start is not called, so the usage_log table is created or upgraded by the first write.
     """
     pm = create_plugin_manager()
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db, persistence.writer = await attach_store(db)
     pm.register(persistence, name="persistence")
     if registry is not None:

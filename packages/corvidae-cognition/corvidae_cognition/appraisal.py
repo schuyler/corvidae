@@ -466,7 +466,7 @@ class AppraisalPlugin(CorvidaePlugin):
         self.config: dict = {}
         # Trace-keyed LRU of originating text (the exchange's true
         # originating USER/notification text), bounded so long-running
-        # exchanges don't leak memory. Fed by on_message_persisted.
+        # exchanges don't leak memory. Fed by on_trace_started.
         self._originating_text: collections.OrderedDict[str, str] = collections.OrderedDict()
         # Same discipline for the originating row's message_log rowid: a
         # stage-2 fork runs only while that row is still in the window.
@@ -562,7 +562,7 @@ class AppraisalPlugin(CorvidaePlugin):
             )
 
     @hookimpl
-    async def on_message_persisted(self, channel, trace_id, rowid, text, annotations) -> None:
+    async def on_trace_started(self, channel, trace_id, rowid, text, annotations) -> None:
         """Record the exchange's true originating text in the bounded LRU.
 
         Fires once per originating item (user messages and

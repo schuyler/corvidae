@@ -608,7 +608,7 @@ async def test_r13_usage_log_created_before_this_change_gains_lease_wait_ms_in_p
         )
         await db.commit()
         pm = create_plugin_manager()
-        persistence = PersistencePlugin()
+        persistence = PersistencePlugin(pm)
         persistence.db, persistence.writer = await attach_store(db)
         pm.register(persistence, name="persistence")
         usage_log = UsageLogPlugin(pm)

@@ -321,7 +321,7 @@ class FunnelPlugin(CorvidaePlugin):
         return BatchPlan(index, admit, duplicate, sorted(drop))
 
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         """Give the agent ``ponder``, a bounded wait for recall already in flight."""
         # The tool is a closure so the schema builder sees a plain function; it
         # reaches the funnel's state through this reference.

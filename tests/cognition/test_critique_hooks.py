@@ -92,7 +92,7 @@ async def _drain(env):
 async def _begin(env, trace_id, text="the user asked"):
     """Record the exchange's originating message, as the
     agent does when it persists the user message."""
-    await env.plugin.on_message_persisted(
+    await env.plugin.on_trace_started(
         channel=env.channel, trace_id=trace_id, rowid=1, text=text, annotations={})
 
 
@@ -331,7 +331,7 @@ async def test_with_appraisal_the_gate_forks_nothing_and_the_hook_does(tmp_path)
 
 async def test_critique_keeps_the_originating_text_from_its_own_hook(tmp_path):
     """Item 14: critique records the originating text from its own
-    on_message_persisted: an idle lens forked after on_appraisal_idle quotes
+    on_trace_started: an idle lens forked after on_appraisal_idle quotes
     it, with an appraisal that exposes no reader (PresentAppraisal has no
     get_originating_text)."""
     env = await build_critique(tmp_path, PresentAppraisal(), chat_text=EMPTY)

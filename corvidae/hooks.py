@@ -10,7 +10,7 @@ Exports:
     AgentSpec       — hook specifications for all lifecycle, messaging,
                       and extension-point hooks
     CorvidaePlugin  — optional plugin base class (stores pm and config)
-    TransportPlugin — transport base class: the outbound ``send`` filter
+    TransportPlugin — transport base class: the outbound ``on_send`` filter
                       and dispatch to send_* methods
     create_plugin_manager()     — create and configure the PluginManager
     CorvidaePluginManager       — wraps fail-soft hookimpls at registration
@@ -30,7 +30,7 @@ import warnings
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar, TypeVar
+from typing import TYPE_CHECKING, ClassVar, Literal, TypeVar
 
 import apluggy as pluggy
 
@@ -51,6 +51,11 @@ if TYPE_CHECKING:
     from corvidae.context import MessageType
 
 T = TypeVar("T")
+
+# How a processed queue item finished (on_turn_ended): "replied" (a final reply
+# was produced, sent or not), "continues" (tool calls were dispatched and a
+# reply is still owed) or "nothing".
+TurnOutcome = Literal["replied", "continues", "nothing"]
 
 # NOTE: marker name is "corvidae", not "agent" as in design.md
 hookspec = pluggy.HookspecMarker("corvidae")
@@ -74,9 +79,7 @@ HOOK_GRAMMAR: dict[str, tuple[tuple[str, ...], dict[str, bool]]] = {
 
 # Bare imperative names: broadcast, caller-defined use of the result list.
 # Kernel-only; plugin-declared hooks must use a prefixed class.
-IMPERATIVE_HOOKS = frozenset(
-    {"send", "register_tools", "register_llm_stages", "persist_message"}
-)
+IMPERATIVE_HOOKS = frozenset({"register_llm_stages"})
 
 
 def grammar_class(name: str) -> str | None:
@@ -320,7 +323,7 @@ def resolve_single_result(results: list, hook_name: str) -> object | None:
     """Exactly-one-non-None resolution (bootstrap-mapping §4.8).
 
     For broadcast hooks where exactly one implementation is expected to
-    return a value (e.g. persist_message's rowid from persistence).
+    return a value.
     More than one non-None result is a configuration error: log it and
     use the first.
     """
@@ -756,7 +759,7 @@ def check_async_hookimpls(pm: pluggy.PluginManager) -> None:
     sibling's result. Fail-soft dispatch tolerates the non-awaitable return, but
     the refusal covers every async hook so the rule is the same everywhere.
 
-    Sync-spec hooks (``register_tools``, called through ``pm.hook``) are not
+    Sync-spec hooks (``register_llm_stages``, called through ``pm.hook``) are not
     affected: only implementations of a spec whose function is a coroutine
     function are checked. Known limit: the test is ``iscoroutinefunction``, so an
     implementation behind a plain-``def`` decorator that returns a coroutine is
@@ -855,7 +858,7 @@ class CorvidaePlugin:
 class TransportPlugin(CorvidaePlugin):
     """Base class for transports: the one outbound broadcast filter.
 
-    The ``send`` hook reaches every transport. This class implements it
+    The ``on_send`` hook reaches every transport. This class implements it
     once: it drops events for channels the transport does not own and
     dispatches the rest by type to ``send_message``, ``send_thinking``,
     ``send_tool_status`` and ``send_progress``. Those are plain methods,
@@ -894,7 +897,7 @@ class TransportPlugin(CorvidaePlugin):
         return channel.matches_transport(self.transport)
 
     @hookimpl
-    async def send(self, channel: Channel, event: Outbound) -> None:
+    async def on_send(self, channel: Channel, event: Outbound) -> None:
         """Filter, then dispatch the event to the matching send_* method."""
         # The one broadcast filter. Nothing below runs for a channel
         # another transport owns.
@@ -1026,12 +1029,13 @@ class AgentSpec:
         """
 
     @hookspec
-    async def send(self, channel: Channel, event: "Outbound") -> None:
-        """Deliver an outbound event to the transport that owns ``channel``.
+    async def on_send(self, channel: Channel, event: "Outbound") -> None:
+        """An outbound event is ready; the transport that owns ``channel``
+        delivers it.
 
-        Grammar class: bare imperative (broadcast; the caller decides what to do with the result list).
+        Grammar class: observe (broadcast; return value ignored).
 
-        Every transport receives every event. ``TransportPlugin.send``
+        Every transport receives every event. ``TransportPlugin.on_send``
         drops events for channels the transport does not own (its
         ``owns()`` check) and dispatches the rest by type to the
         transport's ``send_message``, ``send_thinking``,
@@ -1047,10 +1051,13 @@ class AgentSpec:
         """
 
     @hookspec
-    def register_tools(self, tool_registry: list) -> None:
-        """Called during startup so plugins can add tools to the agent loop.
+    async def on_register_tools(self, tool_registry: list) -> None:
+        """Add tools to the list the agent loop offers the model.
 
-        Grammar class: bare imperative (broadcast; the caller decides what to do with the result list).
+        Grammar class: observe (broadcast; return value ignored).
+
+        Fired when the tool registry is built at startup, and again each time
+        it is rebuilt.
 
         Args:
             tool_registry: A mutable list. Plugins append callable tool
@@ -1358,7 +1365,7 @@ class AgentSpec:
         """
 
     @hookspec
-    async def on_message_persisted(
+    async def on_trace_started(
         self,
         channel: Channel,
         trace_id: str,
@@ -1366,7 +1373,7 @@ class AgentSpec:
         text: str,
         annotations: dict,
     ) -> None:
-        """Broadcast after the trace-originating message row is persisted.
+        """Writing the message that starts a trace finished.
 
         Grammar class: observe (broadcast; return value ignored).
 
@@ -1375,13 +1382,13 @@ class AgentSpec:
         dequeue) — never for mid-exchange tool-result rows, injected
         CONTEXT, or assistant rows (per-row firing under one id would
         overwrite the rowid with each successive row). Fires once per
-        originating item regardless of persistence outcome, so ``rowid``
-        may be None.
+        originating item whether or not the message was written, so ``rowid``
+        is None when it was not (including when persistence is not loaded).
 
         Args:
-            channel: The Channel the message was persisted on.
+            channel: The Channel the message arrived on.
             trace_id: The trace id this row originates.
-            rowid: The message_log rowid of the persisted row, or None.
+            rowid: The message_log id of the written row, or None.
             text: The originating row's content.
             annotations: The annotations dict carried by the item.
         """
@@ -1525,28 +1532,26 @@ class AgentSpec:
         """
 
     @hookspec
-    async def persist_message(
-        self, channel: "Channel", message: dict, message_type: "MessageType"
-    ) -> "int | None":
-        """Persist a message appended to the conversation.
+    async def on_message_logged(
+        self,
+        channel: "Channel",
+        message: dict,
+        message_type: "MessageType",
+        message_id: int,
+    ) -> None:
+        """A message was written to the conversation log.
 
-        Grammar class: bare imperative (broadcast; the caller decides what to
-        do with the result list). Called after every conv.append(). Every
-        implementation runs. PersistencePlugin returns the inserted
-        ``message_log`` rowid; every other implementation (JsonlLogPlugin)
-        returns None. Callers resolve the result list with
-        ``resolve_single_result``, which logs an error and uses the first
-        value if more than one implementation answers, and attach the rowid
-        to the in-window message copy as ``_db_id`` (bootstrap-mapping §4.8).
+        Grammar class: observe (broadcast; return value ignored).
+
+        Fired by PersistencePlugin once for each message it writes, compaction
+        summaries included. Not fired for a write that failed, or when
+        persistence is not loaded.
 
         Args:
-            channel: The Channel where the event occurred.
-            message: The untagged message dict (no _message_type key).
+            channel: The Channel the message belongs to.
+            message: The message as stored (no ``_``-prefixed keys).
             message_type: The MessageType of the message.
-
-        Returns:
-            The message_log rowid from the persistence implementation,
-            None from every other implementation.
+            message_id: The message_log id of the row.
         """
 
     @hookspec
@@ -1638,25 +1643,27 @@ class AgentSpec:
         """
 
     @hookspec
-    async def on_turn_ended_without_final(
-        self, channel: "Channel", trace_id: str | None
+    async def on_turn_ended(
+        self, channel: "Channel", trace_id: str | None, outcome: TurnOutcome
     ) -> None:
-        """A turn ended without producing a final reply (#424).
+        """A queue item finished.
 
         Grammar class: observe (broadcast; return value ignored).
 
-        Fires once for the item that owned the turn, after the turn is done
-        and no final was produced -- the input gate refused it, the turn raised,
-        or it returned before step 7. A transport that holds a typing indicator
-        while a reply is owed releases it here, so an admitted message whose
-        turn dies cannot leave the indicator refreshing with no owner.
-
-        Not fired for a turn that produced a final, sent or unsent: the
-        response hooks already release on those.
+        Fires once for each item the loop processes, after it is done, for the
+        item that owned the turn (a coalesced burst's last message). The
+        outcome is ``replied`` when the turn produced a final reply, sent or
+        not; ``continues`` when it dispatched tool calls and a reply is still
+        owed; ``nothing`` otherwise -- the input gate refused it, the turn
+        raised, it returned before step 7, or it was a tool result buffered
+        behind other pending calls. A transport that holds a typing indicator
+        while a reply is owed releases it on ``nothing``; the response hooks
+        already release on a reply.
 
         Args:
             channel: The Channel the turn ran for.
             trace_id: The turn's trace id, or None when it never resolved one.
+            outcome: ``replied``, ``continues`` or ``nothing``.
         """
 
     @hookspec

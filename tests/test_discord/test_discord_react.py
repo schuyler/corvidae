@@ -75,10 +75,10 @@ def _trace_of(h: Harness, text: str) -> str:
     raise AssertionError(f"message {text!r} never reached on_message")
 
 
-def _tool(h: Harness, name: str):
-    """Fetch a tool through the real plugin manager's register_tools hook."""
+async def _tool(h: Harness, name: str):
+    """Fetch a tool through the real plugin manager's on_register_tools hook."""
     tools: list = []
-    h.pm.hook.register_tools(tool_registry=tools)
+    await h.pm.ahook.on_register_tools(tool_registry=tools)
     by_name = {t.__name__: t for t in tools}
     assert name in by_name, f"{name} was not registered; got {sorted(by_name)}"
     return by_name[name]
@@ -116,7 +116,7 @@ class TestReact:
         try:
             msg = _reactable_dm("hello")
             await _deliver(h, msg)
-            react = _tool(h, "discord_react")
+            react = await _tool(h, "discord_react")
             with _turn(trace_id=_trace_of(h, "hello"), channel_id=ALLOWED_CHANNEL):
                 out = await react("👍")
             # The SDK was asked for exactly this emoji on exactly this message.
@@ -133,7 +133,7 @@ class TestReact:
         try:
             msg = _reactable_dm("hello")
             await _deliver(h, msg)
-            react = _tool(h, "discord_react")
+            react = await _tool(h, "discord_react")
             with _turn(trace_id=_trace_of(h, "hello"), channel_id=ALLOWED_CHANNEL):
                 out = await react(emoji)
             msg.add_reaction.assert_not_awaited()
@@ -156,7 +156,7 @@ class TestReact:
             msg = _reactable_dm("hello")
             msg.add_reaction.side_effect = FakeForbidden("Missing Permissions")
             await _deliver(h, msg)
-            react = _tool(h, "discord_react")
+            react = await _tool(h, "discord_react")
             with _turn(trace_id=_trace_of(h, "hello"), channel_id=ALLOWED_CHANNEL):
                 out = await react("👍")
             assert "Add Reactions" in out
@@ -172,7 +172,7 @@ class TestReact:
             msg = _reactable_dm("hello")
             msg.add_reaction.side_effect = RuntimeError("client is closed")
             await _deliver(h, msg)
-            react = _tool(h, "discord_react")
+            react = await _tool(h, "discord_react")
             with caplog.at_level(logging.WARNING):
                 with _turn(trace_id=_trace_of(h, "hello"), channel_id=ALLOWED_CHANNEL):
                     # Must not raise: the model reads the returned text.
@@ -205,7 +205,7 @@ class TestTargeting:
         h = await _start_plugin()
         try:
             for name in ("discord_react", "discord_unreact"):
-                schema = tool_to_schema(_tool(h, name))
+                schema = tool_to_schema((await _tool(h, name)))
                 params = schema["function"]["parameters"]
                 assert set(params["properties"]) == {"emoji"}, name
                 assert params.get("required") == ["emoji"], name
@@ -220,7 +220,7 @@ class TestTargeting:
             first, second = _reactable_dm("first"), _reactable_dm("second")
             await _deliver(h, first)
             await _deliver(h, second)
-            react = _tool(h, "discord_react")
+            react = await _tool(h, "discord_react")
             with _turn(trace_id=_trace_of(h, "first"), channel_id=ALLOWED_CHANNEL):
                 await react("👍")
             first.add_reaction.assert_awaited_once_with("👍")
@@ -235,7 +235,7 @@ class TestTargeting:
         try:
             msgs = [_reactable_dm(f"burst-{i}") for i in range(3)]
             await _deliver(h, *msgs)
-            react = _tool(h, "discord_react")
+            react = await _tool(h, "discord_react")
             with _turn(trace_id=_trace_of(h, "burst-2"), channel_id=ALLOWED_CHANNEL):
                 await react("🎉")
             msgs[2].add_reaction.assert_awaited_once_with("🎉")
@@ -251,7 +251,7 @@ class TestTargeting:
         try:
             msg = _reactable_dm("hello")
             await _deliver(h, msg)
-            react = _tool(h, "discord_react")
+            react = await _tool(h, "discord_react")
             with _turn(trace_id=_trace_of(h, "hello"), channel_id="discord:999"):
                 out = await react("👍")
             msg.add_reaction.assert_not_awaited()
@@ -269,7 +269,7 @@ class TestTargeting:
             # The refused message still reached on_message (the gate vetoes it
             # later), so its trace exists; only the trigger map must lack it.
             trace = _trace_of(h, "let me in")
-            react = _tool(h, "discord_react")
+            react = await _tool(h, "discord_react")
             with _turn(trace_id=trace, channel_id=REFUSED_CHANNEL):
                 out = await react("👍")
             stranger.add_reaction.assert_not_awaited()
@@ -290,7 +290,7 @@ class TestUnreact:
         try:
             msg = _reactable_dm("hello")
             await _deliver(h, msg)
-            unreact = _tool(h, "discord_unreact")
+            unreact = await _tool(h, "discord_unreact")
             with _turn(trace_id=_trace_of(h, "hello"), channel_id=ALLOWED_CHANNEL):
                 await unreact("👍")
             # The member argument is the client's own user, not the sender.
@@ -308,7 +308,7 @@ class TestUnreact:
             await _deliver(h, msg)
             # The gateway has not identified the bot yet.
             h.clients[0].user = None
-            unreact = _tool(h, "discord_unreact")
+            unreact = await _tool(h, "discord_unreact")
             with _turn(trace_id=_trace_of(h, "hello"), channel_id=ALLOWED_CHANNEL):
                 out = await unreact("👍")
             msg.remove_reaction.assert_not_awaited()
@@ -338,7 +338,7 @@ class TestNoMessage:
         try:
             msg = _reactable_dm("hello")
             await _deliver(h, msg)
-            tool = _tool(h, tool_name)
+            tool = await _tool(h, tool_name)
             real_trace = _trace_of(h, "hello")
             attribution = {
                 # A turn with a channel but no trace (a reminder).
@@ -374,11 +374,11 @@ class TestNoMessage:
 class TestRegistration:
     async def test_registered_when_configured(self):
         """R6: a configured transport offers both tools through the real
-        plugin manager's register_tools hook."""
+        plugin manager's on_register_tools hook."""
         h = await _start_plugin()
         try:
             tools: list = []
-            h.pm.hook.register_tools(tool_registry=tools)
+            await h.pm.ahook.on_register_tools(tool_registry=tools)
             names = {t.__name__ for t in tools}
             assert {"discord_react", "discord_unreact"} <= names
         finally:
@@ -390,7 +390,7 @@ class TestRegistration:
         h = await _start_plugin(omit_block=True)
         try:
             tools: list = []
-            h.pm.hook.register_tools(tool_registry=tools)
+            await h.pm.ahook.on_register_tools(tool_registry=tools)
             names = {t.__name__ for t in tools}
             assert "discord_react" not in names
             assert "discord_unreact" not in names

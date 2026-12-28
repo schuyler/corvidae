@@ -245,7 +245,7 @@ class TestRunTurn:
         assert result is None
 
     async def test_llm_error_sends_error_message(self, plugin_and_channel):
-        """run_agent_turn raises -> error message sent to channel via the send hook."""
+        """run_agent_turn raises -> error message sent to channel via the on_send hook."""
         plugin, channel, db = plugin_and_channel
         plugin._client = MagicMock()
         plugin._mark_started()

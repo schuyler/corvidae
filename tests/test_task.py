@@ -615,19 +615,19 @@ class TestTaskPlugin:
 
         await plugin.on_stop()
 
-    def test_register_tools_registers_task_status(self):
-        """TaskPlugin.register_tools appends a task_status tool to the registry.
+    async def test_on_register_tools_registers_task_status(self):
+        """TaskPlugin.on_register_tools appends a task_status tool to the registry.
 
         Phase 5: task_status moves from BackgroundPlugin to TaskPlugin.
 
-        Note: register_tools is called before on_start intentionally — this test
+        Note: on_register_tools is called before on_start intentionally — this test
         checks registration only, not invocation of the tool.
         """
         pm = create_plugin_manager()
         plugin = TaskPlugin(pm)
 
         tool_registry = []
-        plugin.register_tools(tool_registry=tool_registry)
+        await plugin.on_register_tools(tool_registry=tool_registry)
 
         tool_names = [
             item.name if hasattr(item, "name") else item.__name__
@@ -652,7 +652,7 @@ class TestTaskPlugin:
 
         # Confirm task_status is registered
         tool_registry = []
-        plugin.register_tools(tool_registry=tool_registry)
+        await plugin.on_register_tools(tool_registry=tool_registry)
         task_status_item = next(
             (item for item in tool_registry
              if (item.name if hasattr(item, "name") else item.__name__) == "task_status"),
@@ -1490,7 +1490,7 @@ class TestTaskResultPersistence:
         await plugin.on_start(config)
 
         tool_registry = []
-        plugin.register_tools(tool_registry=tool_registry)
+        await plugin.on_register_tools(tool_registry=tool_registry)
         tool = next(t for t in tool_registry if getattr(t, "name", None) == "task_result")
 
         # The plugin's own worker would race this test's worker; cancel it and
@@ -1565,13 +1565,13 @@ class TestTaskResultPersistence:
 class TestTaskResultTool:
     """The task_result tool registered by TaskPlugin, and daemon.task_results_path."""
 
-    def test_register_tools_registers_task_result(self):
-        """TaskPlugin.register_tools appends a task_result tool."""
+    async def test_on_register_tools_registers_task_result(self):
+        """TaskPlugin.on_register_tools appends a task_result tool."""
         pm = create_plugin_manager()
         plugin = TaskPlugin(pm)
 
         tool_registry = []
-        plugin.register_tools(tool_registry=tool_registry)
+        await plugin.on_register_tools(tool_registry=tool_registry)
 
         tool_names = [
             item.name if hasattr(item, "name") else item.__name__
@@ -1594,7 +1594,7 @@ class TestTaskResultTool:
         await plugin.on_start(config)
 
         tool_registry = []
-        plugin.register_tools(tool_registry=tool_registry)
+        await plugin.on_register_tools(tool_registry=tool_registry)
         tool = next(t for t in tool_registry if getattr(t, "name", None) == "task_result")
 
         channel = _make_channel()
@@ -1643,7 +1643,7 @@ class TestTaskResultTool:
         await plugin.on_start(config)
 
         tool_registry = []
-        plugin.register_tools(tool_registry=tool_registry)
+        await plugin.on_register_tools(tool_registry=tool_registry)
         tool = next(t for t in tool_registry if getattr(t, "name", None) == "task_result")
 
         out = await tool.fn(task_id="deadbeef0000")
@@ -1658,7 +1658,7 @@ class TestTaskResultTool:
         plugin = TaskPlugin(pm)
 
         tool_registry = []
-        plugin.register_tools(tool_registry=tool_registry)
+        await plugin.on_register_tools(tool_registry=tool_registry)
         tool = next(t for t in tool_registry if getattr(t, "name", None) == "task_result")
 
         out = await tool.fn(task_id="abc123def456")
@@ -1725,7 +1725,7 @@ class TestTaskResultTool:
         await plugin.on_start(config)
 
         tool_registry = []
-        plugin.register_tools(tool_registry=tool_registry)
+        await plugin.on_register_tools(tool_registry=tool_registry)
         tool = next(t for t in tool_registry if getattr(t, "name", None) == "task_result")
 
         out = await tool.fn(task_id="emptyid")

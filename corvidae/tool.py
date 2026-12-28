@@ -273,7 +273,7 @@ class ToolRegistry:
     """Holds Tool instances. Provides dict and schema list views.
 
     Plugins append Tool instances (or bare callables) to the registry
-    during the register_tools hook. Bare callables are auto-wrapped via
+    during the on_register_tools hook. Bare callables are auto-wrapped via
     Tool.from_function() for backward compatibility.
     """
 

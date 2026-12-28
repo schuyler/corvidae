@@ -107,7 +107,7 @@ async def build_tools_env(config=None):
     # Kernel plugins the memory plugin resolves with get_dependency (#1180).
     add_kernel_registry(pm)
     install_kernel_clock(pm)
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db, persistence.writer = await attach_store(db)
     pm.register(persistence, name="persistence")
 
@@ -136,10 +136,10 @@ async def build_tools_env(config=None):
     return memory, memory_tools, db
 
 
-def get_tools(memory_tools: MemoryToolsPlugin) -> dict:
+async def get_tools(memory_tools: MemoryToolsPlugin) -> dict:
     """Register tools and return a name→fn dict."""
     tool_list = []
-    memory_tools.register_tools(tool_list)
+    await memory_tools.on_register_tools(tool_list)
     return {t.name: t.fn for t in tool_list}
 
 
@@ -216,7 +216,7 @@ class TestSearchMemory:
             db, channel.id, "kestrel's ESP32 weather station wifi power-save dropout"
         )
 
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         result = await tools["search_memory"]("ESP32 wifi")
 
         assert str(mid) in result or "ESP32" in result or "wifi" in result, (
@@ -249,7 +249,7 @@ class TestSearchMemory:
             .isoformat()
         )
 
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         result = await tools["search_memory"](
             "ESP32 wifi", after=yesterday
         )
@@ -285,7 +285,7 @@ class TestSearchMemory:
             .isoformat()
         )
 
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         result = await tools["search_memory"](
             "kestrel rain gauge", before=yesterday
         )
@@ -304,7 +304,7 @@ class TestSearchMemory:
         channel = Channel(transport="irc", scope="#electronics")
         await seed_memory(db, channel.id, "some summary")
 
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         result = await tools["search_memory"](
             "some query", after="not-a-date"
         )
@@ -324,7 +324,7 @@ class TestSearchMemory:
             indexed=0, embedded=0,
         )
 
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         result = await tools["search_memory"](
             "kestrel wifi"
         )
@@ -347,7 +347,7 @@ class TestSearchMemory:
             indexed=1, embedded=1,
         )
 
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         result = await tools["search_memory"](
             "rain gauge", include_demoted=False
         )
@@ -384,7 +384,7 @@ class TestRecallRaw:
             msg_id_start=msg1_id, msg_id_end=msg2_id,
         )
 
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         result = await tools["recall_raw"](mid)
 
         # Header with participants
@@ -417,7 +417,7 @@ class TestRecallRaw:
             msg_id_start=min(ids), msg_id_end=max(ids),
         )
 
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         result = await tools["recall_raw"](mid, max_tokens=10)
 
         assert "[truncated" in result or "truncated" in result.lower(), (
@@ -452,7 +452,7 @@ class TestRecallRaw:
             msg_id_start=a1, msg_id_end=a2,
         )
 
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         result = await tools["recall_raw"](mid_a)
 
         # channel_b's rows must NOT appear
@@ -484,7 +484,7 @@ class TestRecallRaw:
             msg_id_start=msg1, msg_id_end=msg2,
         )
 
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         await tools["recall_raw"](mid)
 
         async with db.execute(
@@ -511,7 +511,7 @@ class TestRecallRaw:
             msg_id_start=msg1, msg_id_end=msg2,
         )
 
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         result = await tools["recall_raw"](mid)
 
         assert "demoted content here" in result, (
@@ -533,7 +533,7 @@ class TestToolsSpanWholeMemory:
         channel_a = Channel(transport="irc", scope="#electronics")
         await seed_memory(db, channel_a.id, "channel A wifi password hunter2")
 
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         result = await tools["search_memory"](
             "wifi password hunter2"
         )
@@ -545,7 +545,7 @@ class TestToolsSpanWholeMemory:
         memory, memory_tools, db = await build_tools_env()
         await seed_memory(db, "signal:runtime-aci", "kestrel solar MQTT signal fact")
 
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         result = await tools["search_memory"](
             "solar MQTT"
         )
@@ -568,7 +568,7 @@ class TestToolsSpanWholeMemory:
             retrieval_count=0, msg_id_start=msg1, msg_id_end=msg3,
         )
 
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         result = await tools["recall_raw"](mid_b)
 
         assert "error" not in result.lower(), result
@@ -588,7 +588,7 @@ class TestToolsSpanWholeMemory:
         await seed_memory(db, "signal:runtime-aci", "kestrel solar MQTT from signal")
         await seed_memory(db, "irc:#garden", "kestrel solar MQTT from garden")
 
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         result = await tools["search_memory"](
             "solar MQTT", channel="signal:runtime-aci"
         )
@@ -603,7 +603,7 @@ class TestToolsSpanWholeMemory:
         memory, memory_tools, db = await build_tools_env()
         await seed_memory(db, "signal:runtime-aci", "kestrel solar MQTT literal")
 
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         # Positive control: the exact id finds the record...
         exact = await tools["search_memory"](
             "solar MQTT", channel="signal:runtime-aci"
@@ -624,7 +624,7 @@ class TestToolsSpanWholeMemory:
         memory, memory_tools, db = await build_tools_env()
         await seed_memory(db, "irc:#electronics", "kestrel solar MQTT here")
 
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         # Positive control: the channel that has the record finds it...
         assert "here" in await tools["search_memory"](
             "solar MQTT", channel="irc:#electronics"
@@ -657,7 +657,7 @@ class TestStatSemantics:
             retrieval_count=0, last_retrieved_at=None,
         )
 
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         await tools["search_memory"]("ESP32 PlatformIO")
 
         async with db.execute(
@@ -682,7 +682,7 @@ class TestStatSemantics:
             msg_id_start=msg1, msg_id_end=msg2,
         )
 
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         # search_memory first
         await tools["search_memory"]("kestrel stats")
         async with db.execute(
@@ -739,7 +739,7 @@ class TestMessageFtsBackfill:
         # Kernel plugins the memory plugin resolves with get_dependency (#1180).
         add_kernel_registry(pm)
         install_kernel_clock(pm)
-        persistence = PersistencePlugin()
+        persistence = PersistencePlugin(pm)
         persistence.db, persistence.writer = await attach_store(db)
         pm.register(persistence, name="persistence")
 
@@ -793,7 +793,7 @@ class TestMessageFtsBackfill:
         # Kernel plugins the memory plugin resolves with get_dependency (#1180).
         add_kernel_registry(pm)
         install_kernel_clock(pm)
-        persistence = PersistencePlugin()
+        persistence = PersistencePlugin(pm)
         persistence.db, persistence.writer = await attach_store(db)
         pm.register(persistence, name="persistence")
         llm = LLMPlugin()
@@ -949,7 +949,7 @@ class TestTagsFilter:
             ["garden", "sensors"],
         )
 
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         result = await tools["search_memory"](
             "kestrel", tags=["electronics"]
         )
@@ -980,7 +980,7 @@ class TestTagsFilter:
             ["network", "mqtt"],
         )
 
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         result = await tools["search_memory"](
             "solar charge MPPT", tags=["solar"]
         )
@@ -1007,7 +1007,7 @@ class TestTagsFilter:
             ["garden"],
         )
 
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         result = await tools["search_memory"](
             "kestrel firmware", tags=None
         )
@@ -1047,7 +1047,7 @@ class TestTokenCap:
                 f"kestrel wifi sensor firmware build ESP32 record {i} " + "word " * 30,
             )
 
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         # max_tokens=1 is extremely small — guarantees truncation
         result = await tools["search_memory"](
             "kestrel wifi", max_tokens=1
@@ -1072,7 +1072,7 @@ class TestTokenCap:
             )
             mids.append(mid)
 
-        tools = get_tools(memory_tools)
+        tools = await get_tools(memory_tools)
         # Large cap — all records must appear
         result = await tools["search_memory"](
             "kestrel solar panel", max_tokens=100000
@@ -1109,7 +1109,7 @@ class TestSchemaAndSearchDegradation:
             return await real()
 
         monkeypatch.setattr(memory, "_ensure_schema", flaky)
-        result = await get_tools(memory_tools)["search_memory"](
+        result = await (await get_tools(memory_tools))["search_memory"](
             "kestrel"
         )
 
@@ -1136,7 +1136,7 @@ class TestSchemaAndSearchDegradation:
             return await real()
 
         monkeypatch.setattr(memory, "_ensure_schema", flaky)
-        result = await get_tools(memory_tools)["recall_raw"](mid)
+        result = await (await get_tools(memory_tools))["recall_raw"](mid)
 
         assert "raw retry probe" in result, result
         assert len(calls) >= 3
@@ -1153,7 +1153,7 @@ class TestSchemaAndSearchDegradation:
         await db.commit()
 
         with caplog.at_level(logging.WARNING, logger="corvidae.tools.memory_tools"):
-            result = await get_tools(memory_tools)["search_memory"](
+            result = await (await get_tools(memory_tools))["search_memory"](
                 "ESP32 wifi"
             )
 
@@ -1182,7 +1182,7 @@ class TestRecallRawUnsent:
         await db.commit()
         mid = await seed_memory(db, channel.id, "quiet exchange", msg_id_start=msg1_id, msg_id_end=msg2_id)
 
-        result = await get_tools(memory_tools)["recall_raw"](mid)
+        result = await (await get_tools(memory_tools))["recall_raw"](mid)
 
         assert "assistant (withheld, not sent): kept quiet" in result
         assert "\nassistant: kept quiet" not in result
@@ -1213,7 +1213,7 @@ class TestCorruptRows:
         )
 
         with caplog.at_level(logging.WARNING):
-            result = await get_tools(memory_tools)["recall_raw"](
+            result = await (await get_tools(memory_tools))["recall_raw"](
                 mid
             )
 

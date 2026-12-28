@@ -131,7 +131,7 @@ async def build_retention_env(config=None, fail_embed: bool = False):
     pm = create_plugin_manager()
     # Kernel clock, which memory resolves in on_start (#1180).
     install_kernel_clock(pm)
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db, persistence.writer = await attach_store(db)
     pm.register(persistence, name="persistence")
 
@@ -576,7 +576,7 @@ class TestDemotionRetrievalIntegration:
 
         # Call search_memory via registered tool
         tools = []
-        memory_tools.register_tools(tools)
+        await memory_tools.on_register_tools(tools)
         tool_fn = {t.name: t.fn for t in tools}["search_memory"]
 
         result = await tool_fn("wifi power-save")
@@ -784,7 +784,7 @@ class TestStatInflation:
         await memory_tools.on_init(pm=pm, config=EMBED_CONFIG)
 
         tools = []
-        memory_tools.register_tools(tools)
+        await memory_tools.on_register_tools(tools)
         tool_fn = {t.name: t.fn for t in tools}["search_memory"]
 
         await tool_fn("ESP32 rain gauge")

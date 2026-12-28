@@ -157,7 +157,7 @@ class GatePlugin(CorvidaePlugin):
             await asyncio.gather(*set(self._record_tasks), return_exceptions=True)
 
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         """Offer speak_up whatever gate.send.quiet_origins holds.
 
         Tools are collected once at startup while the quiet list is re-read

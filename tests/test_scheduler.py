@@ -70,7 +70,7 @@ class Env:
         self.pm.register(self.clock, name="clock")
         self.registry = ChannelRegistry({"system_prompt": "test"})
         self.pm.register(self.registry, name="registry")
-        self.persistence = PersistencePlugin()
+        self.persistence = PersistencePlugin(self.pm)
         # The reader/writer pair the fixture opened beside the seeding ``db``.
         self.store = db._store
         self.persistence.db, self.persistence.writer = self.store
@@ -86,7 +86,7 @@ class Env:
         await self.sched.on_init(pm=self.pm, config=self.config)
         self.sched._registry = self.registry
         registry: list = []
-        self.sched.register_tools(registry)
+        await self.sched.on_register_tools(registry)
         self.tools = {t.name: t.fn for t in registry}
         await self.sched._startup_if_ready()
         return self
@@ -771,7 +771,7 @@ class TestTools:
 
     async def test_tool_schemas_have_no_channel_argument(self, env):
         registry: list = []
-        env.sched.register_tools(registry)
+        await env.sched.on_register_tools(registry)
         params = {t.name: set(t.schema["function"]["parameters"].get("properties", {}))
                   for t in registry}
         # No tool takes a channel or an origin (#814): every row lands on the

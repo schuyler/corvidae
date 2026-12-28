@@ -308,7 +308,7 @@ class _EventRecorder:
         self.events = []
 
     @hookimpl
-    async def persist_message(self, channel, message, message_type):
+    async def on_message_logged(self, channel, message, message_type, message_id):
         self.events.append(message)
 
 
@@ -545,7 +545,7 @@ async def test_usage_log_mode_column_upgrades_and_records(db):
     await db.execute("INSERT INTO usage_log (ts, request_id, profile, model) VALUES (1, 'old', 'main', 'm')")
     await db.commit()
     pm = create_plugin_manager()
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db, persistence.writer = await attach_store(db)
     pm.register(persistence, name="persistence")
     pm.register(UsageLogPlugin(pm), name="usage_log")
@@ -721,7 +721,7 @@ async def search() -> str:
 
 class _SearchProvider:
     @hookimpl
-    def register_tools(self, tool_registry):
+    async def on_register_tools(self, tool_registry):
         tool_registry.append(search)
 
 

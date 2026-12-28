@@ -65,7 +65,7 @@ class FakeAHook:
         self.sends: list[dict] = []
         self.notifies: list[dict] = []
 
-    async def send(self, channel, event):
+    async def on_send(self, channel, event):
         self.sends.append({"channel": channel, "event": event})
 
     async def on_notify(self, channel, source, text, tool_call_id, annotations):
@@ -574,7 +574,7 @@ async def test_restart_end_to_end_plugin_manager(tmp_path):
         "max_context_tokens": 8000,
     }
     pm.register(registry, name="registry")
-    pm.ahook.send = AsyncMock()
+    pm.ahook.on_send = AsyncMock()
 
     channel = registry.get_or_create("test", "scope1", config=ChannelConfig())
 
@@ -615,7 +615,7 @@ async def test_restart_end_to_end_plugin_manager(tmp_path):
 
     # Register tools
     tools = []
-    plugin.register_tools(tools)
+    await plugin.on_register_tools(tools)
     assert len(tools) == 1
     assert tools[0].name == "restart"
 
@@ -669,8 +669,8 @@ async def test_restart_end_to_end_plugin_manager(tmp_path):
     assert requested[0]["reason"] == "test restart"
 
     # Assert: courtesy message was sent
-    assert pm.ahook.send.await_count >= 1
-    send_calls = pm.ahook.send.await_args_list
+    assert pm.ahook.on_send.await_count >= 1
+    send_calls = pm.ahook.on_send.await_args_list
     # Find the courtesy message (text starts with "Restarting:")
     courtesy = [
         c for c in send_calls

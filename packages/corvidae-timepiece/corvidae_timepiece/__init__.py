@@ -123,6 +123,6 @@ class TimepiecePlugin(CorvidaePlugin):
             content += f" {self._note}"
         marker = {"role": "system", "content": content}
         conv.append(marker, MessageType.CONTEXT)
-        # No manual persist: the agent fires persist_message for entries
-        # appended during this hook that lack a _db_id (agent.py sweep).
+        # No manual persist: the agent logs entries appended during this
+        # hook that lack a _db_id (agent.py sweep).
         self._last[channel.id] = now

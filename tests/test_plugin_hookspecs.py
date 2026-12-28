@@ -720,4 +720,4 @@ class TestGrammarCheck:
         assert grammar_test.GRAMMAR is HOOK_GRAMMAR
         assert grammar_test.IMPERATIVE is IMPERATIVE_HOOKS
         assert grammar_class("resolve_web_x") == "resolve"
-        assert grammar_class("register_tools") is None
+        assert grammar_class("register_llm_stages") is None
