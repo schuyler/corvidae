@@ -162,7 +162,7 @@ async def build_plugin_and_channel(
     await task_plugin.on_init(pm=pm, config={})
     await task_plugin.on_start(config={})
 
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db, persistence.writer = reader, writer
     persistence._registry = registry
     pm.register(persistence, name="persistence")
