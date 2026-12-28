@@ -632,10 +632,8 @@ class Agent(CorvidaePlugin):
         """True once on_start has completed, False again after on_stop.
 
         Runtime broadcasts on_start to every plugin concurrently and only
-        then starts Agent, so a producer whose background task begins in
-        its own on_start (SchedulerPlugin) can run before the queues have
-        a registry and client. Such producers wait for this before
-        calling on_notify.
+        then starts Agent, so a plugin's on_start runs while this is still
+        False. An item queued then waits until the Agent starts.
         """
         return self._started
 
@@ -978,11 +976,16 @@ class Agent(CorvidaePlugin):
         return ItemMetadata(), None
 
     def _get_or_create_queue(self, channel) -> SerialQueue[QueueItem]:
-        """Return existing SerialQueue for channel or create and start a new one."""
+        """Return the channel's SerialQueue, creating it if needed.
+
+        A queue created before the Agent starts has no consumer and holds
+        its items; _mark_started starts it (#1371).
+        """
         channel_id = channel.id
         if channel_id not in self.queues:
             q = SerialQueue(channel_id)
-            q.start(self._process_queue_item)
+            if self._started:
+                q.start(self._process_queue_item)
             self.queues[channel_id] = q
         return self.queues[channel_id]
 
@@ -2489,7 +2492,10 @@ class Agent(CorvidaePlugin):
             await self._get_or_create_queue(channel).enqueue(item)
 
     async def on_stop(self) -> None:
-        # Stop advertising readiness first, so producers stop injecting
+        # Before _started clears: it tells release_held_messages whether the
+        # queues ever had consumers.
+        self.release_held_messages()
+        # Stop advertising readiness, so producers stop injecting
         # notifications into queues that are about to be cancelled.
         self._started = False
         if self._idle_timer is not None:
@@ -2500,8 +2506,6 @@ class Agent(CorvidaePlugin):
         for state in self._turn_retries.values():
             state.timer.cancel()
         self._turn_retries.clear()
-        # Release any message still held waiting for a start that won't come.
-        self.release_held_messages()
         # Cancel all channel queue consumers.
         for queue in self.queues.values():
             await queue.stop()
@@ -2517,8 +2521,20 @@ class Agent(CorvidaePlugin):
         """Wake every on_message held for startup so it returns unprocessed.
 
         Called by on_stop and by Runtime when startup aborts (#71); each
-        held caller logs one warning naming its channel and trace id.
+        held caller logs one warning naming its channel and trace id. When
+        the Agent never started, so does each item waiting in a queue (#1371).
         """
+        if not self._started:
+            for channel_id, queue in self.queues.items():
+                for item in queue.pending_items():
+                    trace_id = item.annotations.get("trace_id")
+                    logger.warning(
+                        "notification from %s on channel %s (trace_id %s) was not "
+                        "processed: the agent was stopping or never started; trigger "
+                        "it again after the daemon is running",
+                        item.source, channel_id, trace_id,
+                        extra={"channel": channel_id, "trace_id": trace_id},
+                    )
         self._stopping = True
         self._started_event.set()
 
@@ -2527,6 +2543,8 @@ class Agent(CorvidaePlugin):
         self._started = True
         self._stopping = False
         self._started_event.set()
+        for queue in self.queues.values():
+            queue.start(self._process_queue_item)
 
     async def _start_plugin(self, config: dict) -> None:
         """Initialize LLM client and tools."""

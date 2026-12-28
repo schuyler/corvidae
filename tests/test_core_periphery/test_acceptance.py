@@ -65,6 +65,7 @@ async def test_task_start_refused_but_tool_result_accepted_at_max_waiting(
             result_received.set()
 
     monkeypatch.setattr(agent, "_process_queue_item", record)
+    agent._mark_started()
 
     # The kernel pieces the subagent tool needs: a stub LLM and the tool set.
     llm = LLMPlugin(pm)

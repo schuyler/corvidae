@@ -174,6 +174,64 @@ class TestStopWhileHeld:
         await asyncio.wait_for(task, 2)
 
 
+class TestNotificationBeforeStart:
+    """#1371: a notification queued before the Agent starts waits in its
+    channel's queue and is handled once the Agent has started."""
+
+    async def test_notification_before_start_is_handled_after_start(self, env, caplog):
+        plugin, channel, _ = env
+        registry = plugin._registry
+        # As at boot: nothing on_start resolves exists yet.
+        plugin._registry = None
+        with caplog.at_level(logging.ERROR):
+            await plugin.on_notify(channel, "scheduler", "tick", None, None)
+            await _settle()
+            plugin._registry = registry
+            _start(plugin, ["noted"])
+            await asyncio.wait_for(drain(plugin, channel), 2)
+        assert [r.getMessage() for r in caplog.records] == []
+        assert channel.conversation.messages[-1]["content"] == "noted"
+
+    @pytest.mark.parametrize("stop", ["on_stop", "failed_start_cleanup"])
+    async def test_unrun_notification_is_reported_when_the_agent_never_starts(
+        self, env, caplog, stop
+    ):
+        plugin, channel, _ = env
+        trace_id = mint_trace_id()
+        await plugin.on_notify(
+            channel, "scheduler", "tick", None, {"trace_id": trace_id}
+        )
+        with caplog.at_level(logging.WARNING, logger="corvidae.agent"):
+            if stop == "on_stop":
+                await asyncio.wait_for(plugin.on_stop(), 2)
+            else:
+                plugin.release_held_messages()
+        warns = [r.getMessage() for r in caplog.records if trace_id in r.getMessage()]
+        assert len(warns) == 1, caplog.text
+        assert channel.id in warns[0]
+        assert "scheduler" in warns[0]
+        assert "not processed" in warns[0]
+        assert "after the daemon is running" in warns[0]
+
+    async def test_started_agent_stopping_reports_no_unrun_notification(
+        self, env, caplog
+    ):
+        plugin, channel, _ = env
+        _start(plugin)
+        blocked = asyncio.Event()
+
+        async def block(item):
+            blocked.set()
+            await asyncio.Event().wait()
+
+        plugin._process_queue_item = block
+        await plugin.on_notify(channel, "scheduler", "tick", None, None)
+        await asyncio.wait_for(blocked.wait(), 2)
+        with caplog.at_level(logging.WARNING, logger="corvidae.agent"):
+            await asyncio.wait_for(plugin.on_stop(), 2)
+        assert "not processed" not in caplog.text
+
+
 class TestRuntimeStartup:
     @pytest.fixture(autouse=True)
     def _reset_logging(self):

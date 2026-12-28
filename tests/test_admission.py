@@ -206,6 +206,7 @@ class TestWaitingWork:
             await release.wait()
 
         monkeypatch.setattr(plugin, "_process_queue_item", blocked)
+        plugin._mark_started()
         return plugin, channel, db, release, started
 
     async def _teardown(self, plugin, db, release):

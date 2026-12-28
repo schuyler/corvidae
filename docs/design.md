@@ -1325,10 +1325,16 @@ cuts a result reads it.
 
 `Agent.started` is True from the end of `on_start` until `on_stop`.
 `Runtime.start()` broadcasts `on_start` to every plugin concurrently and
-calls `Agent.on_start` only afterwards, so a producer whose background
-task begins in its own `on_start` (`SchedulerPlugin`) waits for this flag
-before calling `on_notify`; otherwise the queue consumer could run before
-`Agent` has a registry and client.
+calls `Agent.on_start` only afterwards, so a plugin's `on_start` runs while
+the flag is still False. `SchedulerPlugin` waits for it before calling
+`on_notify`.
+
+A channel's queue consumer runs only once the Agent has started (#1371). An
+item queued earlier, by `on_notify` or any other path, waits in the queue
+and is handled after start, in order. If the Agent never starts
+(`Agent.on_stop`, or `Runtime._cleanup_failed_start` through
+`Agent.release_held_messages`), each waiting item logs one WARNING naming
+its source, its channel and the trace id its annotations carry.
 
 Inbound messages are held, not dropped (#71). A transport can deliver from
 its own `on_start`, before step 12 starts the Agent; `Agent.on_message`
