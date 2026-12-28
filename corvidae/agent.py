@@ -37,7 +37,7 @@ from enum import Enum
 from pathlib import Path
 
 from corvidae.clock import Clock, Timer
-from corvidae.llm import LLMHTTPError, is_backend_unreachable
+from corvidae.llm import LLMClient, LLMHTTPError, is_backend_unreachable
 
 if TYPE_CHECKING:
     from corvidae.persistence import PersistencePlugin
@@ -1115,24 +1115,28 @@ class Agent(CorvidaePlugin):
         tool_schemas: list[dict],
         llm_overrides: dict | None,
         item: QueueItem | None = None,
+        *,
+        client: LLMClient,
     ) -> AgentTurnResult | None:
         """Call run_agent_turn and handle LLM errors.
 
         Returns the AgentTurnResult on success, or None on error (error message
         already sent to the channel via the on_send hook, unless a
         should_send_response gate vetoed the "error" emission). ``item``
-        supplies the trace id and annotations for that gate.
+        supplies the trace id and annotations for that gate. ``client``
+        runs the turn: the channel's own profile's, or the default chat
+        profile's.
         """
         try:
-            result = await run_agent_turn(self._client, messages, tool_schemas, extra_body=llm_overrides)
+            result = await run_agent_turn(client, messages, tool_schemas, extra_body=llm_overrides)
             # A final reply that reopened reasoning after its answer is
-            # discarded and re-run once when the main profile's reasoning_reopened is
+            # discarded and re-run once when the client's reasoning_reopened is
             # "rerun"; the client already cut and logged it, and a second
             # reopen is simply the cut text (#348).
             if (
                 result.reasoning_reopened
                 and not result.tool_calls
-                and getattr(self._client, "reasoning_reopened", "truncate") == "rerun"
+                and getattr(client, "reasoning_reopened", "truncate") == "rerun"
             ):
                 logger.warning(
                     "reply on channel %s reopened reasoning after its answer; "
@@ -1141,7 +1145,7 @@ class Agent(CorvidaePlugin):
                     extra={"channel": channel.id},
                 )
                 messages.pop()
-                result = await run_agent_turn(self._client, messages, tool_schemas, extra_body=llm_overrides)
+                result = await run_agent_turn(client, messages, tool_schemas, extra_body=llm_overrides)
             # A reply cut off mid-reasoning (no tool calls) is re-run once with
             # the same messages; run_agent_turn appended the failed message, so
             # drop it first. A second cut-off raises into the LLM-error path.
@@ -1155,7 +1159,7 @@ class Agent(CorvidaePlugin):
                     extra={"channel": channel.id},
                 )
                 messages.pop()
-                result = await run_agent_turn(self._client, messages, tool_schemas, extra_body=llm_overrides)
+                result = await run_agent_turn(client, messages, tool_schemas, extra_body=llm_overrides)
                 if result.reasoning_unfinished and not result.tool_calls:
                     raise GenerationCutOff(channel.id)
         except Exception as exc:
@@ -1894,8 +1898,32 @@ class Agent(CorvidaePlugin):
             mt = msg.get("_message_type", MessageType.MESSAGE)
             await self._log_message(channel, msg, msg, mt)
 
+    def _turn_client(self, channel: Channel, profile: str | None) -> LLMClient:
+        """The client that runs the channel's turn: its profile's when the
+        channel names one, else the default chat profile's."""
+        if profile is None:
+            return self._client
+        # The name was checked against the config file, but clients are built
+        # at startup: a reload can name a profile whose chat client needs a
+        # restart.
+        client = self.pm.get_plugin("llm").client_for_profile(profile)
+        if client is None:
+            logger.warning(
+                "channel %s: profile %r has no running chat client; using "
+                "the default chat profile; a profile added or made a "
+                "chat profile after startup needs a restart",
+                channel.id, profile,
+                extra={"channel": channel.id},
+            )
+            return self._client
+        return client
+
     async def _call_model(
-        self, item: QueueItem, channel: Channel, conv: ContextWindow
+        self,
+        item: QueueItem,
+        channel: Channel,
+        conv: ContextWindow,
+        profile: str | None,
     ) -> AgentTurnResult | None:
         """Step 7: build the prompt and make the turn's model call."""
         # 7. Build prompt and call run_agent_turn (single LLM invocation)
@@ -1909,7 +1937,7 @@ class Agent(CorvidaePlugin):
 
         return await self._run_turn(
             channel, messages, self._tool_view(channel).schemas, llm_overrides or None,
-            item,
+            item, client=self._turn_client(channel, profile),
         )
 
     async def _gate_reply(
@@ -2183,7 +2211,7 @@ class Agent(CorvidaePlugin):
                 _phases["before_turn"] = time.monotonic() - _t_before_turn_start
 
             _t_llm_start = time.monotonic()
-            result = await self._call_model(item, channel, conv)
+            result = await self._call_model(item, channel, conv, resolved.get("profile"))
             if result is None:
                 _outcome = "no_result"
                 return

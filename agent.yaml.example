@@ -4,7 +4,8 @@
 # extra_body), each built into its own client; defaults: and stages: pick
 # profiles. A profile uses the provider it names, else llm.defaults.provider,
 # else the provider named main. Main turns go to the default chat profile
-# (llm.profiles.main unless llm.defaults.chat names another). A stage sends to
+# (llm.profiles.main unless llm.defaults.chat names another), or to the one
+# their channel names (channels.<id>.profile). A stage sends to
 # the profile llm.stages maps it to, else to its kind's default: chat stages
 # (compaction, consolidation, rubric, appraisal, critique, subagent) to the
 # default chat profile, the embedding stage to the default embedding profile
@@ -531,6 +532,10 @@ channels:
   # irc:#lex:
   #   register_prompt: "This is #lex, a small channel of regulars; keep it brief."
   #   max_context_tokens: 8000
+  #   profile: fast               # this channel's turns run on the named llm.profiles
+  #                               # entry (kind chat); unset uses the default chat
+  #                               # profile (llm.defaults.chat). A profile added to llm:
+  #                               # after startup needs a restart first.
   #   tools:
   #     disabled: [shell, web_fetch]  # on top of tools.disabled; task_pipeline goes with
   #                                   # shell; refused at dispatch, not just hidden.

@@ -2646,7 +2646,7 @@ a plugin never names a profile. Then:
 ```python
 llm = get_dependency(self.pm, "llm", LLMPlugin)
 client = llm.get_client("summarize")   # None if the stage resolves to no profile
-main = llm.get_client()                # the main-turn client (default chat profile)
+main = llm.get_client()                # the default chat profile's client; a channel can name another for its turns
 settings = llm.profile_config("summarize")  # the stage's resolved profile settings, read-only
 provider = llm.resolve_provider("summarize")  # the provider name the stage sends to, or None
 pconf = llm.provider_config(provider)         # that provider's block (base_url, heads, ...), read-only

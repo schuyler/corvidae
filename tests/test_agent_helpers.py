@@ -219,6 +219,7 @@ class TestRunTurn:
                 messages=[{"role": "user", "content": "hi"}],
                 tool_schemas=[],
                 llm_overrides=None,
+                client=MagicMock(),
             )
 
         assert result is expected
@@ -240,6 +241,7 @@ class TestRunTurn:
                 messages=[{"role": "user", "content": "hi"}],
                 tool_schemas=[],
                 llm_overrides=None,
+                client=MagicMock(),
             )
 
         assert result is None
@@ -259,6 +261,7 @@ class TestRunTurn:
                 messages=[{"role": "user", "content": "hi"}],
                 tool_schemas=[],
                 llm_overrides=None,
+                client=MagicMock(),
             )
 
         messages = sent(plugin.pm, OutboundMessage)
@@ -285,6 +288,7 @@ class TestRunTurn:
                 messages=[{"role": "user", "content": "hi"}],
                 tool_schemas=[],
                 llm_overrides=None,
+                client=MagicMock(),
             )
 
         plugin.pm.ahook.resolve_agent_turn_error.assert_called_once()
@@ -312,6 +316,7 @@ class TestRunTurn:
                 messages=[{"role": "user", "content": "hi"}],
                 tool_schemas=[],
                 llm_overrides=None,
+                client=MagicMock(),
             )
 
         assert result is None
@@ -334,6 +339,7 @@ class TestRunTurn:
                 messages=[],
                 tool_schemas=[],
                 llm_overrides={"temperature": 0.7},
+                client=MagicMock(),
             )
 
         mock_turn.assert_called_once()
@@ -1058,6 +1064,7 @@ class TestDefaultLlmErrorMessage:
                 messages=[{"role": "user", "content": "hi"}],
                 tool_schemas=[],
                 llm_overrides=None,
+                client=MagicMock(),
             )
 
         sent_text = sent_texts(plugin.pm, OutboundMessage)[-1]
@@ -1083,6 +1090,7 @@ class TestDefaultLlmErrorMessage:
                 messages=[{"role": "user", "content": "hi"}],
                 tool_schemas=[],
                 llm_overrides=None,
+                client=MagicMock(),
             )
 
         sent_text = sent_texts(plugin.pm, OutboundMessage)[-1]
@@ -1114,6 +1122,7 @@ class TestUnreachableFallbackWording:
                 messages=[{"role": "user", "content": "hi"}],
                 tool_schemas=[],
                 llm_overrides=None,
+                client=MagicMock(),
                 item=QueueItem(
                     role=QueueItemRole.USER, content="hi", channel=channel,
                     trace_id=mint_trace_id(), originating=True,
@@ -1150,6 +1159,7 @@ class TestUnreachableFallbackWording:
                 messages=[{"role": "user", "content": "hi"}],
                 tool_schemas=[],
                 llm_overrides=None,
+                client=MagicMock(),
                 item=QueueItem(
                     role=QueueItemRole.USER, content="hi", channel=channel,
                     trace_id=mint_trace_id(), originating=True,
@@ -1182,6 +1192,7 @@ class TestUnreachableFallbackWording:
                 messages=[{"role": "user", "content": "hi"}],
                 tool_schemas=[],
                 llm_overrides=None,
+                client=MagicMock(),
                 item=QueueItem(
                     role=QueueItemRole.USER, content="hi", channel=channel,
                     trace_id=mint_trace_id(), originating=True,

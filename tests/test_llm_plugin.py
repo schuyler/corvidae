@@ -758,3 +758,23 @@ def test_entry_point_no_duplicates_passes(monkeypatch):
         ]
     )
     runtime.check_entry_point_duplicates("corvidae")  # no raise
+
+
+async def test_client_for_profile_returns_only_running_chat_clients():
+    """A reload can name a profile the edited file calls chat but the running
+    plugin built as embedding; that client must not take a turn, so the lookup
+    returns None and the turn falls back, as for a name with no client."""
+    plugin = await _start_plugin({
+        "providers": {"main": {"base_url": "http://localhost:1"}},
+        "profiles": {
+            "main": {"model": "m"},
+            "snap": {"model": "s"},
+            "emb": {"model": "e", "kind": "embedding", "dimensions": 4},
+        },
+    })
+    try:
+        assert plugin.client_for_profile("snap") is plugin._clients["snap"]
+        assert plugin.client_for_profile("emb") is None
+        assert plugin.client_for_profile("turbo") is None
+    finally:
+        await plugin.on_stop()
