@@ -122,7 +122,7 @@ class MemoryPlugin(CorvidaePlugin):
 
 `CONTEXT` entries are never summarized — `CompactionPlugin` only summarizes `MESSAGE` entries — but a CONTEXT row in the range a compaction drops leaves the window with it.
 
-Each message injected during `before_agent_turn` is individually written to the log by `Agent` (when the persistence plugin is loaded), in a loop that runs after the hook completes (`Agent._process_queue_item_attributed`).
+Each message injected during `before_agent_turn` is individually written to the log by `Agent` (when the persistence plugin is loaded), in a loop that runs after the hook completes (`Agent._inject_context`).
 
 ### Avoiding duplicate injections
 
@@ -218,7 +218,7 @@ Retrieval quality depends on `llm.profiles.embedding.document_prefix` and `llm.p
 | `ContextWindow.build_prompt()` | `corvidae/context.py` | Assembles final message list for LLM |
 | `count_tokens()` | `corvidae/context.py` | Tiktoken-based token count (cl100k_base); char-based fallback |
 | `ContextWindow.token_estimate()` | `corvidae/context.py` | Token count for all messages; delegates to `count_tokens()` |
-| Lazy initialization | `corvidae/agent.py` (`_process_queue_item_attributed`) | First-message conversation setup |
+| Lazy initialization | `corvidae/agent.py` (`_open_window`) | First-message conversation setup |
 | `before_agent_turn` hook | `corvidae/agent.py` | Context injection point |
 | `resolve_agent_compaction` hook | `corvidae/agent.py` | Compaction trigger |
 

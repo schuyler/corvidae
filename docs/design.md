@@ -1312,7 +1312,7 @@ Retrieves `ChannelRegistry` during `on_start` via
 `get_dependency(pm, "registry", ChannelRegistry)` from `hooks.py`.
 
 DB lifecycle (open/close) is delegated to `PersistencePlugin`. Conversation
-initialization is handled directly in `Agent._process_queue_item`: a
+initialization is handled in `Agent._open_window`: a
 `ContextWindow` is created, then `resolve_conversation` (firstresult=True) is
 called so persistence plugins can populate history. `Agent` reads `_chars_per_token`
 and `_base_dir` from config in `_start_plugin`.
@@ -1412,8 +1412,8 @@ or `None`) proceeds to enqueue.
 
 `on_message` and `on_notify` both enqueue a `QueueItem` onto a
 per-channel `SerialQueue`. The queue's consumer calls
-`_process_queue_item`, which delegates to four helper methods. Before them
-comes the coalescing dequeue described next.
+`_process_queue_item`, which runs most steps of a turn through helper
+methods. Before those steps comes the coalescing dequeue described next.
 
 **Coalescing (#398, PRD §3.1.19).** Messages that queue up behind a turn
 coalesce into one turn when the queue reaches them. At dequeue, a USER item
