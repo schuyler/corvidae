@@ -380,7 +380,7 @@ class TestObserverNamesModelSent:
         from corvidae.persistence import PersistencePlugin
 
         pm = create_plugin_manager()
-        persistence = PersistencePlugin()
+        persistence = PersistencePlugin(pm)
         persistence.db, persistence.writer = await attach_store(db)
         pm.register(persistence, name="persistence")
         pm.register(UsageLogPlugin(pm), name="usage_log")
@@ -416,7 +416,7 @@ class TestObserverNamesModelSent:
         from corvidae.persistence import PersistencePlugin
 
         pm = create_plugin_manager()
-        persistence = PersistencePlugin()
+        persistence = PersistencePlugin(pm)
         persistence.db, persistence.writer = await attach_store(db)
         pm.register(persistence, name="persistence")
         pm.register(UsageLogPlugin(pm), name="usage_log")

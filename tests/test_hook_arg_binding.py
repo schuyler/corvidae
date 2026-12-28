@@ -15,7 +15,7 @@ from __future__ import annotations
 import apluggy as pluggy
 import pytest
 
-from corvidae.hooks import create_plugin_manager, hookimpl, hookspec
+from corvidae.hooks import create_plugin_manager, hookimpl, hookspec, install_plugin_hookspecs
 from corvidae.hooks import _check_hook_arg_binding
 
 
@@ -122,6 +122,7 @@ class TestRealPluginManagerIntegration:
     def test_real_plugin_manager_passes_guard(self):
         pm = create_plugin_manager()
         pm.load_setuptools_entrypoints("corvidae")
+        install_plugin_hookspecs(pm)
 
         # Should not raise. If it does, STOP: this indicates a live
         # instance of the silent-drop bug class in a real, registered
@@ -169,6 +170,7 @@ class TestRuntimeStartupCoverage:
         real plugin set passes the guard at that point."""
         pm = create_plugin_manager()
         pm.load_setuptools_entrypoints("corvidae")
+        install_plugin_hookspecs(pm)
 
         # This is the line runtime.Runtime.start() runs at step 8b.
         _check_hook_arg_binding(pm)
@@ -179,6 +181,7 @@ class TestRuntimeStartupCoverage:
         the guard at the runtime call site — not silently tolerated."""
         pm = create_plugin_manager()
         pm.load_setuptools_entrypoints("corvidae")
+        install_plugin_hookspecs(pm)
 
         # on_message(self, channel, sender, text, trace_id) declares `text` as a
         # spec-required param (no default). An impl that redeclares it WITH

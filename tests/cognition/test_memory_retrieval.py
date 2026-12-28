@@ -131,7 +131,7 @@ async def build_retrieval_env(config=None, db_path=":memory:"):
     pm = create_plugin_manager()
     # Kernel clock, which memory resolves in on_start (#1180).
     install_kernel_clock(pm)
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db, persistence.writer = await attach_store(db)
     pm.register(persistence, name="persistence")
     # Memory reports its retrieval profile through on_trace_record.
@@ -378,7 +378,7 @@ class TestDedupeAndStats:
 
         # Budget: admits B's line exactly; budget-drops A after it.
         line_b_formatted = f"(now, memory {rowid_b}) wifi router fixed the issue"
-        await memory.pm.get_plugin("funnel").on_config_reload(
+        await memory.pm.get_plugin("funnel").on_config_watcher_reloaded(
             {"funnel": {"budgets": {"memory": count_tokens(line_b_formatted)}}}
         )
 

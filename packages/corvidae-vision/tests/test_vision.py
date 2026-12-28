@@ -46,15 +46,15 @@ def _mock_llm(response_text: str = "A tiny image."):
 
 
 class TestToolRegistration:
-    def test_registers_view_image(self, plugin: VisionPlugin):
+    async def test_registers_view_image(self, plugin: VisionPlugin):
         registry: list = []
-        plugin.register_tools(registry)
+        await plugin.on_register_tools(registry)
         assert len(registry) == 1
         assert registry[0].name == "view_image"
 
-    def test_schema_has_path_required(self, plugin: VisionPlugin):
+    async def test_schema_has_path_required(self, plugin: VisionPlugin):
         registry: list = []
-        plugin.register_tools(registry)
+        await plugin.on_register_tools(registry)
         schema = registry[0].schema
         params = schema["function"]["parameters"]
         assert "path" in params["required"]

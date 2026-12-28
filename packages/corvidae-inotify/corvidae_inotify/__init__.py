@@ -239,8 +239,9 @@ class InotifyPingPlugin(CorvidaePlugin):
     # The Agent must be started before a ping is injected; the registry
     # resolves the channel a ping goes to.
     depends_on = frozenset({"agent", "registry"})
+    optional_depends_on = frozenset({"config_watcher"})
 
-    # on_config_reload re-parses the whole section and re-arms, so declare the
+    # on_config_watcher_reloaded re-parses the whole section and re-arms, so declare the
     # section reloadable — otherwise config_watcher logs a false-positive
     # "restart-only" warning for inotify_ping.* changes that DO take effect live.
     reloadable_keys = ("inotify_ping",)
@@ -420,7 +421,7 @@ class InotifyPingPlugin(CorvidaePlugin):
         )
 
     @hookimpl
-    async def on_config_reload(self, config: dict) -> None:
+    async def on_config_watcher_reloaded(self, config: dict) -> None:
         new_config = load_config(config.get("inotify_ping", {}))
         if not new_config.enabled:
             self._enabled = False

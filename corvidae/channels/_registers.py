@@ -1,7 +1,7 @@
 """Default register text shipped with the transport plugins (#316).
 
 A channel's register is appended after the agent-wide identity in its
-system prompt. Transports answer the ``resolve_register_prompt`` hook with
+system prompt. Transports answer the ``resolve_agent_register_prompt`` hook with
 text built here from the fragments in ``corvidae/channels/registers/``;
 operators override it with ``register_prompt`` in ``agent.yaml``.
 """

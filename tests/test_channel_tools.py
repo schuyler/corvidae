@@ -166,7 +166,7 @@ class TestShellCoupling:
 
         class Tools:
             @hookimpl
-            def register_tools(self, tool_registry):
+            async def on_register_tools(self, tool_registry):
                 for fn in _fake_tools([]).values():
                     tool_registry.append(fn)
 

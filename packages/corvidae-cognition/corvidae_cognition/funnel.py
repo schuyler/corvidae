@@ -162,6 +162,7 @@ class FunnelPlugin(CorvidaePlugin):
     # Resolved when first needed (by type), never at on_init: ``held`` and the
     # clock exist by then, but a test registers its own.
     depends_on = frozenset({"held", "clock"})
+    optional_depends_on = frozenset({"config_watcher"})
 
     def __init__(self, pm=None) -> None:
         if pm is not None:
@@ -180,7 +181,7 @@ class FunnelPlugin(CorvidaePlugin):
         self._read_config(config)
 
     @hookimpl
-    async def on_config_reload(self, config: dict) -> None:
+    async def on_config_watcher_reloaded(self, config: dict) -> None:
         """Re-read budgets, window caps and the ingest TTL on config reload."""
         self._read_config(config)
 
@@ -320,7 +321,7 @@ class FunnelPlugin(CorvidaePlugin):
         return BatchPlan(index, admit, duplicate, sorted(drop))
 
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         """Give the agent ``ponder``, a bounded wait for recall already in flight."""
         # The tool is a closure so the schema builder sees a plain function; it
         # reaches the funnel's state through this reference.

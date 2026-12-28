@@ -57,6 +57,7 @@ class RuntimeSettingsPlugin(CorvidaePlugin):
     """
 
     depends_on = frozenset()
+    optional_depends_on = frozenset({"config_watcher"})
 
     def __init__(self, pm=None, *, immutable_settings: set | None = None) -> None:
         # Backward-compatible: accept optional pm positional arg and
@@ -78,7 +79,7 @@ class RuntimeSettingsPlugin(CorvidaePlugin):
         self.blocklist |= set(immutable)
 
     @hookimpl
-    async def on_config_reload(self, config: dict) -> None:
+    async def on_config_watcher_reloaded(self, config: dict) -> None:
         """Reset blocklist and re-apply immutable_settings from the new config.
 
         Resets to constructor-supplied entries plus "system_prompt" first so
@@ -89,10 +90,10 @@ class RuntimeSettingsPlugin(CorvidaePlugin):
         self.blocklist = {"system_prompt"} | self._constructor_immutable
         immutable = config.get("agent", {}).get("immutable_settings", [])
         self.blocklist |= set(immutable)
-        logger.debug("on_config_reload: blocklist reset and re-applied")
+        logger.debug("on_config_watcher_reloaded: blocklist reset and re-applied")
 
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         plugin = self
 
         async def set_settings(settings: dict, _ctx) -> str:

@@ -663,7 +663,7 @@ class TestCompactionLogging:
     """CompactionPlugin must log WARNING before compaction."""
 
     async def test_compaction_triggered_logs_warning(self, caplog):
-        """CompactionPlugin.resolve_compaction must log WARNING when compaction is triggered."""
+        """CompactionPlugin.resolve_agent_compaction must log WARNING when compaction is triggered."""
 
         conv = ContextWindow("test:chan1")
         conv.system_prompt = ""
@@ -678,14 +678,14 @@ class TestCompactionLogging:
         # The summary comes from the view-call seam; no LLM is involved.
         with patch.object(plugin, "_view_summary", AsyncMock(return_value="summary")), \
                 caplog.at_level(logging.WARNING, logger="corvidae.compaction"):
-            await plugin.resolve_compaction(
+            await plugin.resolve_agent_compaction(
                 channel=mock_channel, conversation=conv, max_tokens=100
             )
 
         records = [r for r in caplog.records if r.name == "corvidae.compaction"]
         warning_records = [r for r in records if r.levelno == logging.WARNING]
         assert warning_records, (
-            "CompactionPlugin.resolve_compaction must emit WARNING when compaction is triggered"
+            "CompactionPlugin.resolve_agent_compaction must emit WARNING when compaction is triggered"
         )
 
 
@@ -835,7 +835,7 @@ class TestAgentLogging:
         pm = create_plugin_manager()
         registry = ChannelRegistry({"system_prompt": "Test.", "max_context_tokens": 8000})
         pm.register(registry, name="registry")
-        pm.ahook.send = AsyncMock()
+        pm.ahook.on_send = AsyncMock()
         pm.ahook.on_agent_response = AsyncMock()
 
         from corvidae.llm_plugin import LLMPlugin
@@ -878,13 +878,13 @@ class TestAgentLogging:
     async def _make_on_message_plugin(self, db):
         """Shared setup for on_message tests: returns (plugin, channel)."""
         from corvidae.agent import Agent
-        from corvidae.hooks import create_plugin_manager
+        from corvidae.hooks import create_plugin_manager, install_plugin_hookspecs
         from corvidae.persistence import PersistencePlugin
 
         pm = create_plugin_manager()
         registry = ChannelRegistry({"system_prompt": "Test.", "max_context_tokens": 8000})
         pm.register(registry, name="registry")
-        pm.ahook.send = AsyncMock()
+        pm.ahook.on_send = AsyncMock()
         pm.ahook.on_agent_response = AsyncMock()
 
         # Register PersistencePlugin with injected in-memory DB
@@ -895,7 +895,9 @@ class TestAgentLogging:
 
         plugin = Agent(pm)
         pm.register(plugin, name="agent")
+        install_plugin_hookspecs(pm)
         plugin._registry = registry
+        plugin._persistence = persistence
 
         mock_client = MagicMock()
         mock_client.chat = AsyncMock(

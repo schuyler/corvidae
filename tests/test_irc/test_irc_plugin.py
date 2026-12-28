@@ -79,7 +79,7 @@ def _make_pm_with_registry():
     registry = ChannelRegistry(AGENT_DEFAULTS)
     pm.register(registry, name="registry")
     pm.ahook.on_message = AsyncMock()
-    pm.ahook.send = AsyncMock()
+    pm.ahook.on_send = AsyncMock()
     return pm, registry
 
 
@@ -262,7 +262,7 @@ class TestSendMessage:
             plugin.client.message = AsyncMock()
 
             channel = registry.get_or_create("irc", "#test")
-            await plugin.send(channel=channel, event=OutboundMessage(text="hello"))
+            await plugin.on_send(channel=channel, event=OutboundMessage(text="hello"))
 
             plugin.client.message.assert_awaited_once_with("#test", "hello")
 
@@ -280,7 +280,7 @@ class TestSendMessage:
             plugin.client.message = AsyncMock()
 
             cli_channel = registry.get_or_create("cli", "local")
-            await plugin.send(channel=cli_channel, event=OutboundMessage(text="hello"))
+            await plugin.on_send(channel=cli_channel, event=OutboundMessage(text="hello"))
 
             plugin.client.message.assert_not_awaited()
 
@@ -300,7 +300,7 @@ class TestSendMessage:
             channel = registry.get_or_create("irc", "#test")
             # Create text longer than default max_len (400)
             long_text = "a" * 500
-            await plugin.send(channel=channel, event=OutboundMessage(text=long_text))
+            await plugin.on_send(channel=channel, event=OutboundMessage(text=long_text))
 
             # Should be called twice due to splitting
             assert plugin.client.message.await_count == 2
@@ -320,15 +320,15 @@ class TestSendMessage:
 
             channel = registry.get_or_create("irc", "#test")
             # Text that splits into chunks including whitespace-only ones
-            await plugin.send(channel=channel, event=OutboundMessage(text="\n"))
+            await plugin.on_send(channel=channel, event=OutboundMessage(text="\n"))
             plugin.client.message.assert_not_awaited()
 
             # Also test bare whitespace
-            await plugin.send(channel=channel, event=OutboundMessage(text="   "))
+            await plugin.on_send(channel=channel, event=OutboundMessage(text="   "))
             plugin.client.message.assert_not_awaited()
 
             # But real content still sends
-            await plugin.send(channel=channel, event=OutboundMessage(text="hello"))
+            await plugin.on_send(channel=channel, event=OutboundMessage(text="hello"))
             plugin.client.message.assert_awaited_once_with("#test", "hello")
 
         # Whitespace-only chunk in a multi-chunk list (defensive filter)
@@ -337,7 +337,7 @@ class TestSendMessage:
         channel = registry.get_or_create("irc", "#test")
         with patch.object(_irc_module, 'split_message',
                           return_value=["para1", "\n\n", "para2"]):
-            await plugin.send(channel=channel, event=OutboundMessage(text="ignored"))
+            await plugin.on_send(channel=channel, event=OutboundMessage(text="ignored"))
         calls = [c.args[1] for c in plugin.client.message.await_args_list]
         assert calls == ["para1", "para2"]
 
@@ -345,7 +345,7 @@ class TestSendMessage:
         plugin.client.message = AsyncMock()
         with patch.object(_irc_module, 'split_message',
                           return_value=["line1\n\nline2\n\n"]):
-            await plugin.send(channel=channel, event=OutboundMessage(text="ignored"))
+            await plugin.on_send(channel=channel, event=OutboundMessage(text="ignored"))
         calls = [c.args[1] for c in plugin.client.message.await_args_list]
         assert calls == ["line1", "line2"]
 
@@ -353,7 +353,7 @@ class TestSendMessage:
         plugin.client.message = AsyncMock()
         with patch.object(_irc_module, 'split_message',
                           return_value=["line1\r\nline2\r\n"]):
-            await plugin.send(channel=channel, event=OutboundMessage(text="ignored"))
+            await plugin.on_send(channel=channel, event=OutboundMessage(text="ignored"))
         calls = [c.args[1] for c in plugin.client.message.await_args_list]
         assert calls == ["line1", "line2"]
 
@@ -369,7 +369,7 @@ class TestSendMessage:
 
         channel = registry.get_or_create("irc", "#test")
         with caplog.at_level(logging.WARNING, logger="corvidae.irc_plugin"):
-            await plugin.send(channel=channel, event=OutboundMessage(text="hello world"))
+            await plugin.on_send(channel=channel, event=OutboundMessage(text="hello world"))
 
         plugin.client.message.assert_not_awaited()
         warnings = [
@@ -395,7 +395,7 @@ class TestSendMessage:
         # Text long enough that split_message preserves \n\n in chunks
         para = "x" * 300
         text = para + "\n\n" + para
-        await plugin.send(channel=channel, event=OutboundMessage(text=text))
+        await plugin.on_send(channel=channel, event=OutboundMessage(text=text))
 
         sent = [c.args[1] for c in plugin.client.message.await_args_list]
         assert len(sent) >= 2
@@ -426,7 +426,7 @@ class TestSendProgress:
             plugin.client.message = AsyncMock()
 
             channel = registry.get_or_create("irc", "#test")
-            await plugin.send(channel=channel, event=OutboundProgress(text="let me look that up"))
+            await plugin.on_send(channel=channel, event=OutboundProgress(text="let me look that up"))
 
             plugin.client.message.assert_awaited_once_with("#test", "let me look that up")
 
@@ -446,7 +446,7 @@ class TestSendProgress:
             plugin.client.message = AsyncMock()
 
             cli_channel = registry.get_or_create("cli", "local")
-            await plugin.send(channel=cli_channel, event=OutboundProgress(text="ignored"))
+            await plugin.on_send(channel=cli_channel, event=OutboundProgress(text="ignored"))
 
             plugin.client.message.assert_not_awaited()
 
@@ -517,7 +517,7 @@ class TestSendMessageLatencyMs:
 
             channel = registry.get_or_create("irc", "#test")
             # Must not raise TypeError for unexpected keyword argument
-            await plugin.send(channel=channel, event=OutboundMessage(text="hello", latency_ms=42.5))
+            await plugin.on_send(channel=channel, event=OutboundMessage(text="hello", latency_ms=42.5))
 
             # The message should still be sent normally
             plugin.client.message.assert_awaited_once_with("#test", "hello")
@@ -681,7 +681,7 @@ class TestOutboundQueue:
     async def test_send_while_disconnected_queues_then_flushes_on_connect(self):
         """R1: queued output is delivered in order, after the joins."""
         plugin, client, parent, channel = _make_queue_fixture()
-        await plugin.send(channel=channel, event=OutboundMessage(text="first"))
+        await plugin.on_send(channel=channel, event=OutboundMessage(text="first"))
         await plugin.send_progress(channel, OutboundProgress(text="second"))
         parent.message.assert_not_awaited()
 
@@ -699,7 +699,7 @@ class TestOutboundQueue:
         with patch.object(_irc_module, "_OUTBOUND_QUEUE_MAX", 4):
             with caplog.at_level(logging.WARNING, logger="corvidae.irc_plugin"):
                 for i in range(7):
-                    await plugin.send(
+                    await plugin.on_send(
                         channel=channel, event=OutboundMessage(text=f"m{i}")
                     )
             client.connected = True
@@ -729,12 +729,12 @@ class TestOutboundQueue:
             sent.append(line)
             if not injected:
                 injected = True
-                await plugin.send(channel=channel, event=OutboundMessage(text="N"))
+                await plugin.on_send(channel=channel, event=OutboundMessage(text="N"))
 
         with patch.object(_irc_module, "_OUTBOUND_QUEUE_MAX", 3):
             # Distinct lengths let the drop log identify which entry went.
             for text in ("A", "BBBB", "C"):
-                await plugin.send(channel=channel, event=OutboundMessage(text=text))
+                await plugin.on_send(channel=channel, event=OutboundMessage(text=text))
             client.connected = True
             client.message = msg
             with caplog.at_level(logging.WARNING, logger="corvidae.irc_plugin"):
@@ -756,12 +756,12 @@ class TestOutboundQueue:
         plugin, client, parent, channel = _make_queue_fixture()
         client.connected = True
         plugin._ready = True  # joined: a connected send delivers directly
-        await plugin.send(channel=channel, event=OutboundMessage(text=text))
+        await plugin.on_send(channel=channel, event=OutboundMessage(text=text))
         expected = [c.args for c in parent.message.await_args_list]
         assert len(expected) >= 3
 
         plugin2, client2, parent2, channel2 = _make_queue_fixture()
-        await plugin2.send(channel=channel2, event=OutboundMessage(text=text))
+        await plugin2.on_send(channel=channel2, event=OutboundMessage(text=text))
         client2.connected = True
         await client2.on_connect()
         assert [c.args for c in parent2.message.await_args_list] == expected
@@ -769,8 +769,8 @@ class TestOutboundQueue:
     async def test_send_during_flush_keeps_order(self):
         """R5: a send made mid-flush is delivered after older queued ones."""
         plugin, client, parent, channel = _make_queue_fixture()
-        await plugin.send(channel=channel, event=OutboundMessage(text="old1"))
-        await plugin.send(channel=channel, event=OutboundMessage(text="old2"))
+        await plugin.on_send(channel=channel, event=OutboundMessage(text="old1"))
+        await plugin.on_send(channel=channel, event=OutboundMessage(text="old2"))
         client.connected = True
 
         sent: list[str] = []
@@ -782,7 +782,7 @@ class TestOutboundQueue:
             sent.append(line)
             if not injected:
                 injected = True
-                await plugin.send(
+                await plugin.on_send(
                     channel=channel, event=OutboundMessage(text="new")
                 )
 
@@ -798,7 +798,7 @@ class TestReadyGate:
         """Connected but not yet joined: the send is held, not delivered."""
         plugin, client, parent, channel = _make_queue_fixture()
         client.connected = True  # TCP up; on_connect has not run
-        await plugin.send(channel=channel, event=OutboundMessage(text="early"))
+        await plugin.on_send(channel=channel, event=OutboundMessage(text="early"))
         parent.message.assert_not_awaited()
         assert len(plugin._outbound) == 1
 
@@ -806,7 +806,7 @@ class TestReadyGate:
         """The early send is delivered by on_connect, after the joins."""
         plugin, client, parent, channel = _make_queue_fixture()
         client.connected = True
-        await plugin.send(channel=channel, event=OutboundMessage(text="early"))
+        await plugin.on_send(channel=channel, event=OutboundMessage(text="early"))
         await client.on_connect()
         assert [c[0] for c in parent.mock_calls] == ["join", "message"]
         assert plugin._ready is True
@@ -816,7 +816,7 @@ class TestReadyGate:
         plugin, client, parent, channel = _make_queue_fixture()
         client.connected = True
         await client.on_connect()
-        await plugin.send(channel=channel, event=OutboundMessage(text="live"))
+        await plugin.on_send(channel=channel, event=OutboundMessage(text="live"))
         parent.message.assert_awaited_once_with("#test", "live")
 
     async def test_disconnect_clears_ready(self):
@@ -827,7 +827,7 @@ class TestReadyGate:
         await client.on_disconnect(expected=False)
         client.connected = True  # next TCP connect, before on_connect
         assert plugin._ready is False
-        await plugin.send(channel=channel, event=OutboundMessage(text="again"))
+        await plugin.on_send(channel=channel, event=OutboundMessage(text="again"))
         parent.message.assert_not_awaited()
         assert len(plugin._outbound) == 1
 
@@ -913,7 +913,7 @@ class TestSenderGate:
         assert len(lines) == 1
         assert "irc" in lines[0].getMessage() and "mallory" in lines[0].getMessage()
         plugin.client.message.assert_not_called()
-        pm.ahook.send.assert_not_called()
+        pm.ahook.on_send.assert_not_called()
 
     async def test_refusal_log_names_account_when_known(self, caplog):
         """R4: the account is named when the network reported one."""
@@ -1030,7 +1030,7 @@ class TestRefusedSenderLeavesNothing:
                 assert (await cur.fetchone())[0] == 0
             assert registry.get("irc:mallory") is None
             assert registry.by_transport("irc") == []
-            pm.ahook.send.assert_not_called()
+            pm.ahook.on_send.assert_not_called()
         finally:
             await db.close()
 

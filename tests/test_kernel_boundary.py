@@ -2,7 +2,9 @@
 
 A static check that reads source text, so it runs in the base CI job
 without the cognition extra installed: no module under ``corvidae/`` imports
-``corvidae_cognition`` (PRD principle 1).
+``corvidae_cognition`` (PRD principle 1). It also reads ``corvidae/hooks.py``
+and requires every hook it declares to be one ``docs/kernel-contract.md``
+lists or a named exception.
 
 What plugins import from the kernel is not checked here. Before a formal
 release there is no declared plugin API; a plugin that imports a kernel
@@ -10,6 +12,7 @@ module takes the risk that it changes (#1026).
 """
 
 import ast
+import re
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -77,3 +80,60 @@ def test_kernel_files_import_nothing_from_held() -> None:
         if module == "corvidae.held" or module.startswith("corvidae.held.")
     ]
     assert offenders == [], "kernel file imports corvidae.held:\n" + "\n".join(offenders)
+
+
+# Hookspecs corvidae/hooks.py declares that docs/kernel-contract.md does not
+# list under that name, each with the reason it is declared there (#1511).
+OUTSIDE_CONTRACT: dict[str, str] = {
+    "resolve_conversation": "two firers: the loop and the ACP transport",
+    "should_start_work": (
+        "several firers: every tool that starts work, through admission.offer_work"
+    ),
+    "on_metrics": "several firers: any plugin",
+    "resolve_channel": (
+        "several firers: every plugin that calls channel.resolve_persisted_channel"
+    ),
+    "before_compaction": "compaction alone fires it; it stays with on_compaction",
+    "on_compaction": (
+        "compaction alone fires it; persistence, a kernel file, writes the "
+        "summary from its implementation"
+    ),
+    "register_llm_stages": (
+        "llm alone fires it; synchronous and fail-hard, which the contract "
+        "does not allow an on_, before_ or after_ hook to be"
+    ),
+}
+
+
+def _hookspecs_declared_in(path: Path) -> set[str]:
+    """Names of the functions in a file decorated ``@hookspec`` or
+    ``@hookspec(...)``, on any class, installed on a manager or not."""
+    names: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for decorator in node.decorator_list:
+            target = decorator.func if isinstance(decorator, ast.Call) else decorator
+            if isinstance(target, ast.Name) and target.id == "hookspec":
+                names.add(node.name)
+    return names
+
+
+def test_hooks_py_declares_only_contract_hooks() -> None:
+    """Every hookspec in corvidae/hooks.py is a hook docs/kernel-contract.md
+    lists (the first cell of a table row holding one backticked identifier)
+    or an entry of OUTSIDE_CONTRACT."""
+    declared = _hookspecs_declared_in(KERNEL / "hooks.py")
+    contract = set(
+        re.findall(
+            r"^\| `(\w+)` \|",
+            (REPO / "docs" / "kernel-contract.md").read_text(),
+            re.M,
+        )
+    )
+    extra = sorted(declared - contract - OUTSIDE_CONTRACT.keys())
+    assert extra == [], (
+        f"corvidae/hooks.py declares hooks docs/kernel-contract.md does not "
+        f"list: {', '.join(extra)}. A hook one plugin fires is declared in "
+        f"that plugin's hookspecs; a new contract row is the owner's decision."
+    )

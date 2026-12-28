@@ -6,7 +6,7 @@ what no Red test pins: the keys that reload without a restart, the tool's
 schema and its bounds (a timeout that leaves the straggler running, a cancelled
 call that leaves it running), and the missing-channel error.
 
-Each test drives the real surface: ``on_config_reload`` through the plugin
+Each test drives the real surface: ``on_config_watcher_reloaded`` through the plugin
 manager's hook, ``transform_held_admission`` through ``pm.ahook`` and ``ponder``
 as the tool registry hands it out, over futures shaped as the store's
 ``in_flight`` returns them.
@@ -53,7 +53,7 @@ class TestReloadableKeys:
 
     async def test_window_budgets_reload_applies_to_the_next_offer(self):
         env = await make()
-        await env.pm.ahook.on_config_reload(config={"funnel": {"window_budgets": {"memory": 1}}})
+        await env.pm.ahook.on_config_watcher_reloaded(config={"funnel": {"window_budgets": {"memory": 1}}})
         # A cap of one token cannot hold a three-word entry: dropped on a once batch.
         plans = await offer(env, [batch(env, "memory", ["one two three"])])
         assert plan_of(plans, 0).drop == [0]
@@ -63,7 +63,7 @@ class TestReloadableKeys:
         old = lambda: batch(env, "critique", ["old entry"], age=20.0, once=False)  # noqa: E731
         assert plan_of(await offer(env, [old()]), 0).drop == [0]
         # An invalid reload leaves expiry off, so the same old batch is admitted.
-        await env.pm.ahook.on_config_reload(config={"funnel": {"ingest_ttl": 0}})
+        await env.pm.ahook.on_config_watcher_reloaded(config={"funnel": {"ingest_ttl": 0}})
         assert plan_of(await offer(env, [old()]), 0).admit == [0]
 
 
@@ -95,7 +95,7 @@ class TestPonderSchema:
     async def test_schema_takes_no_arguments_and_description_states_the_bounds(self):
         env = await make()
         registry: list = []
-        env.pm.hook.register_tools(tool_registry=registry)
+        await env.pm.ahook.on_register_tools(tool_registry=registry)
         tool = next(t for t in registry if t.name == "ponder")
         assert tool.schema["function"]["parameters"].get("properties", {}) == {}
         desc = tool.schema["function"]["description"].lower()
@@ -114,7 +114,7 @@ class TestPonderBounds:
         other: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         register_held_with(env, {"test:other": [other]})
         start = time.monotonic()
-        out = await asyncio.wait_for(ponder_tool(env)(_ctx=ctx_for(env)), 1.5)
+        out = await asyncio.wait_for((await ponder_tool(env))(_ctx=ctx_for(env)), 1.5)
         assert time.monotonic() - start < 1.5
         assert "nothing is being recalled" in out.lower()
 
@@ -123,7 +123,7 @@ class TestPonderBounds:
         done: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         done.set_result(True)
         register_held_with(env, {env.channel.id: [done]})
-        out = await asyncio.wait_for(ponder_tool(env)(_ctx=ctx_for(env)), 1.0)
+        out = await asyncio.wait_for((await ponder_tool(env))(_ctx=ctx_for(env)), 1.0)
         assert "already landed" in out.lower() and "next turn" in out.lower()
 
     async def test_times_out_and_leaves_the_straggler_running(self, monkeypatch):
@@ -132,7 +132,7 @@ class TestPonderBounds:
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         register_held_with(env, {env.channel.id: [future]})
         start = time.monotonic()
-        out = await ponder_tool(env)(_ctx=ctx_for(env))
+        out = await (await ponder_tool(env))(_ctx=ctx_for(env))
         assert 0.18 <= time.monotonic() - start < 1.0
         # Names the wait and what happens to the recall; the future is untouched.
         assert "still waiting" in out.lower() and "0.2" in out and "later turn" in out.lower()
@@ -142,7 +142,7 @@ class TestPonderBounds:
         env = await make()
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         register_held_with(env, {env.channel.id: [future]})
-        task = asyncio.create_task(ponder_tool(env)(_ctx=ctx_for(env)))
+        task = asyncio.create_task((await ponder_tool(env))(_ctx=ctx_for(env)))
         await settle()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -153,5 +153,5 @@ class TestPonderBounds:
     async def test_missing_channel_context_is_an_error(self, ctx):
         env = await make()
         # None is a direct call; channel=None is what dispatch gives a sub-agent loop.
-        out = await ponder_tool(env)(_ctx=ctx)
+        out = await (await ponder_tool(env))(_ctx=ctx)
         assert out.startswith("Error:") and "channel" in out and "do not call ponder" in out

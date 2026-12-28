@@ -97,7 +97,7 @@ class Env:
 
     async def log_message(self, age: float, message_type=MessageType.MESSAGE) -> None:
         """Log one message on another channel, ``age`` seconds old."""
-        rowid = await self.persistence.persist_message(
+        rowid = await self.persistence.log_message(
             channel=Channel(transport="irc", scope="#busy"),
             message={"role": "user", "content": "hi"},
             message_type=message_type,
@@ -131,7 +131,7 @@ async def make_env():
         cleanups.append(db.close)
         await init_db(db)
         pm = create_plugin_manager()
-        persistence = PersistencePlugin()
+        persistence = PersistencePlugin(pm)
         persistence.db, persistence.writer = await attach_store(db)
         pm.register(persistence, name="persistence")
         pm.register(ChannelRegistry(), name="registry")

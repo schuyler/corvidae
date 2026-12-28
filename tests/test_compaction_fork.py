@@ -89,7 +89,7 @@ async def _compact(conv, agent=None, summary="sum", max_tokens=MAX_TOKENS):
     channel = MagicMock()
     channel.id = "test:scope"
     with patch.object(plugin, "_view_summary", summarize):
-        result = await plugin.resolve_compaction(channel=channel, conversation=conv, max_tokens=max_tokens)
+        result = await plugin.resolve_agent_compaction(channel=channel, conversation=conv, max_tokens=max_tokens)
     return result, order, summarize
 
 
@@ -192,7 +192,7 @@ async def test_large_system_prompt_does_not_stall_compaction():
             conv.messages.append(_msg("user" if step % 2 else "assistant", "word " * 60, step))
         before, count = conv.token_estimate(), len(conv.messages)
         with patch.object(plugin, "_view_summary", AsyncMock(return_value="s " * 600)):
-            if await plugin.resolve_compaction(channel=channel, conversation=conv, max_tokens=8192):
+            if await plugin.resolve_agent_compaction(channel=channel, conversation=conv, max_tokens=8192):
                 rounds.append((count - len(conv.messages) + 1, before / 8192))
     assert rounds
     assert all(dropped > 2 for dropped, _ in rounds)
@@ -263,7 +263,7 @@ async def test_fork_miss_summarizes_from_main_view(agent):
     # The view the fork would have sent, rendered before the window changes.
     expected = build_fork_prompt(conv, 6, CompactionPlugin.DEFAULT_FORK_PROMPT, frozenset(), "system")
 
-    assert await plugin.resolve_compaction(channel=channel, conversation=conv, max_tokens=MAX_TOKENS)
+    assert await plugin.resolve_agent_compaction(channel=channel, conversation=conv, max_tokens=MAX_TOKENS)
 
     [call] = main.chat_calls
     assert call["messages"][0] == {"role": "system", "content": conv.system_prompt}
@@ -307,7 +307,7 @@ async def test_view_summary_role(tail_has_user, role):
         conv.messages[-1] = _msg("assistant", "next", 10)
     plugin, channel, main, background, _ = await _view_rig(FakeForkAgent(set()), text="view reply")
 
-    assert await plugin.resolve_compaction(channel=channel, conversation=conv, max_tokens=MAX_TOKENS)
+    assert await plugin.resolve_agent_compaction(channel=channel, conversation=conv, max_tokens=MAX_TOKENS)
 
     # One request on main: the view, headed by the system prompt and
     # ending in the compaction fork instruction.
@@ -340,7 +340,7 @@ async def test_fork_through_real_agent_is_prefix_of_main_render():
         plugin = CompactionPlugin(pm=agent.pm)
         await plugin.on_init(agent.pm, {"agent": {"compaction_fork_prompt": "Sum it up."}})
         await plugin.on_start({})
-        assert await plugin.resolve_compaction(channel=channel, conversation=conv, max_tokens=MAX_TOKENS)
+        assert await plugin.resolve_agent_compaction(channel=channel, conversation=conv, max_tokens=MAX_TOKENS)
         assert client.chat.call_args.args[0] == full[:7] + [{"role": "user", "content": "Sum it up."}]
         assert conv.messages[0]["content"].endswith("real fork")
     finally:

@@ -21,8 +21,8 @@ Config:
         enabled: true                 # default; false makes every live-window stage but compaction skip
         stages: null                  # null = every stage; or a list of names
 
-A fork dispatches tools only when its caller passes ``max_tool_calls`` > 0,
-and then only tools declared read-only (#1190; ``ForkPlugin.fork``).
+A fork dispatches no tool. A caller that offers tools (``offer_tools``) gets
+the model's tool calls back and answers them itself (``ForkPlugin.fork``).
 
 A fork's reasoning budget, token cap and the like are request parameters of
 the profile its stage maps to under ``llm.stages``, not ``agent.forks`` keys.
@@ -56,9 +56,10 @@ _FORKS_KEYS = frozenset({"enabled", "stages"})
 class ForkRefused(Exception):
     """The model answered a fork with a tool call it may not make.
 
-    A fork dispatches only read-only tools and only within its call cap
-    (``ForkPlugin.fork``'s ``max_tool_calls``, default 0). A tool-call reply once
-    no calls remain, or a malformed or repeated-id call, raises this, so the
+    A fork dispatches no tool, and ``ForkPlugin.fork`` offers tools only when
+    its caller passes ``offer_tools``. A tool-call reply to a request that
+    offered none, tool calls written out as text, or (for a caller that
+    answers calls itself) a malformed or repeated-id call raises this, so the
     caller treats it as a failed fork and falls back.
     """
 
@@ -77,24 +78,18 @@ class ForkResult:
         usage: The response's usage envelope, or None.
         model: The model name the fork request was sent with (after any
             ``extra_body`` override), or None when the client can't say.
-        latency_ms: Milliseconds of monotonic time for the whole fork, the same
+        latency_ms: Milliseconds of monotonic time for the request, the same
             integer the stage-done line logs. It is ``time.monotonic()`` elapsed
             inside ``ForkPlugin.fork``, so it is not anchored to the epoch: do not
             subtract it from a row's ``ts`` or compare it across hosts.
             ``started`` is bound once, after the prompt is built and before the
-            request loop, so the window covers every tool-call round, the tool
-            dispatch between rounds, the per-channel lease wait and any
-            ``yield_to_caller`` wait — the cost of the fork as the caller
-            experienced it, not provider time. A fork under half a millisecond
+            request, so the window covers the per-channel lease wait and the
+            request. A fork under half a millisecond
             rounds to 0 (``round``, so 0.6 ms is 1 and 0.4 ms is 0); None means
             the result was built without timing at all (``view_call`` builds one,
             and older fakes do). 0 and NULL are different claims, and the
             recorder logs when it turns a non-None value into NULL, so that
             third route to NULL is visible rather than silent.
-            The tests pin the dispatch inclusion, the equality with the log line
-            and the 0/NULL distinction; they do not pin the exact binding point
-            or that the clock is read once, so read the two lines of `ForkPlugin.fork`
-            before treating this as measured.
     """
 
     text: str
@@ -380,8 +375,8 @@ def fork_body(
     override of a key the profile also sets is dropped here: the profile
     beats ``set_settings``. Then the stage's own body (``response_format``),
     then ``tool_choice``, which beats everything so a runtime override cannot
-    change it. It is ``"none"`` unless the caller lets the fork call tools
-    (``"auto"`` while its read-only tool-call cap has calls left).
+    change it. It is ``"none"`` unless the caller offers the fork tools
+    (``"auto"``).
     """
     # Overrides the profile also sets are not sent: the profile wins (R8).
     shadowed = profile_body or {}

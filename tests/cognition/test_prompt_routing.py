@@ -167,7 +167,7 @@ class TestConsolidationPromptRouting:
 
 
 class TestAppraisalPromptRouting:
-    """appraisal.stage2_fork_prompt at on_init / on_config_reload."""
+    """appraisal.stage2_fork_prompt at on_init / on_config_watcher_reloaded."""
 
     async def test_inline_resolved_at_init(self):
         plugin = AppraisalPlugin()
@@ -179,13 +179,13 @@ class TestAppraisalPromptRouting:
         plugin = AppraisalPlugin()
         cfg = {"appraisal": {"stage2_fork_prompt": "FIRST"}}
         await plugin.on_init(_FakePM(), cfg)
-        await plugin.on_config_reload({"appraisal": {"stage2_fork_prompt": 42}})
+        await plugin.on_config_watcher_reloaded({"appraisal": {"stage2_fork_prompt": 42}})
         assert plugin._fork_prompt == "FIRST"
 
 
 class TestCritiquePromptRouting:
     """critique.lens.<lens>.fork_prompt (and critique.provenance.fork_prompt)
-    at on_init / on_config_reload."""
+    at on_init / on_config_watcher_reloaded."""
 
     async def test_lens_prompts_resolved_at_init(self):
         plugin = CritiquePlugin()
@@ -198,7 +198,7 @@ class TestCritiquePromptRouting:
         plugin = CritiquePlugin()
         await plugin.on_init(_FakePM(), {})
         first = dict(plugin._fork_prompts)
-        await plugin.on_config_reload(
+        await plugin.on_config_watcher_reloaded(
             {"critique": {"provenance": {"fork_prompt": 42}}}
         )
         assert plugin._fork_prompts == first

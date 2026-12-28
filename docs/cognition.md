@@ -33,7 +33,7 @@ CI proves that path: the `cognition-fts` job installs cognition without
 | `MemoryToolsPlugin` | `memory_tools` | `search_memory`, `search_transcripts` and `recall_raw` tools for the model |
 | `FunnelPlugin` | `funnel` | The admission policy for held text: dedupes it against the window, budgets it per source and drops it past a TTL (the `held` store frames and appends it); gives the agent `ponder`, a wait of at most 5 s for in-flight recall |
 | `AppraisalPlugin` | `appraisal` | Appraises each exchange once the agent has answered, in a fork of the window: the reply's claims about the past and the critique vector |
-| `CritiquePlugin` | `critique` | Reviews the agent's replies after the fact through the stylistic lenses (predictive, constrained, adversarial; every lens chosen for an exchange runs in one fork of the window, which is skipped with a warning on a miss), the retention lens when a knowledge base root is known (`critique.retention.root`, else markdown_recall's root), the proactivity lens (permission asked for something the agent owns, #1126), the provenance check, and the lenses other plugins contribute through `on_critique_init` |
+| `CritiquePlugin` | `critique` | Reviews the agent's replies after the fact through the stylistic lenses (predictive, constrained, adversarial; every lens chosen for an exchange runs on one shared instruction over the window, which is skipped with a warning on a miss), the retention lens when a knowledge base root is known (`critique.retention.root`, else markdown_recall's root), the proactivity lens (permission asked for something the agent owns, #1126), the provenance check, and the lenses other plugins contribute through `on_critique_init` |
 | `GoalsPlugin` | `goals` | The agent's open goals: three tools to add, update and retire them, and a list of the open ones in every heartbeat beat |
 | `TracePlugin` | `trace` | The protocol plugin that owns `on_trace_record` and `resolve_trace_origin`, the hooks the reporting plugins fire; warns at startup when nothing records what they report |
 | `OutcomeLogPlugin` | `outcome_log` | Appends every trace record to `<session db stem>.outcomes.jsonl` beside the session database |
@@ -1074,7 +1074,8 @@ are NULL on every production row. `prompt_tokens` and `completion_tokens` are
 filled from the result's `usage` envelope (#1387): NULL there means either that
 the provider sent no usage or that the value could not be read as a count, and
 the second case logs a warning. Both are the **last request's** envelope only, so
-a fork that took tool rounds under-reports its own cost. `cached_tokens` stays
+a critique run that took tool rounds under-reports its own cost; its
+`latency_ms` is the last request's too. `cached_tokens` stays
 NULL: the providers name that count differently, `usage_log` reads
 `prompt_tokens_details.cached_tokens`, and which key this table may read is
 unsettled for the fork log rather than decided. So the row does
@@ -1274,7 +1275,7 @@ DB through `get_dependency(pm, "memory", MemoryPlugin)`.
 
 Implements one hook:
 
-- `register_tools` — appends `search_memory`, `search_transcripts` and
+- `on_register_tools` — appends `search_memory`, `search_transcripts` and
   `recall_raw` to `tool_registry`.
 
 **Whole memory:** all three tools span every channel, as passive
@@ -1314,8 +1315,8 @@ wrote. Both `recall_raw` forms are fenced. `search_memory` is not: it
 returns the agent's own record summaries.
 
 **Read-only (#1190).** `search_memory` and `search_transcripts` declare
-`reads_only = True`, so a fork whose caller allows tool calls may run them
-(design.md, "Read-only tool calls"). Inside a fork every result is fenced,
+`reads_only = True`, so critique's after-the-exchange run may call them on the model's behalf
+(design.md, "Read-only tool calls"). Inside critique's run every result is fenced,
 `search_memory`'s included. `recall_raw` does not declare it: its
 by-record form bumps access statistics. One known limit: both tools wait
 for, and if need be create, memory's schema before their first query, so
@@ -2386,7 +2387,7 @@ vector, not by a rule the lens carries.
 
 Every built-in or plugin lens that beats "none" runs at each of two points per
 exchange: before the reply is sent, on the draft, and after the exchange.
-The lenses selected at a point run together in one fork (below).
+The lenses selected at a point run together on one instruction and one reply (below).
 The built-ins (`predictive`, `constrained`, `adversarial`, `retention` while a
 knowledge base root is known, and `proactivity` while
 `critique.lens.proactivity.enabled`) and every added lens are *offered* to
@@ -2498,30 +2499,33 @@ steals exchanges from the others. Reword the question, not a threshold, to
 tune how often a lens runs.
 
 **Running and delivery.** After the exchange, critique enqueues one silent
-`critique` task for all the lenses chosen, built-in and added. It makes one
-fork of the live window with the containment check: forks off, or the
+`critique` task for all the lenses chosen, built-in and added. It runs the
+lenses on the live window with the containment check: forks off, or the
 exchange gone from the window, skips every lens with a warning naming it
 and records nothing.
 
-**The shared fork (#1190).** The instruction is one `## Lens: <name>` section
+**The shared run (#1190).** The instruction is one `## Lens: <name>` section
 per selected lens, the quote of the exchange, and one reply format that asks for
 a single JSON object with one key per lens (`{"<lens>": {"objections": [...]}}`).
 A lens whose key is missing from the reply, or is not an object, is skipped
 alone, with a warning; an unparseable reply skips them all. Each lens keeps
 its own wake setting; their outcomes share one `critique` record (below). Before send,
-the fork makes no tool calls and does not wait. After the exchange:
+the lens fork makes no tool calls and does not wait. After the exchange critique
+runs the lenses as a run of fork requests, answering the model's tool calls
+between them:
 
 - It waits before it renders, and again before each request that follows a tool
-  round, while a user message waits on the channel (polled once a second), so it
-  never takes the model from a turn in flight.
+  round, while a user message waits on the channel (polled once a second).
 - It sees the window cut at the reply, not later turns that landed while it
   waited (PRD §3.8). A reply that was not recorded or not persisted is a miss,
   as for provenance, which is newly true of the lenses: they used to run. A
-  compaction since the reply, or during the fork, is a miss too.
-- It may call read-only tools, up to `critique.max_tool_calls` (default 3), then
-  must answer. With tools allowed the fork sends no `response_format`, so the
-  reply is parsed from text; with none it does.
-- `critique.fork_timeout` (default 120 s) bounds the whole fork, wall clock,
+  compaction since the reply, or during the run, is a miss too.
+- Critique runs the model's calls to read-only tools, up to
+  `critique.max_tool_calls` (default 3), then the next request offers none.
+  With tools allowed the fork sends no `response_format`, so the reply is
+  parsed from text; with none it does. Each request logs its own `stage
+  start`/`stage done` pair.
+- `critique.fork_timeout` (default 120 s) bounds the whole run, wall clock,
   pauses included. Past it, or a channel busy past it before the fork starts,
   the batch is skipped with one warning naming the lenses (joined with `+`, as
   the fork row names them), channel and trace, and reporting the elapsed wait
@@ -2548,7 +2552,7 @@ A lens that ran reports, in a critique record,
 
 (`detail` only when there are objections), in the same `critique`
 record as the built-in lenses' keys (`"lenses": [...], "objections": n, ...`)
-when both ran in one fork: one record per run, so OutcomeLogPlugin's last-line-per-key rule
+when both ran together: one record per run, so OutcomeLogPlugin's last-line-per-key rule
 loses nothing.
 Its objections, tagged `[<name>]`, re-enter through
 `held.hold` as framed CONTEXT at the channel's next turn and wake
@@ -2571,7 +2575,7 @@ which CritiquePlugin owns and declares in its `hookspecs` (#1067).
 It fires once per lens in `_fork_lenses`, on that lens's section of the fork
 instruction: for every built-in lens (proactivity included, #1126) and every
 added lens, but not provenance, which builds its own fork. The lenses at a
-point share one fork (#1190), so the instruction is one `## Lens: <name>`
+point share one instruction and reply (#1190): the instruction is one `## Lens: <name>`
 section per lens, then the exchange quote, then one reply format. The hook
 receives the section (its heading, the brief, and retention's knowledge base
 root) and not the quote or the reply format, so an implementer returns a
@@ -2708,7 +2712,7 @@ The hook runs on the composed prompt whatever the register's source, so a channe
 
 A `NO_REPLY` that was actually sent (say another gate's veto raised and the send failed open) is not recorded, and neither is a final some other gate vetoed. A turn with two finals, a reply and then a declined follow-up, gets the flag. Without `outcome_log` the records go nowhere (`trace` warns at startup) and declines go unrecorded; the veto still works. A listener that fails is logged by hook dispatch, naming the hook and the plugin; outcome_log's own failed append names the file, trace and source. A decline with no trace id logs a warning and records nothing.
 
-**The `end_turn` tool (`silence.mode`, #797).** Writing a literal `NO_REPLY` is an unusual thing for a chat-trained model to do, since such models are trained to alternate turns and answer. The hypothesis behind the tool is that a tool call is a shape they are trained to emit more readily; whether that holds is what the experiment measures (see The tool's record). With `silence.mode: tool` (or `both`) the plugin registers `end_turn(reason)` through `register_tools`, and the instruction says to call it on its own when nothing needs saying (`TOOL_FRAGMENT`; `both` adds a fallback to the token, `BOTH_FRAGMENT`). `token`, the default, registers no tool and behaves as before. A `silence.instruction` replaces the built-in text in every mode, so in `tool` or `both` mode it has to mention `end_turn`.
+**The `end_turn` tool (`silence.mode`, #797).** Writing a literal `NO_REPLY` is an unusual thing for a chat-trained model to do, since such models are trained to alternate turns and answer. The hypothesis behind the tool is that a tool call is a shape they are trained to emit more readily; whether that holds is what the experiment measures (see The tool's record). With `silence.mode: tool` (or `both`) the plugin registers `end_turn(reason)` through `on_register_tools`, and the instruction says to call it on its own when nothing needs saying (`TOOL_FRAGMENT`; `both` adds a fallback to the token, `BOTH_FRAGMENT`). `token`, the default, registers no tool and behaves as before. A `silence.instruction` replaces the built-in text in every mode, so in `tool` or `both` mode it has to mention `end_turn`.
 
 **What the tool does, and what it cannot.** The tool has no kernel support, so it does not end the turn: the loop calls the model again after any tool result. The result therefore says `Nothing was sent. Your next message must be exactly NO_REPLY and nothing else.`, and the veto withholds that echo *when the model complies*. If it writes anything else (a near miss, a sign-off, a real answer), that text is sent. The call is the decision and the echo is mechanical; it costs one more model call, which a backend that reuses the cached prompt prefix makes cheap. The tool refuses on a channel whose transport isn't conversational, including a channel no transport owns (an `Error:` result naming the channel and saying to answer normally), and with no channel context.
 
@@ -2845,7 +2849,7 @@ Implements two side-effect hooks and the start/stop/reload lifecycle:
 - `on_start` — resolves the clock and borrows the LLM client (the default-profile borrow the agent makes, no stage), and only then arms the marking dict; `after: 0` disables, and a missing client stays inert with a warning.
 - `on_idle` — for each marked channel whose newest `message_log` row is `cache_warm.after` seconds old (a channel with no row waits) and with no warm already running, starts a task of the plugin's own and returns, so the prefill never delays the loop's tick or other plugins' `on_idle`; `on_stop` cancels warms in flight. The task claims the mark (pop), reads `channel.conversation` at fire time — a torn-down channel drops its mark — and calls `chat` with what the turn path would send: `build_prompt` with the channel's pending tool-call ids and the resolved mid-conversation role, `tools=` from the window's own tool view (empty converts to `None`) — the warm skips entirely when the view is absent or its generation differs from the tool registry's, because the turn would render a different prefix — and `extra_body={"max_tokens": 1}` under the channel's lease scope. The rendered prefix matches the turn's, so what the warm populates is what the next turn reuses; the request body differs in generation parameters only. `lease_scope` carries the attribution key; it does not serialise — a message arriving mid-warm runs alongside it, and on a one-slot server the turn queues behind the warm.
 - Retries: a warm takes the mark when it starts; a failure puts it back with an attempt count, and the next `on_idle` while the channel stays quiet retries, until `cache_warm.max_attempts` drops it with a warning. A compaction landing while a warm is in flight installs a fresh mark, and the failed warm's write-back uses setdefault so the fresh mark survives with its own budget.
-- `on_config_reload` — re-reads the attempt cap live; `after` is read at start — a changed `after`, enabling or disabling included, is ignored until restart (the config watcher warns), and a start that went inert for lack of a client stays inert until restart.
+- `on_config_watcher_reloaded` — re-reads the attempt cap live; `after` is read at start — a changed `after`, enabling or disabling included, is ignored until restart (the config watcher warns), and a start that went inert for lack of a client stays inert until restart.
 - `on_stop` — drops the marks, cancels the warms in flight and waits for them. A cancelled warm writes no retry mark.
 
 Bounds: the warm skips rather than diverge — a tool view that is absent, or whose generation differs from the tool registry's, means the turn would build or re-narrow a different view and render a different prefix, so the warm is skipped. Pending tool-call ids are read at fire time; a result buffered between fire and the next turn diverges the prefix around the warm, the same drift any idle-time state change causes.

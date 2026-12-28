@@ -191,8 +191,9 @@ async def should_start_work(
   adds one result type to the veto grammar.
 - **Depth.** `Agent.waiting_work() -> dict[str, int]` returns the count
   of accepted items not yet finished, per channel id: items queued on
-  the channel's queue, the item in flight, and tasks queued or running
-  on the TaskQueue that the channel started (owner, 2026-11-17: a
+  the channel's queue, the item in flight, and the tool calls the channel
+  dispatched that have not ended. Tasks queued or running on the
+  TaskQueue are counted by `TaskQueue.pending_by_channel()` (owner, 2026-11-17: a
   subagent or `fork_self` run sits on the TaskQueue until it finishes, and its
   result can never be refused, so a count of channel queues alone never
   sees fan-out from one turn). It reads the queues until #318 lands and
@@ -286,7 +287,7 @@ cannot leave a state no turn can leave (base §3.13.7).
 
 `Channel.record_only: bool`. While it is set, the Agent persists an
 admitted inbound message at the tail of the channel's window, fires
-`on_message_persisted`, and makes no model call. A turn already in
+`on_trace_started`, and makes no model call. A turn already in
 flight is not interrupted.
 
 ### K6. A channel can take its window's head from another (§3.5)
@@ -348,13 +349,13 @@ events. The channel keeps its id, so its history stays the core's.
 ### K10. A failed turn is a metric (§3.1.11)
 
 When `run_agent_turn` raises, `Agent` (`corvidae/agent.py`) logs and
-calls `resolve_llm_error`, a firstresult hook that picks the error text
+calls `resolve_agent_turn_error`, a firstresult hook that picks the error text
 and stops at the first answer, so no plugin can count failed turns.
 Observables' errors in the last hour (TRD §5.5) needs that count.
 
 `Agent` emits one `on_metrics` event, `agent.turn.failed`, tagged with
 the channel id and the exception type, on every failed turn, a failed
-retry included. It emits before `resolve_llm_error` is called, so a
+retry included. It emits before `resolve_agent_turn_error` is called, so a
 failure in the error path cannot suppress it, and a consumer that
 raises is logged at warning without stopping the user's error message.
 The exact tag keys are fixed by #1060 and documented in
@@ -549,11 +550,11 @@ It is framed as data from the source channel by the kernel's prompt
 build, like any notification from another channel (§3.4.6).
 
 **Structural rules.** These act on a person's message only.
-`on_message_persisted` also fires for a notification that starts its
+`on_trace_started` also fires for a notification that starts its
 own trace (`corvidae/agent.py`), an instruction among them, so
 `periphery` records the trace id and sender of each message in
 `on_message_admitted`, which fires for admitted inbound messages, and
-acts in `on_message_persisted` only for a trace it recorded there. It
+acts in `on_trace_started` only for a trace it recorded there. It
 does nothing on a channel that is pass-through (K5). For such a message
 it escalates with reason `structural`, with no model deciding it, when
 the message has an attachment, the sender has no earlier row on the
@@ -928,7 +929,8 @@ No per-response tool-call cap is built; `max_turns` and
 
 `limits` implements `should_start_work` (K1) and refuses new work when
 the sum of `Agent.waiting_work()`, less the messages from users in it
-(`Agent.waiting_messages()`), is at `limits.max_waiting` (200).
+(`Agent.waiting_messages()`), plus the `task` plugin's count
+(`TaskQueue.pending_by_channel()`), is at `limits.max_waiting` (200).
 
 Messages from users are left out (owner, 2026-11-17, #1052): §9.1
 bounds them per channel, and counted here a flood on a few channels

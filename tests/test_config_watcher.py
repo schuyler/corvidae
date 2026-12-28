@@ -1,16 +1,15 @@
 """Tests for config hot-reload (Issue #32).
 
 Coverage:
-    - on_config_reload hookspec on AgentSpec
     - ConfigWatcherPlugin: importable, file-change detection, YAML reload,
       hook dispatch, error handling (invalid YAML, missing file),
       deep_merge with CLI overrides, on_stop task cancellation,
       _last_mtime initialization (no spurious reload)
-    - Per-plugin error isolation: one failing on_config_reload doesn't block
+    - Per-plugin error isolation: one failing on_config_watcher_reloaded doesn't block
       others
-    - LLMPlugin.on_config_reload: new client created, old client closed
-    - RuntimeSettingsPlugin.on_config_reload: blocklist reset then re-applied
-    - Agent.on_config_reload: system_prompt unchanged, chars_per_token updated
+    - LLMPlugin.on_config_watcher_reloaded: new client created, old client closed
+    - RuntimeSettingsPlugin.on_config_watcher_reloaded: blocklist reset then re-applied
+    - Agent.on_config_watcher_reloaded: system_prompt unchanged, chars_per_token updated
 """
 
 from __future__ import annotations
@@ -24,36 +23,6 @@ import pytest
 import yaml
 
 from helpers import stub_llm_config
-
-
-# ---------------------------------------------------------------------------
-# 1. on_config_reload hookspec exists on AgentSpec
-# ---------------------------------------------------------------------------
-
-
-def test_on_config_reload_hookspec_exists():
-    """AgentSpec must define an on_config_reload hookspec."""
-    from corvidae.hooks import AgentSpec
-
-    assert hasattr(AgentSpec, "on_config_reload"), (
-        "AgentSpec must have an on_config_reload hookspec"
-    )
-
-
-def test_on_config_reload_is_callable():
-    """on_config_reload on AgentSpec must be callable."""
-    from corvidae.hooks import AgentSpec
-
-    assert callable(AgentSpec.on_config_reload)
-
-
-def test_on_config_reload_hookspec_registered_in_pm():
-    """create_plugin_manager() must include on_config_reload in the hook list."""
-    from corvidae.hooks import create_plugin_manager
-
-    pm = create_plugin_manager()
-    hook = pm.hook.on_config_reload
-    assert hook is not None, "on_config_reload must be a registered hook in the plugin manager"
 
 
 # ---------------------------------------------------------------------------
@@ -288,7 +257,7 @@ async def test_config_watcher_reloads_yaml_on_change(tmp_path):
     config_file.write_text("llm:\n  providers:\n    main: {base_url: http://localhost}\n  profiles:\n    main: {model: m1}\n")
 
     pm = MagicMock()
-    pm.hook.on_config_reload.get_hookimpls.return_value = []
+    pm.hook.on_config_watcher_reloaded.get_hookimpls.return_value = []
     plugin = ConfigWatcherPlugin()
     await plugin.on_init(
         pm=pm,
@@ -336,7 +305,7 @@ async def test_config_watcher_applies_cli_overrides_on_reload(tmp_path):
     cli_overrides = {"llm": {"profiles": {"main": {"model": "from-cli"}}}}
 
     pm = MagicMock()
-    pm.hook.on_config_reload.get_hookimpls.return_value = []
+    pm.hook.on_config_watcher_reloaded.get_hookimpls.return_value = []
     plugin = ConfigWatcherPlugin()
     await plugin.on_init(
         pm=pm,
@@ -387,7 +356,7 @@ async def test_config_watcher_updates_channel_registry_agent_defaults(tmp_path):
     )
 
     pm = MagicMock()
-    pm.hook.on_config_reload.get_hookimpls.return_value = []
+    pm.hook.on_config_watcher_reloaded.get_hookimpls.return_value = []
     plugin = ConfigWatcherPlugin()
     await plugin.on_init(
         pm=pm,
@@ -436,7 +405,7 @@ async def test_config_watcher_handles_invalid_yaml(tmp_path, caplog):
     config_file.write_text("llm:\n  providers:\n    main: {base_url: http://localhost}\n  profiles:\n    main: {model: m}\n")
 
     pm = MagicMock()
-    pm.hook.on_config_reload.get_hookimpls.return_value = []
+    pm.hook.on_config_watcher_reloaded.get_hookimpls.return_value = []
     plugin = ConfigWatcherPlugin()
     await plugin.on_init(
         pm=pm,
@@ -483,7 +452,7 @@ async def test_a_non_string_llm_profile_key_skips_the_reload_naming_it(tmp_path,
     config_file.write_text(good)
 
     pm = MagicMock()
-    pm.hook.on_config_reload.get_hookimpls.return_value = []
+    pm.hook.on_config_watcher_reloaded.get_hookimpls.return_value = []
     plugin = ConfigWatcherPlugin()
     running = {"llm": {
         "providers": {"main": {"base_url": "http://localhost"}},
@@ -530,7 +499,7 @@ async def _reload_refused(tmp_path: Path, caplog, payload: bytes):
     config_file = tmp_path / "agent.yaml"
     config_file.write_text("llm:\n  providers:\n    main: {base_url: http://localhost}\n  profiles:\n    main: {model: m}\n")
     pm = MagicMock()
-    pm.hook.on_config_reload.get_hookimpls.return_value = []
+    pm.hook.on_config_watcher_reloaded.get_hookimpls.return_value = []
     plugin = ConfigWatcherPlugin()
     await plugin.on_init(
         pm=pm,
@@ -653,7 +622,7 @@ async def test_config_watcher_rejects_invalid_agent_config(tmp_path, caplog):
 
     registry = ChannelRegistry({"max_turns": 5})
     pm = MagicMock()
-    pm.hook.on_config_reload.get_hookimpls.return_value = []
+    pm.hook.on_config_watcher_reloaded.get_hookimpls.return_value = []
     pm.get_plugin.return_value = registry
     plugin = ConfigWatcherPlugin()
     await plugin.on_init(
@@ -686,7 +655,7 @@ async def test_config_watcher_rejects_invalid_agent_config(tmp_path, caplog):
 async def test_reload_with_invalid_channels_entry_changes_nothing(tmp_path, caplog):
     """#208 R1/R2: a reload whose channels: section is rejected changes
     nothing: agent_defaults (instance and class), wide entries, a registered
-    channel's tools.disabled and plugin on_config_reload all stay put, and the
+    channel's tools.disabled and plugin on_config_watcher_reloaded all stay put, and the
     ERROR log names the key, the file and that the reload was skipped."""
     from corvidae.channel import ChannelConfig, ChannelRegistry, WideEntry
     from corvidae.config_watcher import ConfigWatcherPlugin
@@ -716,7 +685,7 @@ async def test_reload_with_invalid_channels_entry_changes_nothing(tmp_path, capl
 
     spy = MagicMock()
     pm = MagicMock()
-    pm.hook.on_config_reload.get_hookimpls.return_value = []
+    pm.hook.on_config_watcher_reloaded.get_hookimpls.return_value = []
     pm.get_plugin.return_value = registry
     plugin = ConfigWatcherPlugin()
     await plugin.on_init(
@@ -776,7 +745,7 @@ async def test_reload_with_unknown_channel_key_changes_nothing(tmp_path, caplog)
     saved_class_defaults = ChannelRegistry.agent_defaults
     registry = ChannelRegistry({"max_turns": 5})
     pm = MagicMock()
-    pm.hook.on_config_reload.get_hookimpls.return_value = []
+    pm.hook.on_config_watcher_reloaded.get_hookimpls.return_value = []
     pm.get_plugin.return_value = registry
     plugin = ConfigWatcherPlugin()
     await plugin.on_init(
@@ -814,7 +783,7 @@ async def _reload(tmp_path, body: str, registry):
         + body
     )
     pm = MagicMock()
-    pm.hook.on_config_reload.get_hookimpls.return_value = []
+    pm.hook.on_config_watcher_reloaded.get_hookimpls.return_value = []
     pm.get_plugin.return_value = registry
     plugin = ConfigWatcherPlugin()
     await plugin.on_init(
@@ -904,7 +873,7 @@ async def test_reload_with_bad_daemon_idle_key_is_rejected(
 
     registry = ChannelRegistry({"max_turns": 5})
     pm = MagicMock()
-    pm.hook.on_config_reload.get_hookimpls.return_value = []
+    pm.hook.on_config_watcher_reloaded.get_hookimpls.return_value = []
     pm.get_plugin.return_value = registry
     plugin = ConfigWatcherPlugin()
     await plugin.on_init(
@@ -947,7 +916,7 @@ async def test_config_watcher_rejects_config_without_llm_main(tmp_path, caplog):
     config_file.write_text("agent:\n  max_turns: 10\n")
 
     pm = MagicMock()
-    pm.hook.on_config_reload.get_hookimpls.return_value = []
+    pm.hook.on_config_watcher_reloaded.get_hookimpls.return_value = []
     plugin = ConfigWatcherPlugin()
     await plugin.on_init(
         pm=pm,
@@ -990,7 +959,7 @@ async def test_config_watcher_rejects_malformed_llm_section(tmp_path, caplog):
     )
 
     pm = MagicMock()
-    pm.hook.on_config_reload.get_hookimpls.return_value = []
+    pm.hook.on_config_watcher_reloaded.get_hookimpls.return_value = []
     plugin = ConfigWatcherPlugin()
     await plugin.on_init(
         pm=pm,
@@ -1032,7 +1001,7 @@ async def test_config_watcher_accepts_llm_section_with_defaults_chat_and_no_main
     )
 
     pm = MagicMock()
-    pm.hook.on_config_reload.get_hookimpls.return_value = []
+    pm.hook.on_config_watcher_reloaded.get_hookimpls.return_value = []
     plugin = ConfigWatcherPlugin()
     await plugin.on_init(
         pm=pm,
@@ -1122,7 +1091,7 @@ async def test_config_watcher_per_plugin_error_isolation(tmp_path, caplog):
     received_configs = []
 
     async def failing_impl(config: dict) -> None:
-        raise RuntimeError("intentional failure in on_config_reload")
+        raise RuntimeError("intentional failure in on_config_watcher_reloaded")
 
     async def succeeding_impl(config: dict) -> None:
         received_configs.append(config)
@@ -1138,7 +1107,7 @@ async def test_config_watcher_per_plugin_error_isolation(tmp_path, caplog):
     hookimpl_succeeding.plugin_name = "succeeding_plugin"
 
     pm = MagicMock()
-    pm.hook.on_config_reload.get_hookimpls.return_value = [
+    pm.hook.on_config_watcher_reloaded.get_hookimpls.return_value = [
         hookimpl_failing,
         hookimpl_succeeding,
     ]
@@ -1198,7 +1167,7 @@ async def test_dispatch_config_reload_filters_kwargs_by_argnames(tmp_path):
     hookimpl_no_config.plugin_name = "no_config_plugin"
 
     pm = MagicMock()
-    pm.hook.on_config_reload.get_hookimpls.return_value = [hookimpl_no_config]
+    pm.hook.on_config_watcher_reloaded.get_hookimpls.return_value = [hookimpl_no_config]
 
     plugin = ConfigWatcherPlugin()
     await plugin.on_init(
@@ -1225,11 +1194,11 @@ async def test_dispatch_config_reload_filters_kwargs_by_argnames(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 13. LLMPlugin.on_config_reload: llm config is restart-only (#399)
+# 13. LLMPlugin.on_config_watcher_reloaded: llm config is restart-only (#399)
 # ---------------------------------------------------------------------------
 
 
-async def test_llm_plugin_on_config_reload_warns_and_keeps_client_on_change(caplog):
+async def test_llm_plugin_on_config_watcher_reloaded_warns_and_keeps_client_on_change(caplog):
     """A reload that changes the llm section logs one WARNING that it applies
     on restart; no client is created or swapped."""
     from corvidae.llm_plugin import LLMPlugin
@@ -1250,7 +1219,7 @@ async def test_llm_plugin_on_config_reload_warns_and_keeps_client_on_change(capl
 
     with patch.object(LLMPlugin, "_create_client") as create:
         with caplog.at_level(logging.WARNING, logger="corvidae.llm_plugin"):
-            await plugin.on_config_reload(config=new_config)
+            await plugin.on_config_watcher_reloaded(config=new_config)
 
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1 and "apply on restart" in warnings[0], warnings
@@ -1258,7 +1227,7 @@ async def test_llm_plugin_on_config_reload_warns_and_keeps_client_on_change(capl
     assert plugin.get_client() is old_client
 
 
-async def test_llm_plugin_on_config_reload_no_change_no_warning(caplog):
+async def test_llm_plugin_on_config_watcher_reloaded_no_change_no_warning(caplog):
     """A reload that leaves the llm section unchanged is silent."""
     from corvidae.llm_plugin import LLMPlugin
 
@@ -1270,19 +1239,19 @@ async def test_llm_plugin_on_config_reload_no_change_no_warning(caplog):
     stub_llm_config(plugin, same_section)
 
     with caplog.at_level(logging.WARNING, logger="corvidae.llm_plugin"):
-        await plugin.on_config_reload(config={"llm": same_section})
+        await plugin.on_config_watcher_reloaded(config={"llm": same_section})
 
     assert not caplog.records
 
 
 # ---------------------------------------------------------------------------
-# 14. CompactionPlugin.on_config_reload re-reads thresholds (the cached
+# 14. CompactionPlugin.on_config_watcher_reloaded re-reads thresholds (the cached
 #     _llm_client and its invalidation were removed with _summarize, #380/#388)
 # ---------------------------------------------------------------------------
 
 
-async def test_compaction_plugin_on_config_reload_updates_threshold():
-    """CompactionPlugin.on_config_reload must re-read compaction_threshold from config."""
+async def test_compaction_plugin_on_config_watcher_reloaded_updates_threshold():
+    """CompactionPlugin.on_config_watcher_reloaded must re-read compaction_threshold from config."""
     from corvidae.compaction import CompactionPlugin
 
     plugin = CompactionPlugin(pm=None)
@@ -1296,7 +1265,7 @@ async def test_compaction_plugin_on_config_reload_updates_threshold():
 
     assert plugin._compaction_threshold == 0.8
 
-    await plugin.on_config_reload(config={
+    await plugin.on_config_watcher_reloaded(config={
         "agent": {"compaction_threshold": 0.9},
         "llm": {
             "providers": {"main": {"base_url": "http://localhost"}},
@@ -1305,17 +1274,17 @@ async def test_compaction_plugin_on_config_reload_updates_threshold():
     })
 
     assert plugin._compaction_threshold == 0.9, (
-        "CompactionPlugin.on_config_reload must update _compaction_threshold"
+        "CompactionPlugin.on_config_watcher_reloaded must update _compaction_threshold"
     )
 
 
 # ---------------------------------------------------------------------------
-# 15. RuntimeSettingsPlugin.on_config_reload resets and re-applies blocklist
+# 15. RuntimeSettingsPlugin.on_config_watcher_reloaded resets and re-applies blocklist
 # ---------------------------------------------------------------------------
 
 
-async def test_runtime_settings_plugin_on_config_reload_resets_blocklist():
-    """RuntimeSettingsPlugin.on_config_reload must reset blocklist to
+async def test_runtime_settings_plugin_on_config_watcher_reloaded_resets_blocklist():
+    """RuntimeSettingsPlugin.on_config_watcher_reloaded must reset blocklist to
     _constructor_immutable | {'system_prompt'} before re-applying config.
     Removed entries must not persist (I3 from design review Fix #1)."""
     from corvidae.tools.settings import RuntimeSettingsPlugin
@@ -1331,7 +1300,7 @@ async def test_runtime_settings_plugin_on_config_reload_resets_blocklist():
     assert "config_key" in plugin.blocklist
 
     # Reload with config that no longer has config_key
-    await plugin.on_config_reload(config={"agent": {"immutable_settings": []}})
+    await plugin.on_config_watcher_reloaded(config={"agent": {"immutable_settings": []}})
 
     # config_key must be removed; constructor_key and system_prompt must remain
     assert "config_key" not in plugin.blocklist, (
@@ -1361,12 +1330,12 @@ async def test_runtime_settings_plugin_stores_constructor_immutable():
 
 
 # ---------------------------------------------------------------------------
-# 16. Agent.on_config_reload updates chars_per_token
+# 16. Agent.on_config_watcher_reloaded updates chars_per_token
 # ---------------------------------------------------------------------------
 
 
-async def test_agent_on_config_reload_updates_chars_per_token():
-    """Agent.on_config_reload must re-read chars_per_token from the new config."""
+async def test_agent_on_config_watcher_reloaded_updates_chars_per_token():
+    """Agent.on_config_watcher_reloaded must re-read chars_per_token from the new config."""
     from corvidae.agent import Agent
 
     pm = MagicMock()
@@ -1378,15 +1347,15 @@ async def test_agent_on_config_reload_updates_chars_per_token():
 
     assert plugin._chars_per_token == 4.0
 
-    await plugin.on_config_reload(config={"agent": {"chars_per_token": 5.0}})
+    await plugin.on_config_watcher_reloaded(config={"agent": {"chars_per_token": 5.0}})
 
     assert plugin._chars_per_token == 5.0, (
-        "Agent.on_config_reload must update _chars_per_token"
+        "Agent.on_config_watcher_reloaded must update _chars_per_token"
     )
 
 
-async def test_agent_on_config_reload_reborrow_llm_client():
-    """Agent.on_config_reload must re-borrow _client from LLMPlugin after
+async def test_agent_on_config_watcher_reloaded_reborrow_llm_client():
+    """Agent.on_config_watcher_reloaded must re-borrow _client from LLMPlugin after
     LLMPlugin may have swapped its client (correction in design Key Decision #3)."""
     from corvidae.agent import Agent
     from corvidae.llm_plugin import LLMPlugin
@@ -1404,13 +1373,13 @@ async def test_agent_on_config_reload_reborrow_llm_client():
     plugin._client = old_client
     plugin._mark_started()
 
-    await plugin.on_config_reload(config={"agent": {}, "llm": {
+    await plugin.on_config_watcher_reloaded(config={"agent": {}, "llm": {
         "providers": {"main": {"base_url": "http://localhost"}},
         "profiles": {"main": {"model": "m"}},
     }})
 
     assert plugin._client is new_mock_client, (
-        "Agent.on_config_reload must re-borrow _client from LLMPlugin"
+        "Agent.on_config_watcher_reloaded must re-borrow _client from LLMPlugin"
     )
 
 
@@ -1551,7 +1520,7 @@ async def test_reload_with_bad_tools_timeouts_is_rejected(tmp_path, caplog):
 
     registry = ChannelRegistry({"max_turns": 5})
     pm = MagicMock()
-    pm.hook.on_config_reload.get_hookimpls.return_value = []
+    pm.hook.on_config_watcher_reloaded.get_hookimpls.return_value = []
     pm.get_plugin.return_value = registry
     plugin = ConfigWatcherPlugin()
     await plugin.on_init(
@@ -1600,7 +1569,7 @@ async def test_reload_with_bad_read_file_window_fraction_is_rejected(tmp_path, c
     )
 
     pm = MagicMock()
-    pm.hook.on_config_reload.get_hookimpls.return_value = []
+    pm.hook.on_config_watcher_reloaded.get_hookimpls.return_value = []
     pm.get_plugin.return_value = ChannelRegistry({})
     plugin = ConfigWatcherPlugin()
     await plugin.on_init(
@@ -1644,7 +1613,7 @@ async def test_reload_with_bad_exit_timeout_is_rejected(tmp_path, caplog):
     )
 
     pm = MagicMock()
-    pm.hook.on_config_reload.get_hookimpls.return_value = []
+    pm.hook.on_config_watcher_reloaded.get_hookimpls.return_value = []
     pm.get_plugin.return_value = ChannelRegistry({})
     plugin = ConfigWatcherPlugin()
     await plugin.on_init(
@@ -1689,7 +1658,7 @@ async def test_reload_with_bad_shutdown_timeout_is_rejected(tmp_path, caplog):
     )
 
     pm = MagicMock()
-    pm.hook.on_config_reload.get_hookimpls.return_value = []
+    pm.hook.on_config_watcher_reloaded.get_hookimpls.return_value = []
     pm.get_plugin.return_value = ChannelRegistry({})
     plugin = ConfigWatcherPlugin()
     await plugin.on_init(
@@ -1777,9 +1746,9 @@ class _RecordingConfig(dict):
 
 
 async def _keys_read_by_hook(plugin, config: dict) -> set[str]:
-    """Dotted keys the plugin's on_config_reload actually reads."""
+    """Dotted keys the plugin's on_config_watcher_reloaded actually reads."""
     recorder = _RecordingConfig(config)
-    await plugin.on_config_reload(recorder)
+    await plugin.on_config_watcher_reloaded(recorder)
     # A section read like `config.get("funnel")` is also recorded; keep it
     # only when nothing was read beneath it, since a parent that led to
     # leaves is not itself a key an operator sets.
@@ -1955,7 +1924,7 @@ class TestReloadableKeyRegistry:
             if not any(k == d or k.startswith(d + ".") for d in CompactionPlugin.reloadable_keys)
         }
         assert not missing, (
-            f"CompactionPlugin.on_config_reload reads {sorted(missing)} but "
+            f"CompactionPlugin.on_config_watcher_reloaded reads {sorted(missing)} but "
             f"reloadable_keys is {CompactionPlugin.reloadable_keys}"
         )
 
@@ -1972,7 +1941,7 @@ class TestReloadableKeyRegistry:
             if not any(k == d or k.startswith(d + ".") for d in Agent.reloadable_keys)
         }
         assert not missing, (
-            f"Agent.on_config_reload reads {sorted(missing)} but "
+            f"Agent.on_config_watcher_reloaded reads {sorted(missing)} but "
             f"reloadable_keys is {Agent.reloadable_keys}"
         )
 
@@ -1988,7 +1957,7 @@ class TestReloadableKeyRegistry:
             if not any(k == d or k.startswith(d + ".") for d in FunnelPlugin.reloadable_keys)
         }
         assert not missing, (
-            f"FunnelPlugin.on_config_reload reads {sorted(missing)} but "
+            f"FunnelPlugin.on_config_watcher_reloaded reads {sorted(missing)} but "
             f"reloadable_keys is {FunnelPlugin.reloadable_keys}"
         )
 
@@ -2002,7 +1971,7 @@ class TestReloadableKeyRegistry:
             if not any(k == d or k.startswith(d + ".") for d in ForkPlugin.reloadable_keys)
         }
         assert not missing, (
-            f"ForkPlugin.on_config_reload reads {sorted(missing)} but "
+            f"ForkPlugin.on_config_watcher_reloaded reads {sorted(missing)} but "
             f"reloadable_keys is {ForkPlugin.reloadable_keys}"
         )
 
@@ -2103,7 +2072,7 @@ async def test_a_non_string_llm_key_refuses_the_reload(tmp_path, caplog):
     )
 
     pm = MagicMock()
-    pm.hook.on_config_reload.get_hookimpls.return_value = []
+    pm.hook.on_config_watcher_reloaded.get_hookimpls.return_value = []
     plugin = ConfigWatcherPlugin()
     await plugin.on_init(
         pm=pm,
@@ -2155,7 +2124,7 @@ async def test_a_scalar_daemon_section_refuses_the_reload_naming_it(tmp_path, ca
     config_file.write_text(base)
 
     pm = MagicMock()
-    pm.hook.on_config_reload.get_hookimpls.return_value = []
+    pm.hook.on_config_watcher_reloaded.get_hookimpls.return_value = []
     plugin = ConfigWatcherPlugin()
     await plugin.on_init(
         pm=pm,

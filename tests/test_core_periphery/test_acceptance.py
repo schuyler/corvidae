@@ -65,6 +65,7 @@ async def test_task_start_refused_but_tool_result_accepted_at_max_waiting(
             result_received.set()
 
     monkeypatch.setattr(agent, "_process_queue_item", record)
+    agent._mark_started()
 
     # The kernel pieces the subagent tool needs: a stub LLM and the tool set.
     llm = LLMPlugin(pm)
@@ -80,7 +81,7 @@ async def test_task_start_refused_but_tool_result_accepted_at_max_waiting(
     pm.register(subagent, name="subagent")
     await subagent.on_start(config=CONFIG)
     tool_list: list = []
-    subagent.register_tools(tool_registry=tool_list)
+    await subagent.on_register_tools(tool_registry=tool_list)
     # The Agent dispatches tools from its own table, as after refresh.
     agent._tools = {t.name: t.fn for t in tool_list}
 

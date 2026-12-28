@@ -88,7 +88,7 @@ class Env:
     async def rows(self, messages: list[dict]) -> list[int]:
         """Persist ``messages`` as ordinary message rows; returns their ids."""
         return [
-            await self.persistence.persist_message(
+            await self.persistence.log_message(
                 channel=self.channel, message=dict(m), message_type=MessageType.MESSAGE
             )
             for m in messages

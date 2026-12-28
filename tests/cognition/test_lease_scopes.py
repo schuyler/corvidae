@@ -199,7 +199,7 @@ async def test_appraisal_stage2_is_keyed_by_channel(env: Env, caplog: pytest.Log
     caplog.set_level(logging.WARNING)
     env.channel.conversation = window_of(env.channel.id, [41, 42])
     env.channel.conversation.tool_view = ToolView()
-    await env.appraisal.on_message_persisted(
+    await env.appraisal.on_trace_started(
         channel=env.channel, trace_id="k", rowid=41, text="is the heater the culprit?", annotations={})
     # The reply row stage 2 cuts its fork at (#341).
     env.appraisal._record_reply(env.channel, "k")
@@ -216,7 +216,7 @@ async def test_critique_lens_is_keyed_by_channel(env: Env, caplog: pytest.LogCap
     caplog.set_level(logging.WARNING)
     env.channel.conversation = window_of(env.channel.id, [7, 8])
     env.channel.conversation.tool_view = ToolView()
-    await env.critique.on_message_persisted(
+    await env.critique.on_trace_started(
         channel=env.channel, trace_id="k", rowid=7, text="when is the meeting?", annotations={})
 
     # The before-send point runs the lens fork inline through the public hook

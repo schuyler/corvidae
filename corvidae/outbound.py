@@ -1,7 +1,7 @@
 """Outbound events: what the agent asks a transport to show.
 
-The ``send(channel, event)`` hook carries one of these dataclasses.
-``TransportPlugin.send`` (corvidae/hooks.py) filters the event to the
+The ``on_send(channel, event)`` hook carries one of these dataclasses.
+``TransportPlugin.on_send`` (corvidae/hooks.py) filters the event to the
 transport that owns the channel and dispatches it by type to that
 transport's ``send_message``, ``send_thinking``, ``send_tool_status`` or
 ``send_progress`` method. A new kind of outbound event is a new dataclass
@@ -74,5 +74,5 @@ class OutboundProgress:
     text: str
 
 
-# Every event the ``send`` hook can carry.
+# Every event the ``on_send`` hook can carry.
 Outbound = OutboundMessage | OutboundThinking | OutboundToolStatus | OutboundProgress

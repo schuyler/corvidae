@@ -80,7 +80,7 @@ async def build_env(tmp_path, chat_text=VALID_STAGE2_JSON, start_worker=False):
     await init_db(db)
 
     pm = create_plugin_manager()
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db, persistence.writer = await attach_store(db)
     pm.register(persistence, name="persistence")
 
@@ -154,7 +154,7 @@ async def _originate(env, trace_id, rowid=1, text="the user asked"):
     """Record the exchange's originating row, as the Agent does when it
     persists the user message. Stage 2 forks only when this row is known
     and in the window; without it the stage skips (#320)."""
-    await env.appraisal.on_message_persisted(
+    await env.appraisal.on_trace_started(
         channel=env.channel, trace_id=trace_id, rowid=rowid, text=text, annotations={},
     )
 
@@ -173,26 +173,26 @@ async def _read_appraisal(recorder, key):
 
 # ---------------------------------------------------------------------------
 # 0. Originating-text LRU (moved from Agent to AppraisalPlugin, §1.4/§1.5).
-# Fed by a new on_message_persisted hookimpl; read from appraisal's own LRU.
+# Fed by a new on_trace_started hookimpl; read from appraisal's own LRU.
 # ---------------------------------------------------------------------------
 
 
 class TestOriginatingTextLRU:
-    async def test_on_message_persisted_populates_the_lru(self, tmp_path):
+    async def test_on_trace_started_populates_the_lru(self, tmp_path):
         env = await build_env(tmp_path)
-        await env.appraisal.on_message_persisted(
+        await env.appraisal.on_trace_started(
             channel=env.channel, trace_id="k-lru-1", rowid=5,
             text="the original user text", annotations={},
         )
         assert env.appraisal._originating_text.get("k-lru-1") == "the original user text"
         await _teardown(env)
 
-    async def test_on_message_persisted_accepts_nullable_rowid(self, tmp_path):
-        """on_message_persisted fires for originating items regardless of
+    async def test_on_trace_started_accepts_nullable_rowid(self, tmp_path):
+        """on_trace_started fires for originating items regardless of
         persistence outcome (rowid nullable, §1.1/§1.2) -- the LRU write
         does not depend on rowid being non-None."""
         env = await build_env(tmp_path)
-        await env.appraisal.on_message_persisted(
+        await env.appraisal.on_trace_started(
             channel=env.channel, trace_id="k-lru-none", rowid=None,
             text="text with no rowid yet", annotations={},
         )
@@ -210,7 +210,7 @@ class TestOriginatingTextLRU:
 
         env = await build_env(tmp_path)
         for i in range(ORIGINATING_TEXT_LRU_MAXSIZE + 1):
-            await env.appraisal.on_message_persisted(
+            await env.appraisal.on_trace_started(
                 channel=env.channel, trace_id=f"k-{i}", rowid=i,
                 text=f"text {i}", annotations={},
             )
@@ -227,14 +227,14 @@ class TestOriginatingTextLRU:
         self, tmp_path
     ):
         """The exchange's true originating text is recoverable through a
-        tool cycle: on_message_persisted records it once, at the
+        tool cycle: on_trace_started records it once, at the
         originating USER row. on_agent_response's request_text is the last
         tool-result turn's text (never the true originating text, per its
         legacy semantics -- see test_phase2a_wp21.py's
         test_final_on_agent_response_request_text_stays_last_turn_text),
         yet the stage-2 prompt is still built from the recovered text."""
         env = await build_env(tmp_path)
-        await env.appraisal.on_message_persisted(
+        await env.appraisal.on_trace_started(
             channel=env.channel, trace_id="k-cycle", rowid=1,
             text="the original user text", annotations={},
         )

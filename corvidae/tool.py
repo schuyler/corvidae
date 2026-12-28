@@ -273,7 +273,7 @@ class ToolRegistry:
     """Holds Tool instances. Provides dict and schema list views.
 
     Plugins append Tool instances (or bare callables) to the registry
-    during the register_tools hook. Bare callables are auto-wrapped via
+    during the on_register_tools hook. Bare callables are auto-wrapped via
     Tool.from_function() for backward compatibility.
     """
 
@@ -763,6 +763,5 @@ def declares_untrusted_output(tool_fn: Callable | None) -> bool:
 
 
 def declares_read_only(tool_fn: Callable | None) -> bool:
-    """True when the tool declares ``reads_only = True``: it changes nothing,
-    so a fork may call it (#1190). Nothing is read-only by default."""
+    """True when the tool declares ``reads_only = True``: it changes nothing. Nothing is read-only by default."""
     return getattr(tool_fn, "reads_only", False) is True

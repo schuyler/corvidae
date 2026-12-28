@@ -153,7 +153,7 @@ class TestUseSkill:
         skills = await _setup_skills(plugin, skills_dir.name, str(tmp_path))
 
         tools: list = []
-        skills.register_tools(tools)
+        await skills.on_register_tools(tools)
         assert len(tools) == 1
         assert tools[0].__name__ == "use_skill"
 
@@ -168,7 +168,7 @@ class TestUseSkill:
         skills = await _setup_skills(plugin, skills_dir.name, str(tmp_path))
 
         tools: list = []
-        skills.register_tools(tools)
+        await skills.on_register_tools(tools)
         result = await tools[0]("nonexistent")
         assert "not found" in result.lower()
         assert "develop" in result  # lists available
@@ -180,7 +180,7 @@ class TestUseSkill:
         skills = await _setup_skills(plugin, skills_dir.name, str(tmp_path))
 
         tools: list = []
-        skills.register_tools(tools)
+        await skills.on_register_tools(tools)
         result = await tools[0]()
         assert "develop" in result
         assert "systemd-run" in result
@@ -194,7 +194,7 @@ class TestUseSkill:
         skills = await _setup_skills(plugin, "empty_skills", str(tmp_path))
 
         tools: list = []
-        skills.register_tools(tools)
+        await skills.on_register_tools(tools)
         result = await tools[0]()
         assert "No skills available" in result
         await db.close()
@@ -212,7 +212,7 @@ class TestUseSkill:
 
         tools: list = []
         skills = plugin.pm.get_plugin("skills")
-        skills.register_tools(tools)
+        await skills.on_register_tools(tools)
         result = await tools[0]("../outside")
         assert "not found" in result.lower()
         assert "SECRET CONTENT" not in result
@@ -226,7 +226,7 @@ class TestUseSkill:
 
         tools: list = []
         skills = plugin.pm.get_plugin("skills")
-        skills.register_tools(tools)
+        await skills.on_register_tools(tools)
         result = await tools[0]("/etc/passwd")
         assert "not found" in result.lower()
         await db.close()
@@ -248,7 +248,7 @@ class TestUseSkill:
         skills = await _setup_skills(plugin, "skills", str(tmp_path))
 
         tools: list = []
-        skills.register_tools(tools)
+        await skills.on_register_tools(tools)
 
         # Both the display name and the directory name should work
         result1 = await tools[0]("display-name")
@@ -275,7 +275,7 @@ class TestUseSkill:
         skills = await _setup_skills(plugin, "skills", str(tmp_path))
 
         tools: list = []
-        skills.register_tools(tools)
+        await skills.on_register_tools(tools)
         result = await tools[0]("nonexistent")
         assert "not found" in result.lower()
         # Should list the directory name
@@ -289,7 +289,7 @@ class TestUseSkill:
         skills = await _setup_skills(plugin, skills_dir.name, str(tmp_path))
 
         tools: list = []
-        skills.register_tools(tools)
+        await skills.on_register_tools(tools)
 
         # Delete the skill file after index is built
         (skills_dir / "develop" / "SKILL.md").unlink()
@@ -472,7 +472,7 @@ class TestScanEdgeCases:
         skills = await _setup_skills(plugin, skills_dir.name, str(tmp_path))
 
         tools: list = []
-        skills.register_tools(tools)
+        await skills.on_register_tools(tools)
 
         # Write a new skill
         late = skills_dir / "late-skill"

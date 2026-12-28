@@ -847,13 +847,14 @@ class TestMessageRowIdAcrossAwait:
         async def persist(channel, message, message_type):
             # Anything can append to the window while the row is being written.
             conv.append({"role": "user", "content": "racer"}, MessageType.MESSAGE)
-            return [4242]
+            return 4242
 
         async def persisted(**kwargs):
             return None
 
+        plugin._persistence = SimpleNamespace(log_message=persist)
         real_pm, plugin.pm = plugin.pm, SimpleNamespace(
-            ahook=SimpleNamespace(persist_message=persist, on_message_persisted=persisted),
+            ahook=SimpleNamespace(on_trace_started=persisted),
         )
         try:
             await plugin._append_and_persist_message(
@@ -880,13 +881,10 @@ class TestMarkerRowIdAcrossAwait:
 
         async def persist(channel, message, message_type):
             conv.append({"role": "user", "content": "racer"}, MessageType.MESSAGE)
-            return [4242]
+            return 4242
 
-        real_pm, plugin.pm = plugin.pm, SimpleNamespace(ahook=SimpleNamespace(persist_message=persist))
-        try:
-            await plugin._append_unsent_marker(channel, "final", "never sent")
-        finally:
-            plugin.pm = real_pm
+        plugin._persistence = SimpleNamespace(log_message=persist)
+        await plugin._append_unsent_marker(channel, "final", "never sent")
 
         marker = next(m for m in conv.messages if unsent_marker_emission(m.get("content")) is not None)
         racer = next(m for m in conv.messages if m.get("content") == "racer")
@@ -904,15 +902,12 @@ class TestMarkerRowIdAcrossAwait:
 
         async def persist(channel, message, message_type):
             conv.append({"role": "user", "content": "racer"}, MessageType.MESSAGE)
-            return [4343]
+            return 4343
 
-        real_pm, plugin.pm = plugin.pm, SimpleNamespace(ahook=SimpleNamespace(persist_message=persist))
-        try:
-            await plugin._append_suppressed_tool_calls_marker(
-                channel, [{"function": {"name": "shell"}}]
-            )
-        finally:
-            plugin.pm = real_pm
+        plugin._persistence = SimpleNamespace(log_message=persist)
+        await plugin._append_suppressed_tool_calls_marker(
+            channel, [{"function": {"name": "shell"}}]
+        )
 
         marker = next(
             m for m in conv.messages

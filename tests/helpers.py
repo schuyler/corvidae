@@ -17,15 +17,15 @@ from corvidae.hooks import hookimpl
 
 
 def sent(pm, kind: type) -> list[tuple[object, object]]:
-    """Return (channel, event) for every ``send`` of an event of ``kind``.
+    """Return (channel, event) for every ``on_send`` of an event of ``kind``.
 
     Reads the AsyncMock that ``build_plugin_and_channel`` installs as
-    ``pm.ahook.send``, in call order. ``kind`` is an outbound event class
+    ``pm.ahook.on_send``, in call order. ``kind`` is an outbound event class
     from corvidae.outbound, e.g. ``sent(pm, OutboundMessage)``.
     """
     return [
         (call.kwargs["channel"], call.kwargs["event"])
-        for call in pm.ahook.send.await_args_list
+        for call in pm.ahook.on_send.await_args_list
         if isinstance(call.kwargs["event"], kind)
     ]
 
@@ -118,7 +118,7 @@ async def build_plugin_and_channel(
     Args:
         agent_defaults: Override AGENT_DEFAULTS for channel registry.
         channel_config: Override default ChannelConfig.
-        mock_send: If True, replace the outbound ``send`` hook with an
+        mock_send: If True, replace the outbound ``on_send`` hook with an
             AsyncMock; read what was sent with ``sent()``.
         mock_on_agent_response: If True, replace on_agent_response hook with AsyncMock.
         db_path: The session DB; a file path lets a second connection (e.g.
@@ -153,7 +153,7 @@ async def build_plugin_and_channel(
     pm.register(registry, name="registry")
 
     if mock_send:
-        pm.ahook.send = AsyncMock()
+        pm.ahook.on_send = AsyncMock()
     if mock_on_agent_response:
         pm.ahook.on_agent_response = AsyncMock()
 
@@ -162,7 +162,7 @@ async def build_plugin_and_channel(
     await task_plugin.on_init(pm=pm, config={})
     await task_plugin.on_start(config={})
 
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db, persistence.writer = reader, writer
     persistence._registry = registry
     pm.register(persistence, name="persistence")
@@ -179,6 +179,7 @@ async def build_plugin_and_channel(
         pm.add_hookspecs(Agent.hookspecs)
     plugin.pm = pm
     plugin._registry = registry
+    plugin._persistence = persistence
     plugin._fence_key = b"k" * 32
 
     channel = registry.get_or_create(
@@ -220,7 +221,7 @@ class FakeForkAgent(ForkPlugin):
     ``view_calls`` records the channel ids view_inputs was asked about.
 
     A test registers it under ``"fork"`` (``add_kernel_fork``) before it
-    starts the caller. Its ``on_init``, ``on_start`` and ``on_config_reload``
+    starts the caller. Its ``on_init``, ``on_start`` and ``on_config_watcher_reloaded``
     are plain methods, not hookimpls, so a manager's broadcasts skip it.
     """
 
@@ -256,7 +257,7 @@ class FakeForkAgent(ForkPlugin):
     async def on_start(self, config):
         pass
 
-    async def on_config_reload(self, config):
+    async def on_config_watcher_reloaded(self, config):
         pass
 
     def fork_enabled(self, stage):
@@ -271,19 +272,16 @@ class FakeForkAgent(ForkPlugin):
         return ViewInputs(self.system_prompt, self.max_tokens, "system", b"k" * 32)
 
     async def fork(self, channel, instruction, *, stage, cut=None, extra_body=None,
-                   snapshot=None, max_tool_calls=None, yield_to_caller=None):
+                   snapshot=None, continuation=(), offer_tools=False):
         import json
 
         from corvidae.attribution import get_attribution
         from corvidae.fork import ForkResult
 
-        # ``max_tool_calls`` and ``yield_to_caller`` are ForkPlugin.fork's
-        # (#1190 PR 2); both are recorded as passed (None: the caller left it out) so
-        # a test can assert what a caller asked for.
         self.calls.append({
             "instruction": instruction, "stage": stage, "cut": cut, "extra_body": extra_body,
             "attribution": dict(get_attribution()), "snapshot": snapshot,
-            "max_tool_calls": max_tool_calls, "yield_to_caller": yield_to_caller,
+            "continuation": list(continuation), "offer_tools": offer_tools,
         })
         if self.error is not None and (self.fail_marker is None or self.fail_marker in instruction):
             raise self.error
@@ -691,7 +689,7 @@ class StubAgent(Agent):
     async def on_compaction(self, channel, summary_msg, retain_count, compacted_ids):
         pass
 
-    async def on_config_reload(self, config):
+    async def on_config_watcher_reloaded(self, config):
         pass
 
 
@@ -730,6 +728,21 @@ def add_kernel_agent(pm, agent=None):
     return agent
 
 
+async def add_kernel_tools(pm):
+    """Return the "tools" ``pm`` holds, registering an initialised tool
+    collection when it holds none. Critique resolves it in ``on_start`` for
+    its tool calls' timeouts."""
+    from corvidae.tool_collection import ToolCollectionPlugin
+
+    existing = pm.get_plugin("tools")
+    if existing is not None:
+        return existing
+    tools = ToolCollectionPlugin()
+    pm.register(tools, name="tools")
+    await tools.on_init(pm, {})
+    return tools
+
+
 def use_fork(plugin, fork):
     """Make ``fork`` the fork plugin ``plugin``'s manager holds and ``plugin``
     uses, in place of the one registered when ``plugin`` started (a caller
@@ -745,11 +758,12 @@ def use_fork(plugin, fork):
 async def start_with_fork(plugin, fork=None, agent=None, config=None):
     """Start ``plugin`` (compaction or critique) with ``config`` after
     registering what it resolves in ``on_start``: ``fork`` (default every stage
-    off) and ``agent`` (default a ``StubAgent``), unless the manager holds
-    them. Returns the fork plugin."""
+    off), ``agent`` (default a ``StubAgent``) and ``tools``, unless the manager
+    holds them. Returns the fork plugin."""
     pm = plugin.pm
     fork = add_kernel_fork(pm, fork)
     add_kernel_agent(pm, agent)
+    await add_kernel_tools(pm)
     await plugin.on_start(config if config is not None else {})
     return fork
 
@@ -769,19 +783,13 @@ async def started_compaction(pm=None, fork=None, agent=None):
 async def start_fork_plugin(agent):
     """The real fork plugin on ``agent``'s manager, initialised and started.
 
-    The manager holds the plugin's other dependencies (the agent, an LLM
-    plugin, the registry); a tool collection is registered when there is none.
-    Returns the plugin the manager already holds when there is one.
+    The manager holds the plugin's dependencies (the agent, an LLM plugin,
+    the registry). Returns the plugin the manager already holds when there is
+    one.
     """
-    from corvidae.tool_collection import ToolCollectionPlugin
-
     pm = agent.pm
     if pm.get_plugin("fork") is not None:
         return pm.get_plugin("fork")
-    if pm.get_plugin("tools") is None:
-        tools = ToolCollectionPlugin()
-        pm.register(tools, name="tools")
-        await tools.on_init(pm, {})
     fork = ForkPlugin()
     pm.register(fork, name="fork")
     await fork.on_init(pm, {"agent": {"forks": {"enabled": True}}})

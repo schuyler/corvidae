@@ -2,7 +2,7 @@
 
 Polls the config file's mtime every `daemon.config_poll_interval` seconds
 (default 2.0). On change, re-parses YAML, deep-merges CLI overrides, validates,
-and dispatches `on_config_reload` to each plugin individually.
+and dispatches `on_config_watcher_reloaded` to each plugin individually.
 
 Config:
     daemon:
@@ -35,7 +35,7 @@ from corvidae.channel import (
     parse_channel_config,
     validate_agent_config,
 )
-from corvidae.hooks import CorvidaePlugin, hookimpl
+from corvidae.hooks import CorvidaePlugin, hookimpl, hookspec
 from corvidae.llm_plugin import parse_llm_config
 from corvidae.runtime import deep_merge
 from corvidae.shutdown import parse_shutdown_timeouts
@@ -121,9 +121,31 @@ def _changed_leaf_keys(
 _DEFAULT_POLL_INTERVAL = 2.0
 
 
+class ConfigWatcherSpec:
+    """Hooks the ``config_watcher`` plugin declares itself."""
+
+    @hookspec
+    async def on_config_watcher_reloaded(self, config: dict) -> None:
+        """Called when agent.yaml is reloaded from disk.
+
+        Grammar class: observe (broadcast; return value ignored).
+
+        Plugins should re-read their configuration from the new config dict.
+        The config dict has already been merged with CLI overrides and validated.
+
+        This hook fires on the event loop thread. Plugins must not block.
+        Errors are caught per-plugin and logged; they do not prevent other
+        plugins from receiving the update.
+
+        Args:
+            config: The full re-parsed and merged config dict.
+        """
+
+
 class ConfigWatcherPlugin(CorvidaePlugin):
     """Plugin that watches agent.yaml for changes and reloads config on the fly."""
 
+    hookspecs = ConfigWatcherSpec
     depends_on = frozenset()
 
     def __init__(self) -> None:
@@ -224,7 +246,7 @@ class ConfigWatcherPlugin(CorvidaePlugin):
            (nothing is applied, #208).
         4. Update ChannelRegistry.agent_defaults from the new agent config.
         5. Apply the parsed channel entries (cannot fail validation now).
-        6. Dispatch on_config_reload to each plugin with per-plugin error isolation.
+        6. Dispatch on_config_watcher_reloaded to each plugin with per-plugin error isolation.
         """
         # Step 1: Parse YAML from disk.
         # Decoded explicitly, as at startup: UTF-8 whatever the locale, and a
@@ -343,7 +365,7 @@ class ConfigWatcherPlugin(CorvidaePlugin):
         # Step 5b: Report changes no plugin reloads (they wait for a restart).
         self._warn_restart_only_changes(new_config)
 
-        # Step 6: Dispatch on_config_reload to each plugin individually.
+        # Step 6: Dispatch on_config_watcher_reloaded to each plugin individually.
         await self._dispatch_config_reload(new_config)
 
     def _reloadable_prefixes(self) -> tuple[str, ...]:
@@ -408,7 +430,7 @@ class ConfigWatcherPlugin(CorvidaePlugin):
         self._reported_pending = still_pending
 
     async def _dispatch_config_reload(self, config: dict) -> None:
-        """Dispatch on_config_reload to each plugin with per-plugin error isolation.
+        """Dispatch on_config_watcher_reloaded to each plugin with per-plugin error isolation.
 
         Bypasses pm.ahook to avoid asyncio.gather, which would abort all
         remaining plugins if one raises (apluggy broadcast uses gather without
@@ -419,7 +441,7 @@ class ConfigWatcherPlugin(CorvidaePlugin):
         behavior: hookimpls that omit 'config' from their signature receive
         no arguments rather than raising TypeError.
         """
-        hook = self.pm.hook.on_config_reload
+        hook = self.pm.hook.on_config_watcher_reloaded
         hookimpls = hook.get_hookimpls()
         caller_kwargs = {"config": config}
 
@@ -435,6 +457,6 @@ class ConfigWatcherPlugin(CorvidaePlugin):
                 await hook_impl.function(**impl_kwargs)
             except Exception:
                 logger.exception(
-                    "on_config_reload failed for plugin %s",
+                    "on_config_watcher_reloaded failed for plugin %s",
                     hook_impl.plugin_name,
                 )

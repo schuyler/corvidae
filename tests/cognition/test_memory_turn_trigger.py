@@ -68,7 +68,7 @@ async def seed_window_bounds(env: SimpleNamespace) -> None:
     # Big non-MESSAGE rows: counting any of them would overshoot N by a lot.
     for mtype in (MessageType.CONTEXT, MessageType.SUMMARY, MessageType.UNSENT):
         message = {"role": "assistant", "content": f"{mtype.value} filler " * 40}
-        rowid = await env.persistence.persist_message(
+        rowid = await env.persistence.log_message(
             channel=env.channel, message=message, message_type=mtype,
         )
         env.channel.conversation.messages.append(
@@ -228,7 +228,7 @@ async def test_one_consolidation_in_flight_across_turn_and_idle(make_env):
 
     memory._consolidate_range = gated
     # Persist one more row so idle has something past the watermark.
-    new_id = await env.persistence.persist_message(
+    new_id = await env.persistence.log_message(
         channel=env.channel, message={"role": "user", "content": "and another thing"},
         message_type=MessageType.MESSAGE,
     )
@@ -260,7 +260,7 @@ async def test_turn_range_end_is_read_in_the_hook(make_env):
         "role": "user", "content": "one more thing", "_db_id": late_id,
         "_message_type": MessageType.MESSAGE,
     })
-    persisted = await env.persistence.persist_message(
+    persisted = await env.persistence.log_message(
         channel=env.channel, message={"role": "user", "content": "one more thing"},
         message_type=MessageType.MESSAGE,
     )
@@ -296,7 +296,7 @@ async def test_late_message_consolidated_exactly_once(make_env):
         "role": "user", "content": "one more thing", "_db_id": late_id,
         "_message_type": MessageType.MESSAGE,
     })
-    persisted = await env.persistence.persist_message(
+    persisted = await env.persistence.log_message(
         channel=env.channel, message={"role": "user", "content": "one more thing"},
         message_type=MessageType.MESSAGE,
     )
@@ -314,7 +314,7 @@ async def test_late_message_consolidated_exactly_once(make_env):
     # watermark is at env.ids[-1], so enough new rows (past it) are needed for
     # their token sum to reach the threshold.
     for i in range(4):
-        rowid = await env.persistence.persist_message(
+        rowid = await env.persistence.log_message(
             channel=env.channel,
             message={"role": "user", "content": f"filler {i} to push past the threshold"},
             message_type=MessageType.MESSAGE,

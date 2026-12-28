@@ -99,7 +99,7 @@ class TestRegistration:
 
     async def test_tool_is_registered_when_configured(self, env):
         tools: list = []
-        env.h.plugin.register_tools(tools)
+        await env.h.plugin.on_register_tools(tools)
         assert env.h.plugin.send_signal_attachment in tools
 
     async def test_tool_is_not_registered_when_inert(self, tmp_path):
@@ -107,7 +107,7 @@ class TestRegistration:
         h = await _start_plugin(tmp_path, omit_signal_block=True, wait_connect=False)
         try:
             tools: list = []
-            h.plugin.register_tools(tools)
+            await h.plugin.on_register_tools(tools)
             assert tools == []
         finally:
             await _stop_plugin(h)
@@ -124,8 +124,8 @@ class TestRegistration:
         d = await _start_discord()
         try:
             tools: list = []
-            env.h.plugin.register_tools(tools)
-            d.plugin.register_tools(tools)
+            await env.h.plugin.on_register_tools(tools)
+            await d.plugin.on_register_tools(tools)
             names = [Tool.from_function(t).name for t in tools]
             assert "send_signal_attachment" in names
             assert len(names) == len(set(names)), names

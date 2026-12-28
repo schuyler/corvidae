@@ -30,7 +30,7 @@ WORK = "BACKGROUND_WORK"
 RESULT = "BACKGROUND_RESULT"
 LAUNCH = "LAUNCH_BACKGROUND"
 TURN_HOOKS = {
-    "on_message_persisted", "before_agent_turn", "should_send_response",
+    "on_trace_started", "before_agent_turn", "should_send_response",
     "on_agent_response", "before_held_compose",
 }
 
@@ -63,8 +63,8 @@ class Recorder:
         self.records.append(Record("on_notify", None, dict(annotations or {}), text, source))
 
     @hookimpl
-    async def on_message_persisted(self, channel, trace_id, rowid, text, annotations):
-        self.records.append(Record("on_message_persisted", trace_id, dict(annotations), text))
+    async def on_trace_started(self, channel, trace_id, rowid, text, annotations):
+        self.records.append(Record("on_trace_started", trace_id, dict(annotations), text))
 
     @hookimpl
     async def before_agent_turn(self, channel, trace_id, annotations):
@@ -93,9 +93,9 @@ class Recorder:
     def report_trace(self) -> str | None:
         """The trace of the row that holds the report."""
         hits = [r for r in self.records
-                if r.hook == "on_message_persisted" and RESULT in r.text]
+                if r.hook == "on_trace_started" and RESULT in r.text]
         assert len(hits) == 1, (
-            f"on_message_persisted records holding the report: {hits}; "
+            f"on_trace_started records holding the report: {hits}; "
             f"all records: {self.records}"
         )
         return hits[0].trace_id
@@ -252,7 +252,7 @@ async def test_report_launched_on_a_later_hop_starts_its_own_trace(held_stack) -
     await drained(stack)
 
     persisted = [r for r in recorder.records
-                 if r.hook == "on_message_persisted" and RESULT in r.text]
+                 if r.hook == "on_trace_started" and RESULT in r.text]
     assert len(persisted) == 1, f"report rows persisted: {persisted}"
     report_trace = persisted[0].trace_id
     assert report_trace != minted

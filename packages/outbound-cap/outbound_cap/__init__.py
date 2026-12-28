@@ -141,6 +141,7 @@ class OutboundCapPlugin(CorvidaePlugin):
 
     # The sliding window runs on the kernel clock, so a test can swap it.
     depends_on = frozenset({"clock"})
+    optional_depends_on = frozenset({"config_watcher"})
 
     @hookimpl
     async def on_init(self, pm, config: dict) -> None:
@@ -172,7 +173,7 @@ class OutboundCapPlugin(CorvidaePlugin):
             self._check_window(block)
 
     @hookimpl
-    async def on_config_reload(self, config: dict) -> None:
+    async def on_config_watcher_reloaded(self, config: dict) -> None:
         """Adopt the reloaded config; a bad value is logged and ignored.
 
         The kernel has already merged and validated the file, so a value that

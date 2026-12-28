@@ -135,7 +135,7 @@ class TestAtomicSection:
         message = {"role": "user", "content": "concurrent"}
         _, persisted = await asyncio.gather(
             consolidate(memory, channel, rowids),
-            persistence.persist_message(channel, message, MessageType.MESSAGE),
+            persistence.log_message(channel, message, MessageType.MESSAGE),
         )
 
         assert persisted is not None
@@ -147,7 +147,7 @@ class TestAtomicSection:
 class TestIsolationFromOtherWriters:
     """R2: no other plugin shares memory's write transaction."""
 
-    async def test_concurrent_persist_message_survives_failed_consolidation(
+    async def test_concurrent_log_message_survives_failed_consolidation(
         self, tmp_path
     ):
         path = str(tmp_path / "sessions.db")
@@ -159,12 +159,12 @@ class TestIsolationFromOtherWriters:
         rowids = await seed_dialog(persistence, channel, DIALOG)
         Injector(persistence, "INSERT INTO memory_vec")
 
-        # A persist_message issued while consolidation's unit is failing and
+        # A log_message issued while consolidation's unit is failing and
         # rolling back: its own unit must commit regardless.
         message = {"role": "user", "content": "pending row"}
         results = await asyncio.gather(
             consolidate(memory, channel, rowids),
-            persistence.persist_message(channel, message, MessageType.MESSAGE),
+            persistence.log_message(channel, message, MessageType.MESSAGE),
         )
         pending_id = results[1]
         assert pending_id is not None

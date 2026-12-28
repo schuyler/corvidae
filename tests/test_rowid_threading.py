@@ -1,9 +1,8 @@
 """Tests for rowid threading (Phase 1a WP1a.2, bootstrap-mapping §4.8).
 
 Window messages carry their message_log rowid as an internal ``_db_id`` tag:
-- PersistencePlugin.persist_message returns the inserted rowid.
-- The agent resolves the broadcast results and attaches the rowid to the
-  in-window copy of the message.
+- PersistencePlugin.log_message returns the inserted rowid.
+- The agent attaches the rowid to the in-window copy of the message.
 - Every serialization boundary strips all ``_``-prefixed keys.
 - resolve_conversation re-attaches ids on reload.
 - Compaction fires on_compaction with the ids of exactly the compacted
@@ -21,7 +20,7 @@ from corvidae.trace import mint_trace_id
 from corvidae.channel import Channel
 from corvidae.compaction import CompactionPlugin
 from corvidae.context import ContextWindow, MessageType
-from corvidae.hooks import resolve_single_result
+from corvidae.hooks import create_plugin_manager, resolve_single_result
 from corvidae.persistence import PersistencePlugin, init_db
 
 from helpers import FakeForkAgent, build_plugin_and_channel, drain, attach_store
@@ -66,11 +65,11 @@ class TestRowidAttachment:
             assert json.loads(row[0])["content"] == tagged["content"]
 
     async def test_persistence_returns_rowid(self, db):
-        """persist_message returns the inserted message_log rowid."""
-        persistence = PersistencePlugin()
+        """log_message returns the inserted message_log rowid."""
+        persistence = PersistencePlugin(create_plugin_manager())
         persistence.db, persistence.writer = await attach_store(db)
         channel = Channel(transport="test", scope="rowid")
-        rowid = await persistence.persist_message(
+        rowid = await persistence.log_message(
             channel=channel,
             message={"role": "user", "content": "x"},
             message_type=MessageType.MESSAGE,
@@ -100,7 +99,7 @@ class TestUnderscoreStrips:
 
     async def test_persisted_json_contains_no_underscore_keys(self, db):
         """Persistence write paths strip every _-prefixed key."""
-        persistence = PersistencePlugin()
+        persistence = PersistencePlugin(create_plugin_manager())
         persistence.db, persistence.writer = await attach_store(db)
         channel = Channel(transport="test", scope="strip")
 
@@ -110,7 +109,7 @@ class TestUnderscoreStrips:
             "_message_type": MessageType.MESSAGE,
             "_db_id": 7,
         }
-        rowid = await persistence.persist_message(
+        rowid = await persistence.log_message(
             channel=channel, message=message, message_type=MessageType.MESSAGE
         )
         async with db.execute(
@@ -140,14 +139,14 @@ class TestUnderscoreStrips:
 class TestReloadReattachesIds:
     async def test_resolve_conversation_returns_db_ids(self, db):
         """resolve_conversation re-attaches the id column as _db_id."""
-        persistence = PersistencePlugin()
+        persistence = PersistencePlugin(create_plugin_manager())
         persistence.db, persistence.writer = await attach_store(db)
         channel = Channel(transport="test", scope="reload")
 
         rowids = []
         for content in ("one", "two"):
             rowids.append(
-                await persistence.persist_message(
+                await persistence.log_message(
                     channel=channel,
                     message={"role": "user", "content": content},
                     message_type=MessageType.MESSAGE,
@@ -159,11 +158,11 @@ class TestReloadReattachesIds:
 
     async def test_resolve_conversation_after_summary_carries_ids(self, db):
         """The post-summary reload path also re-attaches ids."""
-        persistence = PersistencePlugin()
+        persistence = PersistencePlugin(create_plugin_manager())
         persistence.db, persistence.writer = await attach_store(db)
         channel = Channel(transport="test", scope="reload2")
 
-        await persistence.persist_message(
+        await persistence.log_message(
             channel=channel,
             message={"role": "user", "content": "old"},
             message_type=MessageType.MESSAGE,
@@ -174,7 +173,7 @@ class TestReloadReattachesIds:
             retain_count=1,
             compacted_ids=[],
         )
-        recent_id = await persistence.persist_message(
+        recent_id = await persistence.log_message(
             channel=channel,
             message={"role": "user", "content": "recent"},
             message_type=MessageType.MESSAGE,
@@ -207,7 +206,7 @@ class TestCompactionCarriesCompactedIds:
             conv.append({"role": "user", "content": f"message number {i} " * 10})
             conv.messages[-1]["_db_id"] = 100 + i
 
-        result = await plugin.resolve_compaction(channel, conv, max_tokens=10)
+        result = await plugin.resolve_agent_compaction(channel, conv, max_tokens=10)
         assert result is True
 
         call_kwargs = plugin.pm.ahook.on_compaction.call_args.kwargs
@@ -241,7 +240,7 @@ class TestCompactionCarriesCompactedIds:
             conv.append({"role": "user", "content": f"message number {i} " * 10})
             conv.messages[-1]["_db_id"] = 200 + i
 
-        await plugin.resolve_compaction(channel, conv, max_tokens=10)
+        await plugin.resolve_agent_compaction(channel, conv, max_tokens=10)
         assert main.chat_calls, "the view call was not made"
         for msg in main.chat_calls[0]["messages"]:
             assert not any(k.startswith("_") for k in msg)

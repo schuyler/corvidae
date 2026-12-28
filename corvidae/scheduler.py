@@ -598,6 +598,7 @@ class SchedulerPlugin(CorvidaePlugin):
     """
 
     depends_on = frozenset({"registry", "persistence", "clock"})
+    optional_depends_on = frozenset({"config_watcher"})
     model_visible_annotations = frozenset({"origin"})
 
     def __init__(self, pm=None) -> None:
@@ -608,7 +609,7 @@ class SchedulerPlugin(CorvidaePlugin):
         self._registry: ChannelRegistry | None = None
         self._base_dir: Path = Path(".")
 
-        # Config, populated by on_init and refreshed by on_config_reload.
+        # Config, populated by on_init and refreshed by on_config_watcher_reloaded.
         self._tz_name: str = DEFAULT_TIMEZONE
         self._tz: tzinfo = timezone.utc
         self._catch_up_window: float = DEFAULT_CATCH_UP_WINDOW
@@ -659,7 +660,7 @@ class SchedulerPlugin(CorvidaePlugin):
 
     async def _restart_watcher(self) -> None:
         """Stop the current file watcher (if any) and start a new one if
-        a jobs file is configured. Used by on_start and on_config_reload."""
+        a jobs file is configured. Used by on_start and on_config_watcher_reloaded."""
         if self._file_watcher is not None:
             await self._file_watcher.stop()
             self._file_watcher = None
@@ -691,7 +692,7 @@ class SchedulerPlugin(CorvidaePlugin):
             self._file_watcher = None
 
     @hookimpl
-    async def on_config_reload(self, config: dict) -> None:
+    async def on_config_watcher_reloaded(self, config: dict) -> None:
         """Re-read config, restart the file watcher, re-sync jobs by name,
         and wake the timer so the change takes effect immediately."""
         self._apply_config(config)
@@ -1269,7 +1270,7 @@ class SchedulerPlugin(CorvidaePlugin):
     # ------------------------------------------------------------------
 
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         """Register remind_me, list_reminders, cancel_reminder, add_job,
         update_job.
 

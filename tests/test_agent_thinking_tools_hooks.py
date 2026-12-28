@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import aiosqlite
 import pytest
 
+from corvidae.hooks import hookimpl
 from corvidae.trace import mint_trace_id
 from corvidae.turn import AgentTurnResult
 from corvidae.channel import ChannelConfig, ChannelRegistry
@@ -24,20 +25,21 @@ from llm_response_fixtures import (
 )
 
 
-def _raise_for(kind: type, recorded: list) -> "AsyncMock":
-    """Build a ``send`` mock that raises for events of ``kind``.
+def _register_sender(pm, kind: type, recorded: list) -> None:
+    """Register an ``on_send`` implementation that raises for events of ``kind``.
 
     Events of other kinds are recorded in ``recorded`` and succeed, so a
     test can check that one failing event kind does not stop the others.
     """
 
-    # Side effect: raise on the chosen event kind, record the rest.
-    async def _send(channel, event):
-        if isinstance(event, kind):
-            raise RuntimeError("boom")
-        recorded.append((channel, event))
+    class _Sender:
+        @hookimpl
+        async def on_send(self, channel, event):
+            if isinstance(event, kind):
+                raise RuntimeError("boom")
+            recorded.append((channel, event))
 
-    return AsyncMock(side_effect=_send)
+    pm.register(_Sender(), name="failing_sender")
 
 
 # ---------------------------------------------------------------------------
@@ -150,10 +152,10 @@ class TestSendThinkingHook:
 
     async def test_failure_does_not_break_agent(self):
         """If sending OutboundThinking raises, the agent still delivers the response."""
-        plugin, channel, db = await build_plugin_and_channel()
+        plugin, channel, db = await build_plugin_and_channel(mock_send=False)
 
         delivered: list = []
-        plugin.pm.ahook.send = _raise_for(OutboundThinking, delivered)
+        _register_sender(plugin.pm, OutboundThinking, delivered)
 
         mock_client = MagicMock()
         mock_client.chat = AsyncMock(
@@ -229,9 +231,9 @@ class TestSendToolStatusHook:
 
     async def test_dispatched_failure_does_not_break_agent(self):
         """If sending OutboundToolStatus raises on dispatch, tool still gets enqueued."""
-        plugin, channel, db = await build_plugin_and_channel()
+        plugin, channel, db = await build_plugin_and_channel(mock_send=False)
 
-        plugin.pm.ahook.send = _raise_for(OutboundToolStatus, [])
+        _register_sender(plugin.pm, OutboundToolStatus, [])
 
         tool_call = _make_tool_call("tc1", "shell", {"command": "echo hi"})
 

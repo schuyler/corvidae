@@ -47,7 +47,7 @@ A channel's register comes from, first match wins:
 1. The channel's own `register_prompt` entry
 2. The most specific matching transport-wide entry that sets `register_prompt` (`discord:dm:*` before `discord:*`)
 3. `agent.register_prompt`
-4. The default the channel's transport ships (the `resolve_register_prompt` hook); see [Chat register fragments](#chat-register-fragments)
+4. The default the channel's transport ships (the `resolve_agent_register_prompt` hook); see [Chat register fragments](#chat-register-fragments)
 5. None
 
 ```yaml
@@ -122,7 +122,7 @@ class MemoryPlugin(CorvidaePlugin):
 
 `CONTEXT` entries are never summarized — `CompactionPlugin` only summarizes `MESSAGE` entries — but a CONTEXT row in the range a compaction drops leaves the window with it.
 
-Each message injected during `before_agent_turn` is individually persisted by `Agent` via `persist_message`, in a loop that runs after the hook completes (`Agent._process_queue_item_attributed`).
+Each message injected during `before_agent_turn` is individually written to the log by `Agent` (when the persistence plugin is loaded), in a loop that runs after the hook completes (`Agent._inject_context`).
 
 ### Avoiding duplicate injections
 
@@ -145,14 +145,14 @@ After the LLM responds, one step affects what `build_prompt()` returns on the **
 
 The full sequence for processing a queue item (`agent.py:_process_queue_item`):
 
-1. **Lazy-init conversation** — on first message, resolve config, build the system prompt from the identity and the channel's register (`resolve_system_prompt()`, `resolve_register_prompt` hook), restore persisted history via the `resolve_conversation` hook (the return value is assigned directly to `conv.messages`).
+1. **Lazy-init conversation** — on first message, resolve config, build the system prompt from the identity and the channel's register (`resolve_system_prompt()`, `resolve_agent_register_prompt` hook), restore persisted history via the `resolve_conversation` hook (the return value is assigned directly to `conv.messages`).
 2. **Append user message** — add to `conv.messages` as `MessageType.MESSAGE`.
-3. **Persist** — fire `persist_message` hook for the user message.
-4. **Compact if needed** — fire `resolve_compaction` hook. `CompactionPlugin` summarizes old messages if the token budget is near full (runs `trylast=True`, returns `True` to stop the chain). A `tryfirst` handler may return None, which lets `CompactionPlugin` still run after it.
-5. **Inject context** — fire `before_agent_turn` hook; plugins append `CONTEXT` entries. The held-text store is one of them: it gathers `before_held_compose` under the channel's check allowance, frames what plugins contribute (and anything held for this turn) and appends it as `CONTEXT`, unless a tool call is outstanding on the channel. Each entry added during the hook is then individually persisted via `persist_message`, in window order.
+3. **Persist** — write the user message to the log (`PersistencePlugin.log_message`), when the persistence plugin is loaded.
+4. **Compact if needed** — fire `resolve_agent_compaction` hook. `CompactionPlugin` summarizes old messages if the token budget is near full (runs `trylast=True`, returns `True` to stop the chain). A `tryfirst` handler may return None, which lets `CompactionPlugin` still run after it.
+5. **Inject context** — fire `before_agent_turn` hook; plugins append `CONTEXT` entries. The held-text store is one of them: it gathers `before_held_compose` under the channel's check allowance, frames what plugins contribute (and anything held for this turn) and appends it as `CONTEXT`, unless a tool call is outstanding on the channel. Each entry added during the hook is then individually written to the log, in window order.
 6. **Build prompt** — call `conv.build_prompt()` to produce the final message list.
 7. **Call LLM** — send `[system, ...history, ...injected context]` plus tool schemas.
-8. **Append assistant response** — add to `conv.messages`, fire `persist_message`.
+8. **Append assistant response** — add to `conv.messages`, write it to the log.
 9. **Dispatch** — handle tool calls (re-enters the pipeline) or send text response to the channel.
 
 ---
@@ -211,16 +211,16 @@ Retrieval quality depends on `llm.profiles.embedding.document_prefix` and `llm.p
 | Component | File | What it does |
 |-----------|------|--------------|
 | `resolve_system_prompt()` | `corvidae/channel.py` | Reads file list or returns literal string |
-| `resolve_register_prompt` hook | `corvidae/hooks.py`; Signal, Discord, IRC transports | A transport's default register for its channels |
+| `resolve_agent_register_prompt` hook | `corvidae/agent.py`; Signal, Discord, IRC transports | A transport's default register for its channels |
 | `ChannelConfig.resolve()` | `corvidae/channel.py` | Merges agent defaults, channel overrides, runtime overrides |
 | `ChannelRegistry.resolve_config()` | `corvidae/channel.py` | Overlays matching transport-wide entries on the agent defaults, then calls `ChannelConfig.resolve()` |
 | `ContextWindow` | `corvidae/context.py` | Holds messages and system prompt in memory |
 | `ContextWindow.build_prompt()` | `corvidae/context.py` | Assembles final message list for LLM |
 | `count_tokens()` | `corvidae/context.py` | Tiktoken-based token count (cl100k_base); char-based fallback |
 | `ContextWindow.token_estimate()` | `corvidae/context.py` | Token count for all messages; delegates to `count_tokens()` |
-| Lazy initialization | `corvidae/agent.py` (`_process_queue_item_attributed`) | First-message conversation setup |
+| Lazy initialization | `corvidae/agent.py` (`_open_window`) | First-message conversation setup |
 | `before_agent_turn` hook | `corvidae/agent.py` | Context injection point |
-| `resolve_compaction` hook | `corvidae/agent.py` | Compaction trigger |
+| `resolve_agent_compaction` hook | `corvidae/agent.py` | Compaction trigger |
 
 For full configuration details, see [configuration.md](configuration.md).
 

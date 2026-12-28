@@ -1,7 +1,7 @@
 """CompactionPlugin — token-budget conversation compaction.
 
 Extracts compaction logic from ContextWindow into a standalone plugin that
-implements the resolve_compaction hookspec. Registers in main.py before
+implements the resolve_agent_compaction hookspec. Registers in main.py before
 Agent so it runs as the default compaction strategy.
 
 Algorithm:
@@ -84,6 +84,7 @@ class CompactionPlugin(CorvidaePlugin):
     """Plugin that implements default token-budget conversation compaction."""
 
     depends_on = frozenset({"llm", "fork", "agent"})
+    optional_depends_on = frozenset({"config_watcher"})
 
     # The instruction a compaction fork appends to the dropped prefix.
     # prompts/compaction_fork.md is the documented copy; the static config
@@ -205,7 +206,7 @@ class CompactionPlugin(CorvidaePlugin):
             )
 
     @hookimpl
-    async def on_config_reload(self, config: dict) -> None:
+    async def on_config_watcher_reloaded(self, config: dict) -> None:
         """Re-read compaction thresholds and the fork prompt.
 
         Resolves into locals first so a bad prompt file leaves no partial
@@ -227,10 +228,10 @@ class CompactionPlugin(CorvidaePlugin):
 
         self._validate_config()
 
-        logger.info("on_config_reload: compaction thresholds updated")
+        logger.info("on_config_watcher_reloaded: compaction thresholds updated")
 
     @hookimpl(trylast=True)
-    async def resolve_compaction(self, channel, conversation, max_tokens):
+    async def resolve_agent_compaction(self, channel, conversation, max_tokens):
         """Compact the conversation if it exceeds 80% of max_tokens.
 
         Returns True if compaction was performed, None otherwise.

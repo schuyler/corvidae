@@ -109,7 +109,7 @@ class TestMeaning:
         # both lists; the claim is that meaning alone finds RECORD.
         await seed(db, CHANNEL, "greenhouse humidity sensor reads high")
 
-        result = await get_tools(tools_plugin)["search_memory"](PARAPHRASE)
+        result = await (await get_tools(tools_plugin))["search_memory"](PARAPHRASE)
 
         assert result_ids(result)[0] == mid
         assert client.kinds == ["query"]
@@ -121,7 +121,7 @@ class TestMeaning:
             await seed(db, CHANNEL, f"agreed to ship the weekly release {i}")
         named = await seed(db, CHANNEL, "Kestrel and Yoz reviewed the board")
 
-        result = await get_tools(tools_plugin)["search_memory"]("Yoz")
+        result = await (await get_tools(tools_plugin))["search_memory"]("Yoz")
 
         assert result_ids(result)[0] == named
         await db.close()
@@ -131,7 +131,7 @@ class TestMeaning:
         mid = await seed(db, CHANNEL, RECORD)
         bare = await seed(db, CHANNEL, "deploy notes kept on paper", embedded=False)
 
-        result = await get_tools(tools_plugin)["search_memory"](PARAPHRASE)
+        result = await (await get_tools(tools_plugin))["search_memory"](PARAPHRASE)
 
         lines = {int(ln.split(".", 1)[0]): ln for ln in result.splitlines() if ln[:1].isdigit()}
         assert re.match(rf"^{mid}\. [01]\.\d\d \(", lines[mid]), lines[mid]
@@ -147,7 +147,7 @@ class TestMeaning:
                          created_at=time.time() - 365 * 86400)
         await seed(db, CHANNEL, "ship it")
 
-        result = await get_tools(tools_plugin)["search_memory"](PARAPHRASE)
+        result = await (await get_tools(tools_plugin))["search_memory"](PARAPHRASE)
 
         assert result_ids(result)[0] == old
         await db.close()
@@ -156,7 +156,7 @@ class TestMeaning:
         _memory, tools_plugin, db, _client = await env()
         mid = await seed(db, CHANNEL, RECORD)
 
-        await get_tools(tools_plugin)["search_memory"](PARAPHRASE)
+        await (await get_tools(tools_plugin))["search_memory"](PARAPHRASE)
 
         async with db.execute(
             "SELECT retrieval_count, last_retrieved_at FROM memory WHERE id = ?", (mid,)
@@ -173,7 +173,7 @@ class TestFilters:
         here = await seed(db, CHANNEL, RECORD)
         there = await seed(db, OTHER, RECORD)
 
-        result = await get_tools(tools_plugin)["search_memory"](PARAPHRASE, channel=OTHER)
+        result = await (await get_tools(tools_plugin))["search_memory"](PARAPHRASE, channel=OTHER)
 
         assert result_ids(result) == [there] and here not in result_ids(result)
         await db.close()
@@ -183,7 +183,7 @@ class TestFilters:
         old = await seed(db, CHANNEL, RECORD, created_at=time.time() - 30 * 86400)
         new = await seed(db, CHANNEL, RECORD)
         cutoff = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 7 * 86400))
-        search = get_tools(tools_plugin)["search_memory"]
+        search = (await get_tools(tools_plugin))["search_memory"]
 
         assert result_ids(await search(PARAPHRASE, after=cutoff)) == [new]
         assert result_ids(await search(PARAPHRASE, before=cutoff)) == [old]
@@ -198,7 +198,7 @@ class TestFilters:
         )
         await db.commit()
 
-        result = await get_tools(tools_plugin)["search_memory"](PARAPHRASE, tags=["releases"])
+        result = await (await get_tools(tools_plugin))["search_memory"](PARAPHRASE, tags=["releases"])
 
         assert result_ids(result) == [tagged]
         await db.close()
@@ -208,7 +208,7 @@ class TestFilters:
         keyword only; include_demoted=False hides it."""
         _memory, tools_plugin, db, _client = await env()
         demoted = await seed(db, CHANNEL, "deploy schedule draft", embedded=False, indexed=0)
-        search = get_tools(tools_plugin)["search_memory"]
+        search = (await get_tools(tools_plugin))["search_memory"]
 
         shown = await search("deploy schedule")
         hidden = await search("deploy schedule", include_demoted=False)
@@ -222,7 +222,7 @@ class TestFilters:
         for i in range(10):
             await seed(db, CHANNEL, f"{RECORD} {i} " + "word " * 40)
 
-        result = await get_tools(tools_plugin)["search_memory"](PARAPHRASE, max_tokens=60)
+        result = await (await get_tools(tools_plugin))["search_memory"](PARAPHRASE, max_tokens=60)
 
         assert "[truncated" in result
         assert len(result) <= 60 * 4 + len("[truncated — token limit reached]") + 1
@@ -236,7 +236,7 @@ class TestDegradation:
         client.fail = True
 
         with caplog.at_level(logging.WARNING, logger="corvidae.tools.memory_tools"):
-            result = await get_tools(tools_plugin)["search_memory"]("deploy schedule")
+            result = await (await get_tools(tools_plugin))["search_memory"]("deploy schedule")
 
         assert result.splitlines()[0] == "(keyword search only: semantic search unavailable)"
         assert mid in result_ids(result)
@@ -253,7 +253,7 @@ class TestDegradation:
         memory._vec_available = False
 
         with caplog.at_level(logging.WARNING, logger="corvidae.tools.memory_tools"):
-            result = await get_tools(tools_plugin)["search_memory"]("deploy schedule")
+            result = await (await get_tools(tools_plugin))["search_memory"]("deploy schedule")
 
         assert result.splitlines()[0] == "(keyword search only: semantic search unavailable)"
         assert mid in result_ids(result)
@@ -272,7 +272,7 @@ class TestDegradation:
         await db.commit()
 
         with caplog.at_level(logging.WARNING, logger="corvidae.tools.memory_tools"):
-            result = await get_tools(tools_plugin)["search_memory"]("deploy schedule")
+            result = await (await get_tools(tools_plugin))["search_memory"]("deploy schedule")
 
         assert result.splitlines()[0] == "(keyword search only: semantic search unavailable)"
         assert mid in result_ids(result)

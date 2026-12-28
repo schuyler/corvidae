@@ -196,7 +196,7 @@ class SilencePlugin(CorvidaePlugin):
         )
 
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         """Offer end_turn in ``tool`` and ``both`` modes; token mode has no tool."""
         if self._mode == "token":
             return

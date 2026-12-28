@@ -339,25 +339,22 @@ class TestResolveConversation:
 
 
 # ---------------------------------------------------------------------------
-# TestPersistMessage (NEW — RED phase)
+# TestLogMessage
 # ---------------------------------------------------------------------------
 
 
-class TestPersistMessage:
-    """Tests for PersistencePlugin.persist_message hookimpl.
+class TestLogMessage:
+    """Tests for PersistencePlugin.log_message."""
 
-    RED phase: these fail because persist_message does not exist yet.
-    """
-
-    async def test_persist_message_inserts_row(self, db):
-        """persist_message must insert a row into message_log."""
+    async def test_log_message_inserts_row(self, db):
+        """log_message must insert a row into message_log."""
         from corvidae.context import MessageType
 
         plugin, registry, _ = await _make_plugin_with_db(db)
         channel = _make_channel(registry)
         msg = {"role": "user", "content": "hello"}
 
-        await plugin.persist_message(
+        await plugin.log_message(
             channel=channel, message=msg, message_type=MessageType.MESSAGE
         )
 
@@ -372,15 +369,15 @@ class TestPersistMessage:
         assert json.loads(row[1]) == msg
         assert row[2] == "message"
 
-    async def test_persist_message_persists_context_type(self, db):
-        """persist_message with CONTEXT type must write message_type='context'."""
+    async def test_log_message_persists_context_type(self, db):
+        """log_message with CONTEXT type must write message_type='context'."""
         from corvidae.context import MessageType
 
         plugin, registry, _ = await _make_plugin_with_db(db)
         channel = _make_channel(registry)
         msg = {"role": "system", "content": "ctx"}
 
-        await plugin.persist_message(
+        await plugin.log_message(
             channel=channel, message=msg, message_type=MessageType.CONTEXT
         )
 
@@ -392,8 +389,8 @@ class TestPersistMessage:
 
         assert row[0] == "context"
 
-    async def test_persist_message_strips_message_type_tag_from_db(self, db):
-        """persist_message must not write _message_type into the JSON column."""
+    async def test_log_message_strips_message_type_tag_from_db(self, db):
+        """log_message must not write _message_type into the JSON column."""
         from corvidae.context import MessageType
 
         plugin, registry, _ = await _make_plugin_with_db(db)
@@ -401,7 +398,7 @@ class TestPersistMessage:
         # Simulate a tagged message that might arrive
         msg = {"role": "user", "content": "hello", "_message_type": MessageType.MESSAGE}
 
-        await plugin.persist_message(
+        await plugin.log_message(
             channel=channel, message=msg, message_type=MessageType.MESSAGE
         )
 
@@ -413,17 +410,17 @@ class TestPersistMessage:
 
         stored = json.loads(row[0])
         assert "_message_type" not in stored, (
-            "persist_message must strip _message_type before writing to DB"
+            "log_message must strip _message_type before writing to DB"
         )
 
-    async def test_persist_message_commits(self, db):
-        """persist_message must commit so the row is visible to a fresh query."""
+    async def test_log_message_commits(self, db):
+        """log_message must commit so the row is visible to a fresh query."""
         from corvidae.context import MessageType
 
         plugin, registry, _ = await _make_plugin_with_db(db)
         channel = _make_channel(registry)
 
-        await plugin.persist_message(
+        await plugin.log_message(
             channel=channel,
             message={"role": "user", "content": "committed?"},
             message_type=MessageType.MESSAGE,
@@ -596,37 +593,6 @@ class TestHookIntegration:
         # No rows — should resolve to None
         assert result is None
 
-    async def test_persist_message_callable_via_broadcast_dispatch(self, db):
-        """PersistencePlugin.persist_message must be reachable via ahook dispatch.
-
-        RED phase: fails because persist_message hookimpl does not exist yet.
-        """
-        from corvidae.context import MessageType
-        from corvidae.persistence import PersistencePlugin
-
-        pm = create_plugin_manager()
-        registry = _make_registry()
-        pm.register(registry, name="registry")
-
-        plugin = PersistencePlugin(pm)
-        plugin.db, plugin.writer = await attach_store(db)
-        pm.register(plugin, name="persistence")
-
-        channel = _make_channel(registry)
-        msg = {"role": "user", "content": "broadcast test"}
-
-        # Must not raise
-        await pm.ahook.persist_message(
-            channel=channel, message=msg, message_type=MessageType.MESSAGE
-        )
-
-        async with db.execute(
-            "SELECT COUNT(*) FROM message_log WHERE channel_id = ?",
-            (channel.id,),
-        ) as cursor:
-            row = await cursor.fetchone()
-        assert row[0] == 1
-
     async def test_no_persistence_plugin_resolve_conversation_returns_none(self):
         """When no PersistencePlugin is registered, resolve_conversation resolves to None."""
         pm = create_plugin_manager()
@@ -652,13 +618,14 @@ class TestGracefulDegradation:
         """
         from corvidae.agent import Agent
         from corvidae.context import ContextWindow
+        from corvidae.hooks import install_plugin_hookspecs
         from corvidae.task import TaskPlugin
 
         pm = create_plugin_manager()
         registry = _make_registry()
         pm.register(registry, name="registry")
 
-        pm.ahook.send = AsyncMock()
+        pm.ahook.on_send = AsyncMock()
         pm.ahook.on_agent_response = AsyncMock()
 
         task_plugin = TaskPlugin(pm)
@@ -667,6 +634,7 @@ class TestGracefulDegradation:
 
         plugin = Agent(pm)
         pm.register(plugin, name="agent")
+        install_plugin_hookspecs(pm)
         plugin._registry = registry
 
         mock_client = MagicMock()
@@ -991,7 +959,7 @@ class TestPersistenceDegradation:
             for w in warnings
         ), warnings
 
-    async def test_persist_message_db_error_returns_none(
+    async def test_log_message_db_error_returns_none(
         self, db, monkeypatch, caplog
     ):
         """A locked DB is logged and swallowed so the turn keeps running."""
@@ -1006,7 +974,7 @@ class TestPersistenceDegradation:
         monkeypatch.setattr(plugin.writer, "write", locked)
 
         with caplog.at_level(logging.WARNING, logger="corvidae.persistence"):
-            result = await plugin.persist_message(
+            result = await plugin.log_message(
                 channel=channel,
                 message={"role": "user", "content": "hi"},
                 message_type=MessageType.MESSAGE,

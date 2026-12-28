@@ -405,7 +405,7 @@ class TestInTimeHold:
     ):
         """R3: a refusal inside the allowance leaves the draft in the window as
         an UNSENT row (and in message_log), ``final_was_unsent`` is true inside
-        ``on_agent_response``, and ``send`` never receives the draft."""
+        ``on_agent_response``, and ``on_send`` never receives the draft."""
         env = await make_env({"the draft": OBJECTIONS})
         script(env.plugin, _make_text_response("the draft"), _make_text_response("revised"))
 
@@ -423,7 +423,7 @@ class TestInTimeHold:
             types = [row[0] async for row in cursor]
         assert MessageType.UNSENT.value in types
         # The transport saw no draft, in any outbound event.
-        for call in env.plugin.pm.ahook.send.await_args_list:
+        for call in env.plugin.pm.ahook.on_send.await_args_list:
             assert "the draft" not in str(getattr(call.kwargs["event"], "text", ""))
 
     async def test_r4_one_revising_turn_has_the_objections_framed_before_its_llm_call(

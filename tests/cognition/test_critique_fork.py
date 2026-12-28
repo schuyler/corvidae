@@ -57,7 +57,7 @@ async def _run(tmp_path, agent, lenses, window_rowids=(7, 8), rowid=7, config=No
     use_fork(env.plugin, agent)
     env.channel.conversation = window_of(env.channel.id, list(window_rowids))
     env.channel.runtime_overrides.update(overrides or {})
-    await env.plugin.on_message_persisted(
+    await env.plugin.on_trace_started(
         channel=env.channel, trace_id="k", rowid=rowid, text=QUESTION, annotations={})
     await env.plugin.on_agent_response(
         channel=env.channel, request_text=QUESTION, response_text=RESPONSE,

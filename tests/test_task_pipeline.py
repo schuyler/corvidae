@@ -171,7 +171,7 @@ class TestPipelineExecutionErrors:
 
         plugin = TaskPipelinePlugin(None)
         registry: list = []
-        plugin.register_tools(registry)
+        await plugin.on_register_tools(registry)
         tool = next(t for t in registry if t.name == "task_pipeline")
 
         definition = """
@@ -208,7 +208,7 @@ tasks:
 
         plugin = TaskPipelinePlugin(None)
         registry: list = []
-        plugin.register_tools(registry)
+        await plugin.on_register_tools(registry)
         tool = next(t for t in registry if t.name == "task_pipeline")
 
         definition = """
@@ -249,7 +249,7 @@ async def test_task_pipeline_cancel_kills_step_process(tmp_path):
     from corvidae.tools.task_pipeline import TaskPipelinePlugin
 
     reg: list = []
-    TaskPipelinePlugin(None).register_tools(reg)
+    await TaskPipelinePlugin(None).on_register_tools(reg)
     fn = {t.name: t.fn for t in reg}["task_pipeline"]
 
     pidfile = tmp_path / "pid"
@@ -322,7 +322,7 @@ class TestConcurrentPipelines:
         # One plugin instance, as ShellToolPlugin registers it.
         plugin = TaskPipelinePlugin(None)
         registry: list = []
-        plugin.register_tools(registry)
+        await plugin.on_register_tools(registry)
         tool = next(t for t in registry if t.name == "task_pipeline")
 
         pipeline_a = (

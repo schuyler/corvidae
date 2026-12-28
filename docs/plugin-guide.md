@@ -11,7 +11,7 @@ class GreetPlugin(CorvidaePlugin):
     async def on_message(self, channel, sender: str, text: str) -> None:
         # An impl may take any subset of the spec's args; trace_id is omitted here.
         if text.strip().lower() == "hello":
-            await self.pm.ahook.send(
+            await self.pm.ahook.on_send(
                 channel=channel, event=OutboundMessage(text=f"Hello, {sender}!")
             )
 ```
@@ -63,8 +63,10 @@ To replace a built-in hook handler, implement the hook at default priority. Buil
 
 ```python
 class FancyCompactionPlugin(CorvidaePlugin):
+    optional_depends_on = frozenset({"agent"})
+
     @hookimpl
-    async def resolve_compaction(self, channel, conversation, max_tokens):
+    async def resolve_agent_compaction(self, channel, conversation, max_tokens):
         # Custom strategy
         await self.my_compaction(conversation, max_tokens)
         return True  # non-None stops the chain; built-in never runs
@@ -74,8 +76,10 @@ To observe without replacing, use `tryfirst=True` and return None:
 
 ```python
 class CompactionObserver(CorvidaePlugin):
+    optional_depends_on = frozenset({"agent"})
+
     @hookimpl(tryfirst=True)
-    async def resolve_compaction(self, channel, conversation, max_tokens):
+    async def resolve_agent_compaction(self, channel, conversation, max_tokens):
         self.record_metrics(conversation)
         return None  # chain continues to the actual compaction handler
 ```
@@ -135,7 +139,7 @@ at startup; see [Declaring hooks in a plugin](#declaring-hooks-in-a-plugin).
 | `on_`, `before_`, `after_` | broadcast | none; fail soft (see below) | no, except where a caller combines the returned values | any number; side effects allowed, including on objects passed in; one that raises is logged at WARNING naming the hook and plugin, and the others' values come back in hook order. `on_init` and `on_start` fail hard |
 | `should_` | broadcast | `resolve_reject_wins` | yes, `bool` | any number; `False` from any one rejects; `None` abstains. `should_start_work` is the one exception: it returns `WorkRefusal \| None` (K1 adds one result type to the veto grammar, so a refusal carries its limit and remedy), is not dispatched through `pm.ahook` but by `corvidae.admission.offer_work`, and the first `WorkRefusal` wins |
 | `resolve_` | `firstresult=True` | first non-`None` | yes | any number; first to answer wins, so order matters and the docstring says who answers |
-| `transform_` | `firstresult=True` wrapper chain with a seed in `_SeedHooksPlugin` | chain | yes | any number, LIFO |
+| `transform_` | `firstresult=True` wrapper chain with a `trylast` seed from the hook's owner (`_SeedHooksPlugin` for the kernel's) | chain | yes | any number, LIFO |
 | bare imperative | broadcast | caller-defined over the result list | sometimes | any number; the docstring states what the caller does with results |
 
 The observe class has three prefixes so that a hook's name can place it
@@ -157,12 +161,8 @@ implementer answers only for ids under its own `transport:` prefix and
 returns `None` for the rest, so the order pluggy calls them in cannot change
 the answer.
 
-The bare imperative allowlist is `send` (transports receive it through
-`TransportPlugin`; see [Writing a transport](#writing-a-transport)),
-`register_tools` (implementers append to the list passed in),
-`register_llm_stages` (implementers add to the dict passed in) and
-`persist_message` (every implementation runs; the caller resolves the list
-with `resolve_single_result`).
+The bare imperative allowlist is `register_llm_stages` (implementers add to
+the dict passed in).
 
 Observe hooks fail soft by prefix. For any `on_`, `before_` or `after_` hook,
 `pm.ahook.<hook>` behaves like this:
@@ -446,7 +446,7 @@ Declare `optional_depends_on = frozenset({"web"})` so the impl is not reported a
 | `on_init(pm, config: dict)` | async broadcast | After all plugins are registered, before `on_start`. Use to store `pm`, read config values, and resolve references to other plugins. Do not create runtime resources here: `on_init` also runs in the restart pre-flight, a second process alongside the live daemon, so it must only validate and store. |
 | `on_start(config: dict)` | async broadcast | Once at startup, after `on_init`. Use to open runtime resources: DB connections, network clients, file handles, asyncio tasks. |
 | `on_stop()` | async broadcast | On SIGINT/SIGTERM, before process exits (a SIGINT during startup is held until `on_start` finishes; a SIGTERM then ends the process without `on_stop`). Also after a failed startup, before the error propagates, so it may run when this plugin's `on_start` (or `on_init`) never ran or didn't finish: guard each resource with a None check. It also runs in the restart pre-flight process, so keep it free of effects outside the process. |
-| `on_config_reload(config: dict)` | async broadcast | When `agent.yaml` is modified while the daemon is running. The config dict has been re-parsed, merged with CLI overrides, and validated before dispatch. |
+| `on_config_watcher_reloaded(config: dict)` | async broadcast; declared by `config_watcher` | When `agent.yaml` is modified while the daemon is running. The config dict has been re-parsed, merged with CLI overrides, and validated before dispatch. |
 
 `config` is the full parsed `agent.yaml` dict. The key `_base_dir` (a `Path`) is set by `Runtime.start()` pointing to the config file's directory.
 
@@ -454,25 +454,27 @@ Declare `optional_depends_on = frozenset({"web"})` so the impl is not reported a
 
 #### Supporting hot-reload in plugins
 
-Implement `on_config_reload` to re-read configuration values when `agent.yaml` changes at runtime. The hook fires on the event loop thread; implementations must not block.
+Implement `on_config_watcher_reloaded` to re-read configuration values when `agent.yaml` changes at runtime. The hook fires on the event loop thread; implementations must not block.
 
 ```python
 from corvidae.hooks import CorvidaePlugin, hookimpl
 
 class MyPlugin(CorvidaePlugin):
+    optional_depends_on = frozenset({"config_watcher"})
+
     @hookimpl
     async def on_init(self, pm, config: dict) -> None:
         await super().on_init(pm, config)
         self.threshold = config.get("my_plugin", {}).get("threshold", 0.8)
 
     @hookimpl
-    async def on_config_reload(self, config: dict) -> None:
+    async def on_config_watcher_reloaded(self, config: dict) -> None:
         self.threshold = config.get("my_plugin", {}).get("threshold", 0.8)
 ```
 
-`on_config_reload` receives the full re-parsed config dict, already merged with CLI overrides. Per-plugin errors are caught and logged by `ConfigWatcherPlugin`; a failing `on_config_reload` in one plugin does not prevent other plugins from receiving the reload.
+`on_config_watcher_reloaded` receives the full re-parsed config dict, already merged with CLI overrides. Per-plugin errors are caught and logged by `ConfigWatcherPlugin`; a failing `on_config_watcher_reloaded` in one plugin does not prevent other plugins from receiving the reload.
 
-The `config` parameter is optional in `on_config_reload` hookimpls. Pluggy forwards only the arguments declared in the hookimpl signature, so a hookimpl that omits `config` is called with no arguments.
+The `config` parameter is optional in `on_config_watcher_reloaded` hookimpls. Pluggy forwards only the arguments declared in the hookimpl signature, so a hookimpl that omits `config` is called with no arguments.
 
 #### Pre-flight checks
 
@@ -517,17 +519,18 @@ guidance:
 | `on_message_rejected(channel, trace_id: str, sender: str, text: str)` | async broadcast | After should_process_message vetoes a USER message |
 | `should_send_response(channel, text: str, emission: str, trace_id: str \| None, annotations: dict)` | async broadcast, reject-wins | Outbound gate, before each emission (`final`, `progress`, `thinking`, `error`). Return False or a `Refusal(reason)` to withhold, None for no opinion. The `final` firing waits no longer than the channel's check allowance. See [Output gating](#output-gating). |
 | `should_execute_tool(channel, tool_name: str, arguments: dict, trace_id: str \| None)` | async broadcast, reject-wins | Before each tool call runs, on every dispatch path (a subagent's and `fork_self`'s included). Return a `Refusal(reason)` to refuse, None for no opinion. Waits no longer than the channel's check allowance. See [Refusing a tool call](#refusing-a-tool-call). |
-| `on_message_persisted(channel, trace_id: str, rowid: int \| None, text: str, annotations: dict)` | async broadcast | After the trace-originating message is persisted to the database. Fires once per originating item regardless of persistence outcome (`rowid` may be None). |
-| `send(channel, event: Outbound)` | async broadcast | Outbound delivery: `event` is an `OutboundMessage`, `OutboundThinking`, `OutboundToolStatus` or `OutboundProgress` (`corvidae/outbound.py`). Transports receive it through `TransportPlugin` (see [Writing a transport](#writing-a-transport)). A non-transport plugin may implement `send` to observe every channel's events, as the context panel does |
+| `on_trace_started(channel, trace_id: str, rowid: int \| None, text: str, annotations: dict)` | async broadcast | After the write of the trace-originating message. Fires once per originating item whether or not it was written (`rowid` is None if not). |
+| `on_turn_ended(channel, trace_id: str \| None, outcome: TurnOutcome)` | async broadcast | Once for each queue item the loop processes, for the item that owned the turn. `outcome` is `replied` (a final reply was produced, sent or not), `continues` (tool calls dispatched, a reply still owed) or `nothing`; release per-turn state such as a typing indicator on `nothing` |
+| `on_send(channel, event: Outbound)` | async broadcast | Outbound delivery: `event` is an `OutboundMessage`, `OutboundThinking`, `OutboundToolStatus` or `OutboundProgress` (`corvidae/outbound.py`). Transports receive it through `TransportPlugin` (see [Writing a transport](#writing-a-transport)). A non-transport plugin may implement `on_send` to observe every channel's events, as the context panel does |
 | `on_notify(channel, source: str, text: str, tool_call_id: str \| None, annotations: dict \| None)` | async broadcast | Notification injected into channel |
 
-Any plugin can send: `await self.pm.ahook.send(channel=channel, event=OutboundMessage(text="..."))`. `send` is broadcast to every plugin, and `TransportPlugin` drops the events for channels a transport does not own, so a sender never addresses a transport by name.
+Any plugin can send: `await self.pm.ahook.on_send(channel=channel, event=OutboundMessage(text="..."))`. `on_send` is broadcast to every plugin, and `TransportPlugin` drops the events for channels a transport does not own, so a sender never addresses a transport by name.
 
 ### Extension points
 
 | Hook | Type | When |
 |------|------|------|
-| `register_tools(tool_registry: list)` | sync broadcast | During `on_start`, to collect tools |
+| `on_register_tools(tool_registry: list)` | async broadcast | During `on_start`, and on each later rebuild of the tool registry, to collect tools |
 | `register_llm_stages(stages: dict[str, str])` | sync broadcast | At the top of `LLMPlugin.on_start`, to collect the model-calling stages each plugin owns: `stages[name] = kind`, with kind `"chat"` or `"embedding"` |
 | `on_agent_response(channel, request_text: str, response_text: str, trace_id: str \| None, annotations: dict, logprobs: dict \| None)` | async broadcast | After agent produces a response. Fires for a final the output gate vetoed (or an empty one) too, after its assistant row is in the window and before the transport send; `final_was_unsent(channel)` tells the two apart |
 | `transform_system_prompt(channel, text: str) -> str \| None` | async `firstresult=True` wrapper chain | When a conversation's system prompt is composed (identity, then register): a new conversation, a restart, a compaction boundary, and the background views. Return the prompt with your section appended; see below |
@@ -535,22 +538,22 @@ Any plugin can send: `await self.pm.ahook.send(channel=channel, event=OutboundMe
 | `before_held_compose(channel, trace_id: str \| None, annotations: dict) -> Contribution \| None` | declared by `held`; gathered under the check allowance (never `pm.ahook`) | From `held`'s `before_agent_turn`, on every turn but a retry; return a `corvidae.held.Contribution` for this turn's prompt, or `None`. List `held` in `optional_depends_on`. See [Contributing text for the next turn](#contributing-text-for-the-next-turn) |
 | `transform_held_admission(channel, conversation, batches: list[HeldBatch]) -> list[BatchPlan] \| None` | declared by `held`; async `firstresult=True` chain with `held`'s own seed | Once per admitting turn, with every held batch due; return one `BatchPlan` per batch. The seed admits everything. `held` frames what is admitted whatever you return |
 | `on_held_admitted(channel, source: str, trace_id: str \| None, admitted_keys: list[str], duplicate_keys: list[str])` | declared by `held`; async broadcast | Once per offered batch, after its plan is applied and before the admitted row is logged, one with nothing admitted included |
-| `persist_message(channel, message: dict, message_type: MessageType) -> int \| None` | async broadcast | After every `conv.append()` call; message is the untagged dict (no `_message_type` key). Persistence returns the inserted `message_log` rowid; **exactly one implementation may return non-None** (all others return None). Callers resolve with `resolve_single_result` and attach the rowid to the in-window message as `_db_id`. |
+| `on_message_logged(channel, message: dict, message_type: MessageType, message_id: int)` | async broadcast | After the persistence plugin writes a message to `message_log`, compaction summaries included. `message` is the stored dict (no `_`-prefixed keys). Not fired for a failed write, or with persistence disabled. |
 | `before_compaction(channel, compacted_ids: list[int], cut: int)` | async broadcast, awaited | After the compaction summary succeeded and before `replace_with_summary`. The window still holds the messages about to be dropped (`channel.conversation.messages[:cut]`; `cut` is moved off tool cycles where compaction can afford it, see design.md), so this is where to fork over that prefix (see "Forking the window"). Runs on the response path; failures are logged and never block compaction. |
 | `on_compaction(channel, summary_msg: dict, retain_count: int, compacted_ids: list[int])` | async broadcast | After compaction replaces older messages with a summary; `summary_msg` is the untagged summary dict. `compacted_ids` carries the `message_log` rowids of exactly the removed messages (empty when unknown) — the consolidation range consumed by `MemoryPlugin`. |
 | `resolve_channel(channel_id: str) -> Channel \| None` | async firstresult | A caller holding only a persisted `transport:scope` id (`SchedulerPlugin` firing a row after a restart) asks transports for the live channel. Return it for ids your transport owns, else None. Return None for your own id only when it cannot be built yet; the scheduler then retries. See [Channels](#channels). |
 
 `transform_system_prompt` — `text` is the identity and register as composed, or the identity alone when the register is empty. It runs on the composed prompt whatever the register's source, so a channel with its own `register_prompt`, or with `register_prompt: ""`, still goes through it. A wrapper that raises is logged at WARNING with the channel and the untransformed prompt is used. A transform that modifies the identity+register prefix is rejected with a WARNING; the untransformed prompt is used. Appending is the expected use. The result is re-resolved at compaction boundaries, so a plugin's section persists across compactions as long as the wrapper remains registered. To act only on chats, read `owning_transport(self.pm, channel)` and its `conversational` (`SilencePlugin` does this; [Plugin boundaries](#plugin-boundaries)).
 
-`before_agent_turn` — messages injected via `channel.conversation.append()` inside this hook are passed through `persist_message` and persisted to the DB, unless they already carry a `_db_id` (i.e. their producer persisted them itself).
+`before_agent_turn` — messages injected via `channel.conversation.append()` inside this hook are written to the DB when the persistence plugin is loaded, unless they already carry a `_db_id` (i.e. their producer persisted them itself).
 
-Window messages carry internal `_`-prefixed tags (`_message_type`, `_db_id`). Every serialization boundary (prompt build, compaction summarizer prep, persistence, JSONL log) strips all `_`-prefixed keys — internal tags never reach the LLM or the DB.
+Window messages carry internal `_`-prefixed tags (`_message_type`, `_db_id`). Every serialization boundary (prompt build, compaction summarizer prep, persistence) strips all `_`-prefixed keys, and the JSONL log records the message persistence stored — internal tags never reach the LLM or the DB.
 
 ### Traces
 
-A trace is everything one inbound item causes: its turns, its tool calls, follow-up turns from their completions, and every LLM call in them. One exception: when several user messages are queued back to back, they coalesce into one turn (PRD §3.1.19), and that turn belongs to the last message's trace. Each earlier message's trace gets `on_message_admitted` and `on_message_persisted` and nothing else — no `before_agent_turn`, no `should_send_response`, no `on_agent_response`. Per-trace state opened at admission or persistence must not wait on a turn hook to close (bound it, as the cognition plugins do with LRUs). A `before_agent_turn` implementation that needs every message the turn answers can read them from the window with `corvidae.context.unanswered_user_messages(channel.conversation.messages)`. Each trace has an opaque `trace_id`. One exists for every inbound user message and for every notification-born queue item that isn't itself a continuation of an existing trace. The transport mints a user message's id with `corvidae.trace.mint_trace_id()` and passes it to `on_message`; the Agent mints at dequeue for a notification-born item with no inherited id. It travels alongside the `annotations` dict — extensible, plugin-owned and opaque to the framework — through the messaging and extension-point hooks above and onto each tool call's result. So a tool cycle several hops deep still carries the trace id and annotations its originating message started with.
+A trace is everything one inbound item causes: its turns, its tool calls, follow-up turns from their completions, and every LLM call in them. One exception: when several user messages are queued back to back, they coalesce into one turn (PRD §3.1.19), and that turn belongs to the last message's trace. Each earlier message's trace gets `on_message_admitted` and `on_trace_started` and nothing else — no `before_agent_turn`, no `should_send_response`, no `on_agent_response`. Per-trace state opened at admission or persistence must not wait on a turn hook to close (bound it, as the cognition plugins do with LRUs). A `before_agent_turn` implementation that needs every message the turn answers can read them from the window with `corvidae.context.unanswered_user_messages(channel.conversation.messages)`. Each trace has an opaque `trace_id`. One exists for every inbound user message and for every notification-born queue item that isn't itself a continuation of an existing trace. The transport mints a user message's id with `corvidae.trace.mint_trace_id()` and passes it to `on_message`; the Agent mints at dequeue for a notification-born item with no inherited id. It travels alongside the `annotations` dict — extensible, plugin-owned and opaque to the framework — through the messaging and extension-point hooks above and onto each tool call's result. So a tool cycle several hops deep still carries the trace id and annotations its originating message started with.
 
-**Transport contract.** A transport mints a fresh, unique id per inbound message, passes it as `trace_id` to `on_message`, and matches `should_process_message`, `on_message_admitted`, `on_message_rejected` and `on_message_persisted` back to its message by that id, never by ordering or context inheritance. Import `mint_trace_id` from `corvidae.trace` (stdlib only), not from `corvidae.agent`. The Agent uses the id verbatim. Omitting the argument raises `pluggy.HookCallError` (a caller bug, loud even on a fail-soft hook); a falsy id makes the Agent raise `ValueError`, which the fail-soft dispatch logs at WARNING naming `on_message` and the plugin rather than raising it to the transport. The lifecycle hooks broadcast to every plugin, and unlike `send` they get no filtering from `TransportPlugin`, so each of a transport's lifecycle hookimpls opens with an ownership check (`if not self.owns(channel): return`; Discord and Signal spell it `channel.matches_transport(...)`, which is the same test for them) and ignores ids it never minted.
+**Transport contract.** A transport mints a fresh, unique id per inbound message, passes it as `trace_id` to `on_message`, and matches `should_process_message`, `on_message_admitted`, `on_message_rejected` and `on_trace_started` back to its message by that id, never by ordering or context inheritance. Import `mint_trace_id` from `corvidae.trace` (stdlib only), not from `corvidae.agent`. The Agent uses the id verbatim. Omitting the argument raises `pluggy.HookCallError` (a caller bug, loud even on a fail-soft hook); a falsy id makes the Agent raise `ValueError`, which the fail-soft dispatch logs at WARNING naming `on_message` and the plugin rather than raising it to the transport. The lifecycle hooks broadcast to every plugin, and unlike `on_send` they get no filtering from `TransportPlugin`, so each of a transport's lifecycle hookimpls opens with an ownership check (`if not self.owns(channel): return`; Discord and Signal spell it `channel.matches_transport(...)`, which is the same test for them) and ignores ids it never minted.
 
 `on_message_admitted` or `on_message_rejected` fires before `on_message` returns, unless the agent drops the message without either (for example, it is not ready yet). State a transport took before the call (a typing slot, a pending read receipt, an unsent-message entry) can therefore be released in a `finally` when the id was not admitted:
 
@@ -593,16 +596,16 @@ await self.pm.ahook.on_notify(
 )
 ```
 
-and core carries `annotations` untouched to `on_message_persisted`, `before_agent_turn`, `on_agent_response`, every tool call in the cycle, and the usage-log attribution. A notification like this, with no inherited `annotations["trace_id"]`, originates its own trace, so it also gets a fresh `max_turns` budget (reset only when no tool cycle is in flight). The report of a `subagent` or `fork_self` run is such a notification: it carries its launching turn's annotations, less `trace_id`, and `task_id`.
+and core carries `annotations` untouched to `on_trace_started`, `before_agent_turn`, `on_agent_response`, every tool call in the cycle, and the usage-log attribution. A notification like this, with no inherited `annotations["trace_id"]`, originates its own trace, so it also gets a fresh `max_turns` budget (reset only when no tool cycle is in flight). The report of a `subagent` or `fork_self` run is such a notification: it carries its launching turn's annotations, less `trace_id`, and `task_id`.
 
-Producers that start a background task in `on_start` and inject notifications should wait until the Agent's `started` property is true before calling `on_notify`: `on_start` is broadcast to every plugin concurrently, and `Agent` starts after the broadcast. The Agent is a kernel plugin, so name it in `depends_on` and resolve it typed ([Plugin boundaries](#plugin-boundaries)): `get_dependency(self.pm, "agent", Agent).started`, with `Agent` from `corvidae.agent`.
+A producer that starts a background task in `on_start` can call `on_notify` before the Agent has started: `on_start` is broadcast to every plugin concurrently, and `Agent` starts after the broadcast. The notification waits in its channel's queue and is handled once the Agent starts. A producer that needs to know whether the Agent has started reads its `started` property. The Agent is a kernel plugin, so name it in `depends_on` and resolve it typed ([Plugin boundaries](#plugin-boundaries)): `get_dependency(self.pm, "agent", Agent).started`, with `Agent` from `corvidae.agent`.
 
 ### Observability
 
 | Hook | Type | When |
 |------|------|------|
-| `on_llm_request(profile, model, request_id, message_count, tool_count, attribution)` | async broadcast | Immediately before an LLM chat-completion call |
-| `on_llm_response(profile, model, request_id, usage, latency_ms, attribution, error, timings, started_at, total_ms, attempts, message_count, tool_count, lease_wait_ms)` | async broadcast | Exactly once per LLM call, after success or terminal failure |
+| `on_llm_request(profile, model, request_id, message_count, tool_count, attribution)` | async broadcast; declared by `llm` | Immediately before an LLM chat-completion call |
+| `on_llm_response(profile, model, request_id, usage, latency_ms, attribution, error, timings, started_at, total_ms, attempts, message_count, tool_count, lease_wait_ms)` | async broadcast; declared by `llm` | Exactly once per LLM call, after success or terminal failure |
 | `on_metrics(name, value, tags)` | async broadcast | Whenever any plugin emits a metric event |
 
 `on_llm_request` / `on_llm_response` fire from the `LLMClient` chokepoint
@@ -783,19 +786,18 @@ These hooks return a value. Hooks marked `firstresult=True` (sequential) stop at
 | `should_send_response(channel, text, emission, trace_id, annotations)` | reject-wins (broadcast) | `bool \| Refusal \| None` | Any `False` or `Refusal` withholds the emission; anything else sends it |
 | `should_execute_tool(channel, tool_name, arguments, trace_id)` | reject-wins (broadcast), under the check allowance | `bool \| Refusal \| None` | Any `False` or `Refusal` refuses the call, and the refusal becomes its result; a raising implementation is no refusal |
 | `should_start_work(channel, kind, source_channel, trace_id, annotations)` | first refusal wins (called by hand) | `WorkRefusal \| None` | The first `WorkRefusal` stops the work and becomes the starting tool's result; anything else is no opinion |
-| `resolve_llm_error(channel, error)` | `firstresult=True` | `str \| None` | First non-None string wins; chain stops. If all return None, the default message names the failure class (timeout, unreachable server, or an HTTP status) and gives its remedy: a timeout or an HTTP error asks the user to try again, while an unreachable backend the daemon has scheduled a retry for says the answer will come when the model server is back. When no retry could be scheduled (no kernel clock registered), the unreachable message falls back to asking the user to try again rather than promising a retry that will not happen. `LLMPlugin` registers a `trylast` handler that explains an unloaded router model, any non-2xx `LLMHTTPError` (naming the status, an actionable hint, and a short provider body), and connection/timeout failures that point at `llm.providers.<name>.base_url`; it defers (`None`) for anything else. To inspect HTTP failures yourself, check `isinstance(error, corvidae.llm.LLMHTTPError)` and read `error.status`, `error.body`, and `error.model`. |
-| `resolve_compaction(channel, conversation, max_tokens)` | `firstresult=True` | `bool \| None` | First non-None return stops the chain. `CompactionPlugin` uses `trylast` (returns True). Third-party plugins run at default priority. |
+| `resolve_agent_turn_error(channel, error)` | `firstresult=True`; declared by `agent` | `str \| None` | First non-None string wins; chain stops. If all return None, the default message names the failure class (timeout, unreachable server, or an HTTP status) and gives its remedy: a timeout or an HTTP error asks the user to try again, while an unreachable backend the daemon has scheduled a retry for says the answer will come when the model server is back. When no retry could be scheduled (no kernel clock registered), the unreachable message falls back to asking the user to try again rather than promising a retry that will not happen. `LLMPlugin` registers a `trylast` handler that explains an unloaded router model, any non-2xx `LLMHTTPError` (naming the status, an actionable hint, and a short provider body), and connection/timeout failures that point at `llm.providers.<name>.base_url`; it defers (`None`) for anything else. To inspect HTTP failures yourself, check `isinstance(error, corvidae.llm.LLMHTTPError)` and read `error.status`, `error.body`, and `error.model`. |
+| `resolve_agent_compaction(channel, conversation, max_tokens)` | `firstresult=True`; declared by `agent` | `bool \| None` | First non-None return stops the chain. `CompactionPlugin` uses `trylast` (returns True). Third-party plugins run at default priority. |
 | `transform_tool_result(tool_name, result, channel)` | `firstresult=True` wrapper chain | `str \| None` | Wrappers compose transforms in LIFO order. The seed returns the input unchanged. Non-wrapper hookimpls short-circuit the seed via firstresult. |
-| `transform_display_text(channel, text, result_message)` | `firstresult=True` wrapper chain | `str \| None` | Wrappers compose transforms in LIFO order. The seed returns the input text unchanged. Non-wrapper hookimpls short-circuit the seed via firstresult. |
+| `transform_agent_display_text(channel, text, result_message)` | `firstresult=True` wrapper chain; declared by `agent`, which supplies the seed | `str \| None` | Wrappers compose transforms in LIFO order. The seed returns the input text unchanged. Non-wrapper hookimpls short-circuit the seed via firstresult. |
 | `transform_system_prompt(channel, text)` | `firstresult=True` wrapper chain | `str \| None` | Wrappers compose in LIFO order, so a later wrapper's text lands after an earlier one's. The seed returns the input text unchanged. |
 | `resolve_conversation(channel)` | `firstresult=True` | `list[dict] \| None` | First non-None result wins. `PersistencePlugin` uses `trylast` as fallback. Called once when a channel's conversation is first initialized, and by `AcpPlugin` for `session/load`. |
-| `persist_message(channel, message, message_type)` | `resolve_single_result` (broadcast) | `int \| None` | Every implementation runs. `PersistencePlugin` returns the `message_log` rowid; others return None. More than one non-None is a configuration error: logged, and the first is used. |
 
-`resolve_compaction` — sequential hook (`firstresult=True`). The first handler returning a non-None value stops the chain. `CompactionPlugin` runs last (`trylast=True`) as the default strategy and returns True. A third-party plugin at default priority runs before it — if it returns non-None, `CompactionPlugin` is never called.
+`resolve_agent_compaction` — sequential hook (`firstresult=True`). The first handler returning a non-None value stops the chain. `CompactionPlugin` runs last (`trylast=True`) as the default strategy and returns True. A third-party plugin at default priority runs before it — if it returns non-None, `CompactionPlugin` is never called.
 
 `transform_tool_result` fires for all tool calls — it is invoked from `dispatch_tool_call` in `corvidae/tool.py`, which is used by both the main agent loop and background subagent loops. It does not fire for pre-dispatch errors (JSON parse failure or unknown tool name).
 
-`transform_display_text` — `result_message` is the raw assistant message dict from the LLM response. It may contain `reasoning_content` if the model produces thinking tokens. `text` is the string content extracted from that message. Wrapper implementations receive the chain result (the output of inner wrappers or the seed) via `yield`. Non-wrapper implementations that return `None` defer to the seed, which returns `text` unchanged.
+`transform_agent_display_text` — `result_message` is the raw assistant message dict from the LLM response. It may contain `reasoning_content` if the model produces thinking tokens. `text` is the string content extracted from that message. Wrapper implementations receive the chain result (the output of inner wrappers or the seed) via `yield`. Non-wrapper implementations that return `None` defer to the seed, which returns `text` unchanged.
 
 Example hook returning a value:
 
@@ -809,7 +811,7 @@ async def should_process_message(self, channel, sender: str, text: str, trace_id
 
 ## Tool registration
 
-Tools **must** be coroutine functions (`async def`) with type-annotated parameters. `Tool.from_function()` enforces this at registration time and raises `TypeError` if given a sync callable. The docstring's first line becomes the tool description for the LLM. See [Avoid blocking the event loop](#avoid-blocking-the-event-loop) for what `async def` means in practice — the check rejects sync functions, but it cannot detect blocking I/O called from inside an async one. Register tools in `register_tools`:
+Tools **must** be coroutine functions (`async def`) with type-annotated parameters. `Tool.from_function()` enforces this at registration time and raises `TypeError` if given a sync callable. The docstring's first line becomes the tool description for the LLM. See [Avoid blocking the event loop](#avoid-blocking-the-event-loop) for what `async def` means in practice — the check rejects sync functions, but it cannot detect blocking I/O called from inside an async one. Register tools in `on_register_tools`:
 
 ```python
 from corvidae.hooks import hookimpl
@@ -817,7 +819,7 @@ from corvidae.tool import Tool
 
 class WeatherPlugin:
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         async def get_weather(city: str, units: str = "metric") -> str:
             """Get current weather for a city."""
             return await fetch_weather(city, units)
@@ -858,7 +860,7 @@ from corvidae.tool import Tool, ToolContext
 
 class MyPlugin:
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         async def enqueue_work(instructions: str, _ctx: ToolContext) -> str:
             """Enqueue background work."""
             from corvidae.task import Task
@@ -904,7 +906,7 @@ def _lookup_sync(symbol: str) -> str:
 
 class QuotePlugin:
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         async def lookup(symbol: str) -> str:
             """Look up a stock quote."""
             return await asyncio.to_thread(_lookup_sync, symbol)
@@ -1008,7 +1010,7 @@ rolled back, the kernel logs one ERROR naming `owner` and the deadline, and
 None of the unit's rows persist. If your Python is stuck rather than the SQL,
 the thread keeps running until the function returns, but every cursor call it
 makes after that raises. Decide what your plugin does on `WriteRevoked`: the
-kernel's `persist_message` logs a WARNING and drops the row, while
+kernel's `log_message` logs a WARNING and drops the row, while
 `on_compaction` lets the exception propagate.
 
 **`WriteClosed`.** A call that arrives after the writer was closed — shutdown
@@ -1221,7 +1223,7 @@ MCP tools are declared by the client for every server, with no setting. See
 
 ### Declaring a tool read-only
 
-A tool that a fork may call declares itself read-only on the registered
+A tool that critique's after-the-exchange run may call on the model's behalf declares itself read-only on the registered
 callable:
 
 ```python
@@ -1237,11 +1239,11 @@ included, and sends nothing anywhere but the operator's
 configured model providers (an embedding call is fine; a web request is
 not). No tool is read-only by default, and the kernel takes your word for
 it: `corvidae.tool.declares_read_only(fn)` reads the attribute, and only
-`True` counts. MCP tools are never declared. A fork calls such a tool only
-when its caller passes `max_tool_calls` above 0 (see
-[Forking the window](#forking-the-window)). The call is not offered to
-the pre-tool-use check (`should_execute_tool`, once built) and fires no tool hook, and its result reaches the
-fork fenced as untrusted whatever `returns_untrusted` says. A tool that
+`True` counts. MCP tools are never declared. Critique calls such a tool only
+after the exchange (see [Forking the window](#forking-the-window)). The call
+is not offered to the pre-tool-use check (`should_execute_tool`, once built)
+and fires no tool hook, and its result reaches the
+model fenced as untrusted whatever `returns_untrusted` says. A tool that
 writes on some path (lazy schema creation, a statistics bump) is not
 read-only on that path, so guard the path or don't declare it.
 `docs/threat-model.md` ("Read-only tool calls in a fork") records what a
@@ -1693,12 +1695,12 @@ class MyPlugin(CorvidaePlugin):
         return result.text
 ```
 
-- `ForkPlugin.fork(channel, instruction, *, stage, cut=None, extra_body=None, snapshot=None, max_tool_calls=0, yield_to_caller=None)` returns
-  `ForkResult(text, message, usage, model, latency_ms)`. `model` is the model the fork
+- `ForkPlugin.fork(channel, instruction, *, stage, cut=None, extra_body=None, snapshot=None, continuation=(), offer_tools=False)` makes one model
+  request and returns `ForkResult(text, message, usage, model, latency_ms)`. `model` is the model the fork
   request was sent with (`LLMClient.request_model(body)`, so an
   `extra_body["model"]` override shows), for plugins that record how their
   output was made; `ForkPlugin.fork` always sets it, so it is None only when a
-  `ForkResult` is built without it. `latency_ms` is the fork's own elapsed
+  `ForkResult` is built without it. `latency_ms` is that request's elapsed
   time, as the `stage done` line logs it. `fork_enabled(stage)` says whether
   `agent.forks` enables a stage. `snapshot` (a `WindowSnapshot` from
   `snapshot_window`) renders that copy of the window instead of the live one,
@@ -1714,7 +1716,7 @@ class MyPlugin(CorvidaePlugin):
 - It sends the rendered window's tool schemas, as they stand (a fork never
   refreshes or writes the window's tool view, so after a registry change it
   keeps the old list until the channel's next turn), with `tool_choice: "none"` (`"auto"`
-  while `max_tool_calls` leaves calls) and the
+  when you pass `offer_tools`) and the
   channel's runtime overrides, so the render matches the main turn; the
   prefix is cached only if the stage's profile is the main turn's, or
   differs from it in sampler-side keys. Don't pass `reasoning_effort` or
@@ -1724,26 +1726,20 @@ class MyPlugin(CorvidaePlugin):
   `reasoning_budget_tokens` and `max_tokens` in its profile's `extra_body`.
   Where a runtime override and the stage profile set the same key, the
   profile wins on a fork (the override is not sent); your `extra_body` beats
-  the profile, and `tool_choice` (`"none"`, or `"auto"` while `max_tool_calls` leaves calls) beats everything (design.md,
+  the profile, and `tool_choice` (`"none"`, or `"auto"` with `offer_tools`) beats everything (design.md,
   "Body precedence").
-- `max_tool_calls` (default 0) lets the fork call tools declared read-only
-  ([Declaring a tool read-only](#declaring-a-tool-read-only)), up to that
-  many calls in all. A call to any other tool is answered with a refusal and
-  never run. Every result is fenced as untrusted. The request after the cap
-  sends `tool_choice: "none"`, and reaching the cap logs a warning. A
-  malformed call, or a call id the fork has already seen, raises
-  `ForkRefused`. `ForkResult.usage` covers only the last request; each
-  request is metered on its own.
-- `yield_to_caller` (keyword-only, default `None`) is an async callback the
-  fork awaits after each tool round, before its next model request, outside
-  the lease, so a caller can hold the fork off the model while something else
-  needs it (critique waits for a user message on the channel). It is never
-  awaited before the first request or after the final reply. Raise from it to
-  abandon the fork: the exception propagates out of `fork`. It is a callback,
-  not a hook.
-- It mutates nothing, persists nothing and fires no hooks. With
-  `max_tool_calls=0` it runs no tools: a reply with `tool_calls` (or a call
-  written out as text) raises `ForkRefused`; no window or no
+- `offer_tools` (default `False`) sends `tool_choice: "auto"`. A reply that
+  carries `tool_calls` then comes back in `ForkResult.message`, unvalidated;
+  `fork` never runs a call. Answer the calls yourself, append the reply and your
+  `tool` rows to a list, and pass it as `continuation` on the next call: it is
+  appended after the instruction, so the prefix still matches. You own
+  the checks, the cap and the framing; critique's after-the-exchange run is the
+  worked example (`_answer_tool_calls`, with the read-only rule in
+  [Declaring a tool read-only](#declaring-a-tool-read-only)). Without
+  `offer_tools`, a reply with `tool_calls` raises `ForkRefused`. Each call to
+  `fork` is metered and logged on its own.
+- It mutates nothing, persists nothing, fires no hooks and dispatches no
+  tool. A tool call written out as text raises `ForkRefused`; no window or no
   client for the stage raises `ForkUnavailable`. Treat these as a miss: skip the live-window work and log it. Keep a non-fork path only for windowless work (seeding, imports), and for a range that has left the window or a stage whose output can't be skipped, as compaction does: for those use the view call below, not a prompt that describes the conversation.
 - Set your own `stage` attribution around the call; `ForkPlugin.fork` adds
   `mode="fork"`. Tag any standalone call you keep `mode="standalone"`.
@@ -1753,7 +1749,7 @@ class MyPlugin(CorvidaePlugin):
   not `resolve_tunable`, unless you want the agent to be able to rewrite it.
   Prompt keys accept a string (inline text), `{"file": path}`, a list of
   paths, or absent (built-in default). Resolve in `on_init` and
-  `on_config_reload`; a failed reload keeps the previous value.
+  `on_config_watcher_reloaded`; a failed reload keeps the previous value.
 - Stage names are opaque strings. List yours in `agent.forks.stages` (or
   leave it null for all stages).
 
@@ -1763,7 +1759,7 @@ A plugin adds a critique lens by implementing CritiquePlugin's
 `on_critique_init(config, add_lens)` and calling
 `add_lens(Lens(name, fork_prompt, appraisal_question, wakes=False,
 before_send=False))`.
-`fork_prompt` is the brief only: critique puts it in the lens's `## Lens: <name>` section and appends the reply format itself, one JSON key per lens, because every lens selected at a point shares one fork. Don't end the brief with a reply format of your own or tell the fork not to call tools;
+`fork_prompt` is the brief only: critique puts it in the lens's `## Lens: <name>` section and appends the reply format itself, one JSON key per lens, because every lens selected at a point shares one instruction and reply. Don't end the brief with a reply format of your own or tell the fork not to call tools;
 `appraisal_question` is one line the appraisal fork answers to
 decide whether this lens is worth running on an exchange (every lens that beats "none" runs); `wakes`
 says whether its non-empty objections wake the channel (default no: they
@@ -1790,7 +1786,7 @@ A lens that needs live context implements `transform_critique_prompt(channel,
 trace_id, lens_name, instruction)` and returns `instruction` with its text
 appended, or `None` for every other lens. `instruction` is one lens's section
 (its `## Lens: <name>` heading and brief), not the whole fork instruction,
-because the lenses at a point share one fork; the exchange quote and the reply
+because the lenses at a point share one instruction; the exchange quote and the reply
 format follow the sections and are not passed. A result that is not a string is
 ignored with a warning, and the fork uses the untransformed section
 ([cognition.md](cognition.md#critiqueplugin-lens-context-from-other-plugins-transform_critique_prompt)).
@@ -1865,7 +1861,7 @@ it as no opinion, so one broken plugin cannot hide another's refusal. The
 cost is that a broken limiter fails open; log and return `None` yourself if
 you want a different message.
 
-When a message is admitted or rejected, plugins are notified via `on_message_admitted` or `on_message_rejected`. These fire exactly once per message. The `on_message_persisted` hook fires after the trace-originating message (the initial USER message or a standalone notification) has been written to the database, regardless of persistence outcome; it fires once per message in a coalesced burst, in arrival order, though only the last message's trace gets the turn (see Traces) — it receives the database rowid (nullable), the originating text, and the item's annotations dict:
+When a message is admitted or rejected, plugins are notified via `on_message_admitted` or `on_message_rejected`. These fire exactly once per message. The `on_trace_started` hook fires after the write of the trace-originating message (the initial USER message or a standalone notification), whether or not it was written; it fires once per message in a coalesced burst, in arrival order, though only the last message's trace gets the turn (see Traces) — it receives the database rowid (nullable), the originating text, and the item's annotations dict:
 
 ```python
 class LogPlugin(CorvidaePlugin):
@@ -1874,8 +1870,8 @@ class LogPlugin(CorvidaePlugin):
         await self.log_event("message_admitted", trace_id, sender)
 
     @hookimpl
-    async def on_message_persisted(self, channel, trace_id: str, rowid: int | None, text: str, annotations: dict) -> None:
-        await self.log_event("message_persisted", trace_id, rowid, annotations)
+    async def on_trace_started(self, channel, trace_id: str, rowid: int | None, text: str, annotations: dict) -> None:
+        await self.log_event("trace_started", trace_id, rowid, annotations)
 ```
 
 ## Channels
@@ -1921,7 +1917,7 @@ channels:
     max_context_tokens: 16000
 ```
 
-A transport can ship a default register for its channels by implementing `resolve_register_prompt(channel)`: open with `if not self.owns(channel): return None` and return the register text. `corvidae.channels._registers.shipped_register(*names)` joins fragments from `corvidae/channels/registers/`. The Agent asks only when no `register_prompt` is configured for the channel, and appends the answer after `agent.system_prompt`.
+A transport can ship a default register for its channels by implementing `resolve_agent_register_prompt(channel)`: open with `if not self.owns(channel): return None` and return the register text. `corvidae.channels._registers.shipped_register(*names)` joins fragments from `corvidae/channels/registers/`. The Agent asks only when no `register_prompt` is configured for the channel, and appends the answer after `agent.system_prompt`.
 
 To add a section to the system prompt on every channel, or only on some, wrap `transform_system_prompt` instead; it sees the register whatever its source (see [Extension points](#extension-points)).
 
@@ -1976,7 +1972,7 @@ Subclass `TransportPlugin` (in `corvidae.hooks`), set `transport` to the name yo
 | `send_tool_status` | `OutboundToolStatus` | `tool_name`, `status` (`"dispatched"` or `"completed"`), `args_summary`, `result_summary`, `tool_call_id` (None if unknown) |
 | `send_progress` | `OutboundProgress` | `text` |
 
-The base class implements the `send` hook once: it drops events for channels the transport does not own, then dispatches by event type. Methods you don't override are no-ops, which is how a chat transport skips reasoning and tool status. `TransportPlugin` also declares `depends_on = frozenset({"registry"})`.
+The base class implements the `on_send` hook once: it drops events for channels the transport does not own, then dispatches by event type. Methods you don't override are no-ops, which is how a chat transport skips reasoning and tool status. `TransportPlugin` also declares `depends_on = frozenset({"registry"})`.
 
 ```python
 from corvidae.hooks import TransportPlugin
@@ -2103,9 +2099,9 @@ config_watcher    (ConfigWatcherPlugin) — entry point
 
 `ChannelRegistry` is constructed and registered explicitly before entry points load. Its `agent_defaults` attribute and channel config are populated from config before the `on_init` broadcast runs.
 
-**Tool collection:** `ToolCollectionPlugin.on_start` uses `@hookimpl(trylast=True)` so it fires after all other `on_start` hooks, then calls `register_tools` to collect tools from every registered plugin. The non-deterministic loading order does not affect tool collection because `trylast=True` ensures `ToolCollectionPlugin.on_start` always runs last in the broadcast.
+**Tool collection:** `ToolCollectionPlugin.on_start` uses `@hookimpl(trylast=True)` so it fires after all other `on_start` hooks, then calls `on_register_tools` to collect tools from every registered plugin. The non-deterministic loading order does not affect tool collection because `trylast=True` ensures `ToolCollectionPlugin.on_start` always runs last in the broadcast.
 
-**Startup order:** `Runtime.start()` broadcasts `on_init`, then `on_start`. `ToolCollectionPlugin.on_start` runs last (trylast) to collect tools. `Runtime.start()` then calls `agent.on_start(config=config)` explicitly after the broadcast completes. `Agent.on_start` does not have `@hookimpl` — it is called only by `Runtime.start()`. A transport may deliver inbound messages from its own `on_start`: `Agent.on_message` holds them until the Agent has started (the awaiting `on_message` call simply takes longer to return) rather than dropping them. If the Agent stops before starting, the held call returns without admission and a WARNING names the channel and trace id. Adding `@hookimpl` to `Agent.on_start` would cause double initialization.
+**Startup order:** `Runtime.start()` broadcasts `on_init`, then `on_start`. `ToolCollectionPlugin.on_start` runs last (trylast) to collect tools. `Runtime.start()` then calls `agent.on_start(config=config)` explicitly after the broadcast completes. `Agent.on_start` does not have `@hookimpl` — it is called only by `Runtime.start()`. A transport may deliver inbound messages from its own `on_start`: `Agent.on_message` holds them until the Agent has started (the awaiting `on_message` call simply takes longer to return) rather than dropping them. If the Agent stops before starting, the held call returns without admission and a WARNING names the channel and trace id. A notification queued before the Agent has started waits in its channel's queue and is handled after start. Adding `@hookimpl` to `Agent.on_start` would cause double initialization.
 
 **Shutdown order:** `Runtime.stop()` calls `agent.on_stop()` first (drains queues), then `pm.ahook.on_stop()` to tear down all other plugins, then closes the kernel clock, which cancels any timers left running.
 
@@ -2160,21 +2156,21 @@ naming `plugins.disabled`, the value, and the installed entry-point names.
 
 ## Hook exception safety
 
-One rule covers the observe class: observe hooks (`on_`, `before_`, `after_`) fail soft in the kernel's dispatch, so `await pm.ahook.<hook>(...)` never raises because an implementation's `Exception` failed. Each `Exception` failure is logged at WARNING with the hook and plugin names and the traceback, every other implementation still runs, and their values come back in hook order; a non-`Exception` such as `CancelledError` is re-raised once the siblings finish. A caller may combine the returned values. `on_init` and `on_start` fail hard: a raise propagates. `should_`, `resolve_` and `transform_` hooks and the bare imperatives keep apluggy's dispatch and the per-hook policies below. Plugins do not need to catch their own exceptions to protect the queue consumer, and neither does a kernel call site: no `try/except` is left whose only job is to log an observe call's failure (#1097), so the log line you see names the plugin that raised, once. What an observe call can still raise is the caller's own bug — a missing hookspec, a refused wrapper, a missing argument — and a non-`Exception` such as `CancelledError` from an implementation, which is re-raised once the others finish.
+One rule covers the observe class: observe hooks (`on_`, `before_`, `after_`) fail soft in the kernel's dispatch, so `await pm.ahook.<hook>(...)` never raises because an implementation's `Exception` failed. Each `Exception` failure is logged at WARNING with the hook and plugin names and the traceback, every other implementation still runs, and their values come back in hook order; a non-`Exception` such as `CancelledError` is re-raised once the siblings finish. A caller may combine the returned values. `on_init` and `on_start` fail hard: a raise propagates. `should_`, `resolve_` and `transform_` hooks and the bare imperative keep apluggy's dispatch and the per-hook policies below. Plugins do not need to catch their own exceptions to protect the queue consumer, and neither does a kernel call site: no `try/except` is left whose only job is to log an observe call's failure (#1097), so the log line you see names the plugin that raised, once. What an observe call can still raise is the caller's own bug — a missing hookspec, a refused wrapper, a missing argument — and a non-`Exception` such as `CancelledError` from an implementation, which is re-raised once the others finish.
 
 A call site whose `except` must act on a failure (deliver an error tool result, rewind a cursor, tell the model a send failed) calls `pm.ahook_raise.<hook>(...)` instead. It logs each failure the same way, waits for every implementation to finish, then raises the first failure in hook order; a `CancelledError` or other non-`Exception` failure takes precedence. A missing argument still raises `HookCallError` on either accessor; it is a caller bug and surfaces before any implementation runs.
 
-For `firstresult=True` hooks (`resolve_compaction`, `resolve_conversation`, `resolve_llm_error`), pluggy propagates the first handler's exception immediately — the chain stops and no further handlers run. The call sites in `Agent` handle these as follows:
+For `firstresult=True` hooks (`resolve_agent_compaction`, `resolve_conversation`, `resolve_agent_turn_error`), pluggy propagates the first handler's exception immediately — the chain stops and no further handlers run. The call sites in `Agent` handle these as follows:
 
-- `resolve_compaction` — wrapped in try/except; failure is logged at WARNING and the turn continues without compaction. Whatever an implementation returns or raises, the kernel then enforces `max_context_tokens` itself, dropping the oldest rows from the in-memory window if it is still over budget.
+- `resolve_agent_compaction` — wrapped in try/except; failure is logged at WARNING and the turn continues without compaction. Whatever an implementation returns or raises, the kernel then enforces `max_context_tokens` itself, dropping the oldest rows from the in-memory window if it is still over budget.
 - `resolve_conversation` — not wrapped; an exception propagates to `_process_queue_item`, which will fail the queue item.
-- `resolve_llm_error` — wrapped in its own try/except inside `_run_turn`'s error handler; failure is logged at WARNING and the default error message is sent instead.
+- `resolve_agent_turn_error` — wrapped in its own try/except inside `_run_turn`'s error handler; failure is logged at WARNING and the default error message is sent instead.
 
 For `should_process_message` (broadcast, resolved with `resolve_reject_wins`), exceptions propagate to the call site.
 
 For `should_start_work`, `offer_work` catches each implementation's exception, logs it with the plugin name and treats it as no opinion; the other implementations still vote (see [Refusing internal work](#refusing-internal-work)).
 
-For `transform_display_text`, `transform_system_prompt` and `transform_tool_result` (wrapper chain hooks), pluggy propagates exceptions from wrapper implementations to the call site. `transform_display_text` is wrapped in try/except in `_resolve_display_text`, and `transform_system_prompt` in `channel_system_prompt`.
+For `transform_agent_display_text`, `transform_system_prompt` and `transform_tool_result` (wrapper chain hooks), pluggy propagates exceptions from wrapper implementations to the call site. `transform_agent_display_text` is wrapped in try/except in `_resolve_display_text`, and `transform_system_prompt` in `channel_system_prompt`.
 
 For `should_send_response`, the Agent catches any exception, logs it at WARNING and sends the emission anyway (fail open). At the `final` firing each implementation runs on its own under the check allowance, so a raising one counts as no opinion and the others' verdicts stand; the rest of this paragraph is about the other three firings. With `outbound_cap`'s `wrapper=True` implementation loaded, apluggy gathers the gates concurrently ([#904](https://github.com/schuyler/corvidae/issues/904), landed in apluggy), each runs to completion, and a raising gate no longer stops the others; the first exception is thrown into the wrappers. Without a wrapper, apluggy's plain broadcast still lets the first exception discard the siblings' verdicts for that emission, so a gate that can fail should still catch and log its own errors and return None.
 
@@ -2240,19 +2236,19 @@ To implement it, list `agent` in `optional_depends_on` ([Declaring hooks in a pl
 
 All broadcast hooks are `async`, so every implementation of one must be `async def` too: startup refuses a plain `def` on an async hookspec, naming the hook, the plugin and the fix (#1096). On a hook that is not fail-soft (a gate, a resolve hook or a fail-hard lifecycle hook such as `on_init` or `on_start`), a plain implementation returns a value `asyncio.gather` rejects, which fails the whole call and loses every sibling's result; fail-soft dispatch would tolerate it, but the refusal applies to every async hook so the rule is the same everywhere. Corvidae uses apluggy's `pm.ahook.*` for async dispatch; for observe hooks the kernel replaces that accessor with a fail-soft one (see [Hook exception safety](#hook-exception-safety)).
 
-For hooks with `firstresult=True` (`resolve_compaction`, `resolve_conversation`, `resolve_llm_error`), `pm.ahook.<hook>(...)` returns a single value (or None) directly:
+For hooks with `firstresult=True` (`resolve_agent_compaction`, `resolve_conversation`, `resolve_agent_turn_error`), `pm.ahook.<hook>(...)` returns a single value (or None) directly:
 
 ```python
 result = await pm.ahook.resolve_conversation(channel=channel)
 ```
 
-For `transform_display_text` and `transform_tool_result`, use `@hookimpl(wrapper=True)` to participate in the wrapper chain. The seed plugin returns the input value unchanged as the innermost result; each wrapper receives that result, optionally transforms it, and returns the modified value:
+For `transform_agent_display_text` and `transform_tool_result`, use `@hookimpl(wrapper=True)` to participate in the wrapper chain. The seed plugin returns the input value unchanged as the innermost result; each wrapper receives that result, optionally transforms it, and returns the modified value:
 
 ```python
 from corvidae.hooks import hookimpl
 
 @hookimpl(wrapper=True)
-def transform_display_text(self, **kwargs):
+def transform_agent_display_text(self, **kwargs):
     result = yield
     if result is not None:
         return my_transform(result)
@@ -2370,8 +2366,8 @@ Implements three hooks:
 - `on_start` — connects to all servers listed under `mcp.servers`
   in `agent.yaml`, fetches their tool lists, and builds cached `Tool` instances.
   Runs in the broadcast; completes before `ToolCollectionPlugin.on_start`
-  (trylast) calls `register_tools`.
-- `register_tools` — appends the cached tools to `tool_registry`.
+  (trylast) calls `on_register_tools`.
+- `on_register_tools` — appends the cached tools to `tool_registry`.
 - `on_stop` — signals each server's owner task to close its session and
   transport (enter and exit happen in the same task), all servers at once.
 
@@ -2454,7 +2450,7 @@ point name: `"thinking"`.
 
 Implements one hook:
 
-- `transform_display_text` (`@hookimpl(wrapper=True)`) — receives the
+- `transform_agent_display_text` (`@hookimpl(wrapper=True)`) — receives the
   chain result and calls `strip_thinking` on it unconditionally. Returns
   the stripped string. Operates as a sync wrapper; does not take
   `channel`, `text`, or `result_message` parameters directly.
@@ -2469,7 +2465,7 @@ Compacts conversation history when it approaches the channel's
 
 Implements one hook:
 
-- `resolve_compaction` (`trylast=True`) — fires before each LLM call. Checks whether the token estimate exceeds `compaction_threshold * max_tokens`. If so, and if the conversation has more than `min_messages_to_compact` messages, summarizes older messages to fit within `compaction_retention * max_tokens`, moving the cut off any tool cycle that straddles it where that still leaves a useful compaction (design.md, CompactionPlugin step 3). With `agent.forks` on for `compaction`, the summary comes from a fork of the dropped prefix (`agent.compaction_fork_prompt`); otherwise, or if the fork fails, from the same render sent on the compaction stage's profile (`llm.stages.compaction`, else the default chat profile) with no tools (the view call); if that fails too, the over-budget fallback applies. Fires `before_compaction` before truncating and `on_compaction` after. Returns True to stop the `firstresult` chain. Runs after any third-party handlers at default priority.
+- `resolve_agent_compaction` (`trylast=True`) — fires before each LLM call. Checks whether the token estimate exceeds `compaction_threshold * max_tokens`. If so, and if the conversation has more than `min_messages_to_compact` messages, summarizes older messages to fit within `compaction_retention * max_tokens`, moving the cut off any tool cycle that straddles it where that still leaves a useful compaction (design.md, CompactionPlugin step 3). With `agent.forks` on for `compaction`, the summary comes from a fork of the dropped prefix (`agent.compaction_fork_prompt`); otherwise, or if the fork fails, from the same render sent on the compaction stage's profile (`llm.stages.compaction`, else the default chat profile) with no tools (the view call); if that fails too, the over-budget fallback applies. Fires `before_compaction` before truncating and `on_compaction` after. Returns True to stop the `firstresult` chain. Runs after any third-party handlers at default priority.
 
 Token counting uses tiktoken (cl100k_base encoding) via `count_tokens()` in `corvidae/context.py`. When tiktoken is unavailable, a character-based fallback is used (3.5 chars per token). `agent.chars_per_token` is deprecated and only takes effect in the fallback path.
 
@@ -2491,9 +2487,9 @@ Runs forks of a channel's window and builds the inputs of a view call (see
 [Forking the window](#forking-the-window)). Entry point name: `"fork"`;
 `depends_on = {"agent", "llm", "tools", "registry"}`. Compaction, memory,
 appraisal and critique depend on it, and a plugin that forks does the same. It
-parses `agent.forks` in `on_init` and again on `on_config_reload`, and holds
+parses `agent.forks` in `on_init` and again on `on_config_watcher_reloaded`, and holds
 its four dependencies from `on_start`. Hookimpls: `on_init`, `on_start`,
-`on_config_reload`; it owns no hookspec. Public methods: `fork`,
+`on_config_watcher_reloaded`; it owns no hookspec. Public methods: `fork`,
 `fork_enabled` and `view_inputs`.
 
 Config: `agent.forks` ([configuration.md](configuration.md#agentforks--background-processes-as-forks)).
@@ -2506,7 +2502,9 @@ compaction, memory, appraisal or critique is loaded, naming the dependent and
 
 Opens the SQLite database, runs schema migrations, and sets the journal mode.
 Entry point name: `"persistence"`. Implements `on_start`,
-`on_stop`, `resolve_conversation`, `persist_message`, and `on_compaction`.
+`on_stop`, `resolve_conversation`, and `on_compaction`. The loop writes each
+message through its `log_message` method, and it fires `on_message_logged`
+after each row it writes.
 
 **Config:**
 ```yaml
@@ -2520,23 +2518,24 @@ It also owns the write route every plugin writes `sessions.db` through
 ([Writing to sessions.db](#writing-to-sessionsdb)): a read-write writer
 connection and a read-only `db`.
 
-**Without this plugin:** `resolve_conversation` returns no history; conversation
-history is not persisted across restarts.
+**Without this plugin:** no history loads and nothing is logged, the JSONL log
+included. Plugins that declare `persistence` in `depends_on` have to be
+disabled with it.
 
 ### JsonlLogPlugin (`corvidae/jsonl_log.py`)
 
 Writes an append-only JSONL log of conversation events alongside the SQLite
-store. Each `persist_message` and `on_compaction` call produces one
-JSON line in a per-channel file. Entry point name: `"jsonl_log"`.
+store. Each message the conversation log writes, compaction summaries
+included, produces one JSON line in a per-channel file. Entry point name:
+`"jsonl_log"`.
 
-Implements three hooks:
+Implements two hooks:
 
 - `on_start` — reads `daemon.jsonl_log_dir` and creates the directory.
   If the key is absent the plugin is a no-op for the rest of its lifetime.
-- `persist_message` — writes a record with fields `ts`, `channel`,
-  `type` (message type string), and `message` (the untagged message dict).
-- `on_compaction` — writes a record with `type: "summary"` and the untagged
-  summary dict.
+- `on_message_logged` — writes a record with fields `ts`, `channel`,
+  `type` (message type string, `summary` for a compaction summary), and
+  `message` (the stored message dict).
 
 File names are derived from the channel ID with `/` and `:` replaced by `_`.
 Files are opened in append mode and kept open until `on_stop`. Each is capped
@@ -2618,7 +2617,7 @@ Implements these lifecycle hooks:
   heads <N|unbounded>, profiles ...`), and logs where each stage resolves
   (`llm stages resolved: ...`).
 - `on_stop` — closes all aiohttp sessions.
-- `on_config_reload` — swaps no client. A reload that changes `llm:` logs a
+- `on_config_watcher_reloaded` — swaps no client. A reload that changes `llm:` logs a
   warning, and the change applies on restart; nothing under `llm:` is
   hot-reloaded, `llm.providers.main` included.
 
@@ -2723,7 +2722,7 @@ LLM inference parameters and framework settings at runtime. Entry point name: `"
 
 Implements one hook:
 
-- `register_tools` — appends the `set_settings` tool to `tool_registry`.
+- `on_register_tools` — appends the `set_settings` tool to `tool_registry`.
 
 The `set_settings` tool accepts a `settings` dict. Supported keys include
 LLM inference parameters (`temperature`, `top_p`, `top_k`,
@@ -2753,7 +2752,7 @@ Entry point name: `"tools"`.
 
 Implements one hook:
 
-- `on_start` (trylast=True) — calls the sync `register_tools` broadcast after
+- `on_start` (trylast=True) — calls the `on_register_tools` broadcast after
   all other `on_start` hooks have completed. Builds a `ToolRegistry` from the
   collected items, then drops any tool named in `tools.disabled` — the
   single chokepoint every registered tool passes through, so there are no
@@ -2789,7 +2788,7 @@ It follows the two patterns a plugin owning persistent state and a background ta
 
 ### ConfigWatcherPlugin (`corvidae/config_watcher.py`)
 
-Polls `agent.yaml` for mtime changes and dispatches `on_config_reload` to all registered plugins when the file changes. Entry point name: `"config_watcher"`.
+Polls `agent.yaml` for mtime changes and dispatches `on_config_watcher_reloaded` to all registered plugins when the file changes. Entry point name: `"config_watcher"`.
 
 Implements three hooks:
 
@@ -2803,7 +2802,7 @@ On each poll cycle, when the mtime has changed:
 3. The `llm` section is validated (`parse_llm_config`: a malformed profile set, `extends` problem, `defaults` or `stages` entry, or no default chat profile). On failure the reload is skipped.
 4. `ChannelRegistry.agent_defaults` is updated from the new `agent` section.
 5. `load_channel_config` is called: it registers new exact entries, updates `tools.disabled` on channels already registered, and replaces transport-wide entries (`signal:*`), re-matching them on every live channel. A malformed section changes no channel.
-6. `on_config_reload` is dispatched to each plugin individually. A plugin that raises logs an error but does not block the other plugins.
+6. `on_config_watcher_reloaded` is dispatched to each plugin individually. A plugin that raises logs an error but does not block the other plugins.
 
 **Config:**
 ```yaml

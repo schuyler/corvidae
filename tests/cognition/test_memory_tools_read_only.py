@@ -13,7 +13,7 @@ async def test_memory_tool_read_only_declarations():
 
     _memory, tools_plugin, db = await build_tools_env()
     try:
-        tools = get_tools(tools_plugin)
+        tools = await get_tools(tools_plugin)
         assert declares_read_only(tools["search_memory"]) is True
         assert declares_read_only(tools["search_transcripts"]) is True
         assert declares_read_only(tools["recall_raw"]) is False

@@ -20,7 +20,7 @@ from test_mid_conversation_system_role import TemplateError, render_swift
 
 
 def _channel() -> MagicMock:
-    """A minimal stand-in channel for resolve_compaction."""
+    """A minimal stand-in channel for resolve_agent_compaction."""
     channel = MagicMock()
     channel.id = "test:anchor"
     return channel
@@ -82,7 +82,7 @@ async def _compact(plugin: CompactionPlugin, conv: ContextWindow, max_tokens: in
         return "summary text"
 
     with patch.object(plugin, "_view_summary", side_effect=fake_view_summary):
-        return await plugin.resolve_compaction(
+        return await plugin.resolve_agent_compaction(
             channel=_channel(), conversation=conv, max_tokens=max_tokens
         )
 

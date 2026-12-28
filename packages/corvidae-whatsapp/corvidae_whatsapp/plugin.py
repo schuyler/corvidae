@@ -517,7 +517,7 @@ class WhatsAppPlugin(TransportPlugin):
     # Outbound files ---------------------------------------------------------
 
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         """Offer the agent one way to send a file, when this transport is configured.
 
         An inert plugin has no sidecar to send through, so it registers nothing.

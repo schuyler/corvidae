@@ -61,7 +61,7 @@ async def test_unreachable_fork_records_the_cooldown():
 
     from unittest.mock import patch
     with patch.object(plugin, "_view_summary", summarize):
-        await plugin.resolve_compaction(
+        await plugin.resolve_agent_compaction(
             channel=channel, conversation=conv, max_tokens=20000
         )
 

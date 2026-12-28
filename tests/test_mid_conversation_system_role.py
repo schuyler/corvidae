@@ -224,7 +224,7 @@ class TestAgentWiring:
     async def test_config_reload_updates_role(self, make_agent):
         plugin, channel, db, client = await make_agent(None)
         plugin.pm.register(_ContextInjector(), name="injector")
-        await plugin.on_config_reload(config={"agent": {"mid_conversation_system_role": "user"}})
+        await plugin.on_config_watcher_reloaded(config={"agent": {"mid_conversation_system_role": "user"}})
         plugin._client = client  # reload re-borrows from the (absent) llm plugin
         plugin._mark_started()
         await plugin.on_message(channel=channel, sender="u", text="hi", trace_id=mint_trace_id())

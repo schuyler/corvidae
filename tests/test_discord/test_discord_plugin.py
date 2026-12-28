@@ -620,7 +620,7 @@ class TestConnectionLifecycle:
                 try:
                     await _deliver(h2, make_dm("hi"))
                     ch = h2.registry.get_or_create("discord", f"dm:{AUTH_ID}")
-                    await h2.plugin.send(channel=ch, event=OutboundMessage(text="reply"))
+                    await h2.plugin.on_send(channel=ch, event=OutboundMessage(text="reply"))
                     await _drive_gate(h2.pm, channel=ch, sender=str(OTHER_ID), text="no")
                 finally:
                     await h2.plugin.on_stop()
@@ -1134,7 +1134,7 @@ class TestTyping:
             h.plugin._enqueue(make_dm("work"), BOT_ID)
             await _wait_until(lambda: h.messageable.typing_count >= 2)
             ch = h.registry.get(f"discord:dm:{AUTH_ID}")
-            await h.plugin.send(channel=ch, event=OutboundMessage(text="done"))
+            await h.plugin.on_send(channel=ch, event=OutboundMessage(text="done"))
             await asyncio.sleep(TYPING_REFRESH_FOR_TESTS * 3)  # let in-flight refresh settle
             settled = h.messageable.typing_count
             await asyncio.sleep(TYPING_REFRESH_FOR_TESTS * 6)
@@ -1154,7 +1154,7 @@ class TestTyping:
             await _wait_until(lambda: h.plugin._outstanding.get(ch.id) == 3)
 
             # A single reply answers the whole burst.
-            await h.plugin.send(channel=ch, event=OutboundMessage(text="one reply"))
+            await h.plugin.on_send(channel=ch, event=OutboundMessage(text="one reply"))
             assert h.plugin._outstanding.get(ch.id, 0) == 0
             await asyncio.sleep(TYPING_REFRESH_FOR_TESTS * 3)  # let in-flight refresh settle
             settled = h.messageable.typing_count
@@ -1171,7 +1171,7 @@ class TestTyping:
         try:
             ch = h.registry.get_or_create("discord", f"dm:{AUTH_ID}")
             assert h.plugin._outstanding.get(ch.id, 0) == 0
-            await h.plugin.send(channel=ch, event=OutboundMessage(text="reminder: stand up"))
+            await h.plugin.on_send(channel=ch, event=OutboundMessage(text="reminder: stand up"))
             assert h.messageable.contents == ["reminder: stand up"]
             assert h.plugin._outstanding.get(ch.id, 0) == 0
         finally:
@@ -1253,7 +1253,7 @@ class TestTyping:
             ch = h.registry.get(f"discord:dm:{AUTH_ID}")
             assert h.plugin._outstanding[ch.id] == 1
             assert not h.plugin._admitted  # bookkeeping id consumed
-            await h.plugin.send(channel=ch, event=OutboundMessage(text="done"))
+            await h.plugin.on_send(channel=ch, event=OutboundMessage(text="done"))
             assert h.plugin._outstanding.get(ch.id, 0) == 0
         finally:
             await h.plugin.on_stop()
@@ -1316,7 +1316,7 @@ class TestTyping:
             h.plugin._enqueue(make_dm("work"), BOT_ID)
             await _wait_until(lambda: h.messageable.typing_count >= 1)
             ch = h.registry.get(f"discord:dm:{AUTH_ID}")
-            await h.plugin.send(channel=ch, event=OutboundProgress(text="thinking out loud"))
+            await h.plugin.on_send(channel=ch, event=OutboundProgress(text="thinking out loud"))
             before = h.messageable.typing_count
             await _wait_until(lambda: h.messageable.typing_count >= before + 2)
         finally:
@@ -1405,7 +1405,7 @@ class TestOutbound:
         """R11: every send passes AllowedMentions.none() explicitly."""
         h = await _start_plugin()
         try:
-            await h.plugin.send(channel=await self._channel(h), event=OutboundMessage(text="hello @everyone <@123>"))
+            await h.plugin.on_send(channel=await self._channel(h), event=OutboundMessage(text="hello @everyone <@123>"))
             assert h.messageable.contents == ["hello @everyone <@123>"]
             for _, kwargs in h.messageable.sends:
                 assert _is_no_mentions(kwargs.get("allowed_mentions"))
@@ -1416,7 +1416,7 @@ class TestOutbound:
         """R11 holds for every chunk, not just the first."""
         h = await _start_plugin()
         try:
-            await h.plugin.send(channel=await self._channel(h), event=OutboundMessage(text="word " * 1500))
+            await h.plugin.on_send(channel=await self._channel(h), event=OutboundMessage(text="word " * 1500))
             assert len(h.messageable.sends) >= 3
             for _, kwargs in h.messageable.sends:
                 assert _is_no_mentions(kwargs.get("allowed_mentions"))
@@ -1426,7 +1426,7 @@ class TestOutbound:
     async def test_send_progress_has_no_mentions(self):
         h = await _start_plugin()
         try:
-            await h.plugin.send(channel=await self._channel(h), event=OutboundProgress(text="@everyone"))
+            await h.plugin.on_send(channel=await self._channel(h), event=OutboundProgress(text="@everyone"))
             assert len(h.messageable.sends) == 1
             assert _is_no_mentions(h.messageable.sends[0][1].get("allowed_mentions"))
         finally:
@@ -1437,7 +1437,7 @@ class TestOutbound:
         h = await _start_plugin()
         text = ("A sentence of moderate length. " * 40 + "\n\n") * 4
         try:
-            await h.plugin.send(channel=await self._channel(h), event=OutboundMessage(text=text))
+            await h.plugin.on_send(channel=await self._channel(h), event=OutboundMessage(text=text))
             sent = h.messageable.contents
             assert len(sent) >= 3
             assert all(len(c) <= 2000 for c in sent)
@@ -1449,7 +1449,7 @@ class TestOutbound:
         h = await _start_plugin(discord_overrides={"message_chunk_size": 100})
         text = "word " * 100
         try:
-            await h.plugin.send(channel=await self._channel(h), event=OutboundMessage(text=text))
+            await h.plugin.on_send(channel=await self._channel(h), event=OutboundMessage(text=text))
             sent = h.messageable.contents
             assert len(sent) >= 5
             assert all(len(c.encode("utf-8")) <= 100 for c in sent)
@@ -1463,7 +1463,7 @@ class TestOutbound:
         code = "".join(f"value_{i:04d} = compute({i})\n" for i in range(120))
         text = "```python\n" + code + "```\n"
         try:
-            await h.plugin.send(channel=await self._channel(h), event=OutboundMessage(text=text))
+            await h.plugin.on_send(channel=await self._channel(h), event=OutboundMessage(text=text))
             sent = h.messageable.contents
             assert len(sent) >= 2
             assert sent[0].endswith("```")
@@ -1475,7 +1475,7 @@ class TestOutbound:
         """Discord rejects empty messages: whitespace-only chunks are skipped."""
         h = await _start_plugin(discord_overrides={"message_chunk_size": 100})
         try:
-            await h.plugin.send(
+            await h.plugin.on_send(
                 channel=await self._channel(h),
                 event=OutboundMessage(text="a" * 100 + "\n" * 150 + "b" * 100),
             )
@@ -1483,7 +1483,7 @@ class TestOutbound:
             assert all(c is not None and c.strip() for c in h.messageable.contents)
 
             h.messageable.sends.clear()
-            await h.plugin.send(channel=await self._channel(h), event=OutboundMessage(text="  \n\n  "))
+            await h.plugin.on_send(channel=await self._channel(h), event=OutboundMessage(text="  \n\n  "))
             assert h.messageable.sends == []
         finally:
             await h.plugin.on_stop()
@@ -1499,7 +1499,7 @@ class TestOutbound:
         h = await _start_plugin()
         try:
             irc = h.registry.get_or_create("irc", "#chan")
-            await h.plugin.send(channel=irc, event=event)
+            await h.plugin.on_send(channel=irc, event=event)
             assert h.messageable.sends == []
             assert h.messageable_requests == []
         finally:
@@ -1509,7 +1509,7 @@ class TestOutbound:
         h = await _start_plugin()
         try:
             irc = h.registry.get_or_create("irc", "#chan")
-            await h.pm.ahook.send(channel=irc, event=OutboundMessage(text="hi", latency_ms=None))
+            await h.pm.ahook.on_send(channel=irc, event=OutboundMessage(text="hi", latency_ms=None))
             assert h.messageable.sends == []
         finally:
             await h.plugin.on_stop()
@@ -1523,7 +1523,7 @@ class TestOutbound:
             h.plugin._enqueue(make_dm("go"), BOT_ID)
             await _wait_until(lambda: h.on_message.await_count >= 1)
             ch = h.registry.get(f"discord:dm:{AUTH_ID}")
-            await h.plugin.send(channel=ch, event=OutboundProgress(text="step 1"))
+            await h.plugin.on_send(channel=ch, event=OutboundProgress(text="step 1"))
             assert h.messageable.contents == ["step 1"]
             mark = h.messageable.typing_count
             await _wait_until(lambda: h.messageable.typing_count > mark + 1)
@@ -1536,7 +1536,7 @@ class TestOutbound:
         h.messageable.fail_with = discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "Missing Permissions")
         try:
             with caplog.at_level(logging.DEBUG):
-                await h.plugin.send(channel=await self._channel(h), event=OutboundMessage(text="hi"))
+                await h.plugin.on_send(channel=await self._channel(h), event=OutboundMessage(text="hi"))
             assert any(r.levelno >= logging.WARNING for r in caplog.records)
         finally:
             await h.plugin.on_stop()
@@ -1551,7 +1551,7 @@ class TestOutbound:
         h.plugin._messageable = nowhere
         try:
             with caplog.at_level(logging.DEBUG):
-                await h.plugin.send(channel=await self._channel(h), event=OutboundMessage(text="hi"))
+                await h.plugin.on_send(channel=await self._channel(h), event=OutboundMessage(text="hi"))
             assert any(r.levelno >= logging.WARNING for r in caplog.records)
         finally:
             await h.plugin.on_stop()

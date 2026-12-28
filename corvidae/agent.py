@@ -40,6 +40,7 @@ from corvidae.clock import Clock, Timer
 from corvidae.llm import LLMClient, LLMHTTPError, is_backend_unreachable
 
 if TYPE_CHECKING:
+    from corvidae.persistence import PersistencePlugin
     from corvidae.tool_collection import ToolCollectionPlugin
 from corvidae.turn import AgentTurnResult, run_agent_turn
 from corvidae.attribution import (
@@ -76,6 +77,7 @@ from corvidae.checks import gather, resolve_check_allowance
 from corvidae.hooks import (
     CorvidaePlugin,
     Refusal,
+    TurnOutcome,
     get_dependency,
     hookimpl,
     hookspec,
@@ -204,7 +206,7 @@ class QueueItem:
             (USER items, and dequeue-minted notifications). False for
             tool-result notifications that inherited an id from a prior
             item. Tracked on the item, never re-derived, so
-            on_message_persisted firing discipline stays correct.
+            on_trace_started firing discipline stays correct.
         retry: True for the re-run of a turn whose LLM call could not reach
             the backend (#281). The item is a copy of the failed one with
             ``originating=False``; its message is already in the window and
@@ -227,11 +229,11 @@ class QueueItem:
     #: corvidae/provenance.py); never a hook argument. None only for items
     #: tests build by hand.
     metadata: ItemMetadata | None = None
-    #: Whether this item's turn produced a final, sent or unsent. Kernel-owned
-    #: and per item: an annotation would be inherited by every tool-result
-    #: notification of the cycle through the attribution contextvar, so the
-    #: later hops would never report that they ended with no final (#424).
-    final_sent: bool = False
+    #: How this item finished, reported by on_turn_ended. Kernel-owned and per
+    #: item: an annotation would be inherited by every tool-result notification
+    #: of the cycle through the attribution contextvar, so the later hops would
+    #: report an earlier hop's outcome (#424).
+    outcome: TurnOutcome = "nothing"
 
 
 #: Backoff for re-running a turn the backend could not answer (#281): the
@@ -412,6 +414,121 @@ class AgentPluginSpec:
         values with the row. An answer the loop does not use changes nothing.
         """
 
+    @hookspec(firstresult=True)
+    async def transform_agent_display_text(
+        self, channel: Channel, text: str, result_message: dict
+    ) -> str | None:
+        """Called before sending the final text response to the channel.
+
+        Grammar class: transform (firstresult=True wrapper chain with a trylast seed on Agent).
+
+        Wrapper chain hook (firstresult=True). Use ``@hookimpl(wrapper=True)``
+        to wrap the chain result. The seed returns the input text
+        unchanged; wrappers above it compose transforms in LIFO order.
+
+        Example::
+
+            @hookimpl(wrapper=True)
+            def transform_agent_display_text(self, **kwargs):
+                result = yield
+                if result is not None:
+                    return result.upper()
+                return result
+
+        Args:
+            channel: The Channel the response will be sent to.
+            text: The raw response text from the LLM.
+            result_message: The full assistant message dict from the LLM response.
+
+        Returns:
+            A transformed string, or None to leave text unchanged.
+        """
+
+    @hookspec(firstresult=True)
+    async def resolve_agent_turn_error(
+        self, channel: Channel, error: Exception
+    ) -> str | None:
+        """Resolve the text sent to the channel when run_agent_turn raises.
+
+        Grammar class: resolve (firstresult=True). Return a string to replace
+        the default error message, or None to defer to the next handler. The
+        first non-None return value wins; subsequent handlers are not called.
+
+        Who answers: LLMPlugin, which names the failure and the next step for
+        LLM client errors, registered ``trylast`` so that a default-priority
+        plugin that owns the error answers first.
+        """
+
+    @hookspec(firstresult=True)
+    async def resolve_agent_register_prompt(self, channel: Channel) -> str | None:
+        """Return the default register text for a channel (#316).
+
+        Grammar class: resolve (firstresult=True).
+
+        The register is appended after the agent-wide identity in the
+        channel's system prompt. Agent asks for it once per conversation,
+        only when no ``register_prompt`` is configured for the channel at
+        any layer (exact entry, transport-wide entry, ``agent:``).
+
+        Who answers: the transport that owns the channel (SignalPlugin,
+        DiscordPlugin, IRCPlugin ship defaults). Every implementation
+        returns None for channels it does not own. No answer means a blank
+        register. ``channel`` has no default — see the arg-binding guard
+        (tests/test_hook_arg_binding.py).
+
+        Args:
+            channel: The Channel whose conversation is starting.
+
+        Returns:
+            The register text, or None for no default.
+        """
+
+    @hookspec(firstresult=True)
+    async def resolve_agent_compaction(
+        self, channel: Channel, conversation: ContextWindow, max_tokens: int
+    ) -> bool | None:
+        """Resolve who compacts the conversation near the context limit.
+
+        Grammar class: resolve (firstresult=True). Here "resolve" means
+        "resolve who compacts": the core ignores the return value, but the
+        chain stops at the first non-None one. Handlers are called in priority
+        order. The first handler that returns a non-None value wins and the
+        chain stops. Return True to signal that compaction was performed,
+        or None to defer to the next handler.
+
+        Ordering:
+        - tryfirst handlers run first (side-effect handlers that return
+          None and do not stop the chain).
+        - Default-priority handlers run next (third-party replacements).
+        - trylast handlers run last (CompactionPlugin as fallback).
+
+        Who answers: CompactionPlugin, unless a default-priority replacement
+        answers first (docs/plugin-guide.md, FancyCompactionPlugin).
+
+        The loop enforces the token budget after this hook whatever an
+        implementation returns or raises: a window still over max_tokens
+        loses its oldest rows from memory (ContextWindow.fit_to_budget).
+
+        Args:
+            channel: The Channel being compacted.
+            conversation: The ContextWindow to compact.
+            max_tokens: The channel's max_context_tokens limit.
+        """
+
+
+@dataclass(frozen=True)
+class _GatedReply:
+    """A turn's result after the send gate: what enters the window and
+    whether it may be sent."""
+
+    # The model's result, its text moved into reasoning when the channel
+    # shows tool-turn text as reasoning.
+    result: AgentTurnResult
+    assistant_message: dict[str, Any]
+    display_text: str | None
+    unsent: bool
+    will_dispatch: bool
+
 
 class Agent(CorvidaePlugin):
     hookspecs = AgentPluginSpec
@@ -434,6 +551,7 @@ class Agent(CorvidaePlugin):
     """
 
     depends_on = frozenset({"registry", "llm", "tools", "clock"})
+    optional_depends_on = frozenset({"config_watcher", "persistence"})
 
     def __init__(self, pm=None) -> None:
         if pm is not None:
@@ -456,6 +574,8 @@ class Agent(CorvidaePlugin):
         # Set once the no-clock fallback in _check_clock has logged.
         self._warned_no_clock = False
         self._registry: ChannelRegistry | None = None
+        # None when the persistence plugin is not loaded: nothing is logged.
+        self._persistence: "PersistencePlugin | None" = None
         # Per-call tool time bounds, copied from ToolCollectionPlugin at start.
         self._tool_call_timeouts: ToolTimeouts = DEFAULT_TOOL_TIMEOUTS
         self._chars_per_token: float = DEFAULT_CHARS_PER_TOKEN
@@ -530,10 +650,8 @@ class Agent(CorvidaePlugin):
         """True once on_start has completed, False again after on_stop.
 
         Runtime broadcasts on_start to every plugin concurrently and only
-        then starts Agent, so a producer whose background task begins in
-        its own on_start (SchedulerPlugin) can run before the queues have
-        a registry and client. Such producers wait for this before
-        calling on_notify.
+        then starts Agent, so a plugin's on_start runs while this is still
+        False. An item queued then waits until the Agent starts.
         """
         return self._started
 
@@ -566,7 +684,7 @@ class Agent(CorvidaePlugin):
         """
         # Not configured anywhere: ask the owning transport for its default.
         if configured is None:
-            return await self.pm.ahook.resolve_register_prompt(channel=channel) or ""
+            return await self.pm.ahook.resolve_agent_register_prompt(channel=channel) or ""
         # Explicitly empty: no register, without resolving an empty list.
         if not configured:
             return ""
@@ -586,6 +704,7 @@ class Agent(CorvidaePlugin):
     @hookimpl
     async def on_init(self, pm, config: dict) -> None:
         await super().on_init(pm, config)
+        self._persistence = pm.get_plugin("persistence")
         agent_config = config.get("agent", {})
         self._chars_per_token = agent_config.get("chars_per_token", DEFAULT_CHARS_PER_TOKEN)
         # Static operator-only flag (not a per-channel runtime tunable, so it
@@ -616,7 +735,7 @@ class Agent(CorvidaePlugin):
         # transport is covered at one point and admission still fires before
         # on_message returns once the Agent starts (transports release their
         # typing slot in a finally if it hasn't).
-        # Gate on _started, not _client: on_config_reload sets _client even
+        # Gate on _started, not _client: on_config_watcher_reloaded sets _client even
         # before the Agent has started, while _registry/_tools are still unset.
         if not self._started:
             await self._started_event.wait()
@@ -876,11 +995,16 @@ class Agent(CorvidaePlugin):
         return ItemMetadata(), None
 
     def _get_or_create_queue(self, channel) -> SerialQueue[QueueItem]:
-        """Return existing SerialQueue for channel or create and start a new one."""
+        """Return the channel's SerialQueue, creating it if needed.
+
+        A queue created before the Agent starts has no consumer and holds
+        its items; _mark_started starts it (#1371).
+        """
         channel_id = channel.id
         if channel_id not in self.queues:
             q = SerialQueue(channel_id)
-            q.start(self._process_queue_item)
+            if self._started:
+                q.start(self._process_queue_item)
             self.queues[channel_id] = q
         return self.queues[channel_id]
 
@@ -997,7 +1121,7 @@ class Agent(CorvidaePlugin):
         """Call run_agent_turn and handle LLM errors.
 
         Returns the AgentTurnResult on success, or None on error (error message
-        already sent to the channel via the send hook, unless a
+        already sent to the channel via the on_send hook, unless a
         should_send_response gate vetoed the "error" emission). ``item``
         supplies the trace id and annotations for that gate. ``client``
         runs the turn: the channel's own profile's, or the default chat
@@ -1076,10 +1200,10 @@ class Agent(CorvidaePlugin):
             # The error hook is optional policy: if it raises, fall back to the
             # default message rather than leaving the user with silence.
             try:
-                error_msg = await self.pm.ahook.resolve_llm_error(channel=channel, error=exc)
+                error_msg = await self.pm.ahook.resolve_agent_turn_error(channel=channel, error=exc)
             except Exception:
                 logger.warning(
-                    "resolve_llm_error hook failed",
+                    "resolve_agent_turn_error hook failed",
                     exc_info=True,
                     extra={"channel": channel.id},
                 )
@@ -1095,20 +1219,13 @@ class Agent(CorvidaePlugin):
                     extra={"channel": channel.id},
                 )
                 return None
-            try:
-                await self.pm.ahook.send(
-                    channel=channel,
-                    event=OutboundMessage(
-                        text=error_msg,
-                        trace_id=item.trace_id if item is not None else None,
-                    ),
-                )
-            except Exception:
-                logger.warning(
-                    "send hook failed on error path",
-                    exc_info=True,
-                    extra={"channel": channel.id},
-                )
+            await self.pm.ahook.on_send(
+                channel=channel,
+                event=OutboundMessage(
+                    text=error_msg,
+                    trace_id=item.trace_id if item is not None else None,
+                ),
+            )
             return None
         # Any successful turn makes a pending retry of this channel redundant.
         self._cancel_turn_retry(channel.id)
@@ -1320,6 +1437,23 @@ class Agent(CorvidaePlugin):
         )
         return tool_refusal_text(tool_name, reasons)
 
+    async def _log_message(
+        self,
+        channel: Channel,
+        window_row: dict,
+        message: dict,
+        message_type: MessageType,
+    ) -> int | None:
+        """Write ``message`` to the conversation log, if persistence is loaded,
+        and stamp the log id on its window row.
+        """
+        if self._persistence is None:
+            return None
+        rowid = await self._persistence.log_message(channel, message, message_type)
+        if rowid is not None:
+            window_row["_db_id"] = rowid
+        return rowid
+
     async def _append_unsent_marker(
         self, channel: Channel, emission: str, text: str
     ) -> None:
@@ -1340,18 +1474,7 @@ class Agent(CorvidaePlugin):
         # would otherwise be what `messages[-1]` names when the id comes back,
         # and the marker's log id would land on its neighbour (#517).
         window_row = conv.messages[-1]
-        try:
-            results = await self.pm.ahook.persist_message(
-                channel=channel, message=marker, message_type=MessageType.CONTEXT,
-            )
-            rowid = resolve_single_result(results, "persist_message")
-            if rowid is not None:
-                window_row["_db_id"] = rowid
-        except Exception:
-            logger.warning(
-                "persist_message hook failed for the not-sent marker on %s",
-                channel.id, exc_info=True, extra={"channel": channel.id},
-            )
+        await self._log_message(channel, window_row, marker, MessageType.CONTEXT)
 
     async def _resolve_display_text(
         self,
@@ -1359,7 +1482,7 @@ class Agent(CorvidaePlugin):
         result: AgentTurnResult,
         fallback: str | None,
     ) -> str:
-        """Call transform_display_text hook and resolve the result.
+        """Call transform_agent_display_text hook and resolve the result.
 
         Returns the transformed text if the hook returns a non-None value,
         otherwise returns the hook input text. If fallback is not None,
@@ -1367,12 +1490,12 @@ class Agent(CorvidaePlugin):
         When fallback is None, an empty resolved text is returned as-is.
         """
         try:
-            resolved = await self.pm.ahook.transform_display_text(
+            resolved = await self.pm.ahook.transform_agent_display_text(
                 channel=channel, text=result.text, result_message=result.message,
             )
         except Exception:
             logger.warning(
-                "transform_display_text hook failed",
+                "transform_agent_display_text hook failed",
                 exc_info=True,
                 extra={"channel": channel.id},
             )
@@ -1411,20 +1534,7 @@ class Agent(CorvidaePlugin):
         # `messages[-1]` names when the id comes back, and the marker's log id
         # would land on its neighbour (#517).
         window_row = conv.messages[-1]
-        try:
-            results = await self.pm.ahook.persist_message(
-                channel=channel, message=marker, message_type=MessageType.CONTEXT,
-            )
-            rowid = resolve_single_result(results, "persist_message")
-            if rowid is not None:
-                window_row["_db_id"] = rowid
-        except Exception:
-            logger.warning(
-                "persist_message hook failed for the suppressed tool calls "
-                "marker on %s",
-                channel.id, exc_info=True, extra={"channel": channel.id},
-            )
-
+        await self._log_message(channel, window_row, marker, MessageType.CONTEXT)
 
     async def _handle_response(
         self,
@@ -1463,12 +1573,9 @@ class Agent(CorvidaePlugin):
             # leaves the row alone and marks the window instead.
             if result.text:
                 if await self._gate_send(channel, result.text, "progress", item):
-                    try:
-                        await self.pm.ahook.send(
-                            channel=channel, event=OutboundProgress(text=result.text)
-                        )
-                    except Exception:
-                        logger.warning("send hook failed for progress", exc_info=True, extra={"channel": channel.id})
+                    await self.pm.ahook.on_send(
+                        channel=channel, event=OutboundProgress(text=result.text)
+                    )
                 else:
                     await self._append_unsent_marker(channel, "progress", result.text)
             tool_calls = result.tool_calls
@@ -1537,21 +1644,14 @@ class Agent(CorvidaePlugin):
         # window already carries its marker.
         if unsent:
             return
-        try:
-            await self.pm.ahook.send(
-                channel=channel,
-                event=OutboundMessage(
-                    text=display_response,
-                    latency_ms=result.latency_ms,
-                    trace_id=trace_id,
-                ),
-            )
-        except Exception:
-            logger.error(
-                "send hook failed, response not delivered",
-                exc_info=True,
-                extra={"channel": channel.id},
-            )
+        await self.pm.ahook.on_send(
+            channel=channel,
+            event=OutboundMessage(
+                text=display_response,
+                latency_ms=result.latency_ms,
+                trace_id=trace_id,
+            ),
+        )
 
     async def _process_queue_item(self, item: QueueItem) -> None:
         """Process one item from the channel queue.
@@ -1641,19 +1741,11 @@ class Agent(CorvidaePlugin):
                 reset_attribution(attribution_token)
         finally:
             # A turn that ends with no final leaves any transport-side
-            # typing indicator owed forever; tell the hooks the turn is
-            # over and nothing will answer it (#424).
-            if not item.final_sent:
-                try:
-                    await self.pm.ahook.on_turn_ended_without_final(
-                        channel=channel, trace_id=item.trace_id,
-                    )
-                except Exception:
-                    logger.warning(
-                        "on_turn_ended_without_final hook failed on channel %s "
-                        "(trace_id %s)", channel.id, item.trace_id, exc_info=True,
-                        extra={"channel": channel.id, "trace_id": item.trace_id},
-                    )
+            # typing indicator owed forever; the "nothing" outcome tells the
+            # hooks the turn is over and nothing will answer it (#424).
+            await self.pm.ahook.on_turn_ended(
+                channel=channel, trace_id=item.trace_id, outcome=item.outcome,
+            )
 
     async def _append_and_persist_message(
         self,
@@ -1667,7 +1759,7 @@ class Agent(CorvidaePlugin):
 
         Returns the seconds spent persisting, for the turn's phase timing.
         """
-        # 4. Append message to conversation log and fire persistence event.
+        # 4. Append the message to the window and write it to the log.
         # The resolved rowid attaches to the WINDOW copy: `conv.append` stores a
         # shallow copy, so the local dict would not update the window. Hold that
         # row before the await below, because anything appended while it
@@ -1679,38 +1771,310 @@ class Agent(CorvidaePlugin):
         _t_persist_start = time.monotonic()
         conv.append(conversation_message)
         window_row = conv.messages[-1]
-        rowid = None
-        try:
-            results = await self.pm.ahook.persist_message(
-                channel=channel,
-                message=conversation_message,
-                message_type=MessageType.MESSAGE,
-            )
-            rowid = resolve_single_result(results, "persist_message")
-            if rowid is not None:
-                window_row["_db_id"] = rowid
-        except Exception:
-            logger.warning(
-                "persist_message hook failed for a message on channel %s "
-                "(trace_id %s); it stays in the window but not in the log",
-                channel.id, item.trace_id, exc_info=True,
-                extra={"channel": channel.id, "trace_id": item.trace_id},
-            )
+        rowid = await self._log_message(
+            channel, window_row, conversation_message, MessageType.MESSAGE
+        )
         persist_seconds = time.monotonic() - _t_persist_start
 
-        # 4c. Fire on_message_persisted only when this item originates its
+        # 4c. Fire on_trace_started only when this item originates its
         # trace (USER items, and notification items whose id was
         # minted at dequeue). Mid-exchange tool-result rows, injected
         # CONTEXT, and assistant rows never fire it — per-row firing under
         # one id would overwrite the rowid with each successive row. Fires
-        # regardless of persistence outcome (rowid may be None).
+        # whether or not the message was written (rowid may be None).
         if item.originating and item.trace_id is not None:
             # Observe hook, as above (#1094, #1097).
-            await self.pm.ahook.on_message_persisted(
+            await self.pm.ahook.on_trace_started(
                 channel=channel, trace_id=item.trace_id,
                 rowid=rowid, text=request_text, annotations=item.annotations,
             )
         return persist_seconds
+
+    def _retry_superseded(self, item: QueueItem, channel: Channel) -> bool:
+        """True when ``item`` is a retry the channel no longer has pending."""
+        # A retry only runs while it is still the channel's pending one; a
+        # newer successful turn may have dropped it after its timer fired.
+        state = self._turn_retries.get(channel.id)
+        if state is None or state.item is not item:
+            logger.debug(
+                "retry superseded on channel %s (trace_id %s)",
+                channel.id, item.trace_id,
+                extra={"channel": channel.id, "trace_id": item.trace_id},
+            )
+            return True
+        return False
+
+    async def _open_window(self, channel: Channel) -> ContextWindow:
+        """Step 1: the channel's window, built on first use."""
+        # 1. Lazy-initialize conversation on the channel
+        if channel.conversation is None:
+            conv = ContextWindow(channel.id, chars_per_token=self._chars_per_token)
+            # Identity first, then the channel's register (#316).
+            conv.system_prompt = await self.channel_system_prompt(channel)
+            # The tool set is fixed for the conversation, like the system
+            # prompt it sits beside at the head of the prompt (principle 2).
+            conv.tool_view = self._build_tool_view(channel)
+            conv.fence_key = self._fence_key
+            history = await self.pm.ahook.resolve_conversation(channel=channel)
+            if history:
+                conv.messages = history
+            channel.conversation = conv
+        return channel.conversation
+
+    async def _admit_to_window(
+        self,
+        item: QueueItem,
+        channel: Channel,
+        conv: ContextWindow,
+        absorbed: list[QueueItem],
+        conversation_message: dict[str, Any],
+        request_text: str,
+    ) -> float:
+        """Step 4: append and log the item's message, behind its burst.
+
+        Returns the seconds spent persisting, for the turn's phase timing.
+        """
+        # 4 + 4c. Absorbed burst messages first, in arrival order, each
+        # under its own trace (they are USER items, so each one fires
+        # on_trace_started); then the owner's message.
+        # Persist time covers every row the turn writes, burst included.
+        persist_seconds = 0.0
+        for absorbed_item in absorbed:
+            absorbed_result = self._build_conversation_message(absorbed_item)
+            if absorbed_result is None:
+                continue
+            persist_seconds += await self._append_and_persist_message(
+                channel, conv, absorbed_item, *absorbed_result,
+            )
+        persist_seconds += await self._append_and_persist_message(
+            channel, conv, item, conversation_message, request_text,
+        )
+        return persist_seconds
+
+    async def _compact(
+        self, channel: Channel, conv: ContextWindow, max_tokens: int
+    ) -> None:
+        """Step 5: offer the window to the compaction hook."""
+        # 5. Compact if approaching context limit
+        try:
+            await self.pm.ahook.resolve_agent_compaction(
+                channel=channel, conversation=conv,
+                max_tokens=max_tokens,
+            )
+        except Exception as exc:
+            self._warn_compaction_failed(channel, exc)
+
+    def _cut_to_budget(
+        self, channel: Channel, conv: ContextWindow, max_ctx: int
+    ) -> None:
+        """Step 5b: cut the window toward ``max_ctx`` and warn about what was
+        cut, or that it still does not fit."""
+        # 5b. Hard ceiling (#308, PRD §3.3.2): whatever compaction did or
+        # skipped, a window over max_context_tokens loses its oldest rows from
+        # memory (message_log keeps them). Not wrapped: fit_to_budget cannot
+        # raise on any row the window can hold (§3.1.18.1, #392), so a wrapper
+        # here would only hide a defect in that guarantee.
+        dropped, truncated = conv.fit_to_budget(max_ctx)
+        still_over = conv.token_estimate() > max_ctx
+        if dropped or truncated or still_over:
+            self._warn_over_budget(channel, conv, max_ctx, dropped, truncated)
+
+    async def _inject_context(
+        self, item: QueueItem, channel: Channel, conv: ContextWindow
+    ) -> None:
+        """Step 6: fire ``before_agent_turn`` and log the rows it added."""
+        # 6. Let plugins inject context before the LLM call
+        msg_count_before = len(conv.messages)
+        # Observe hook, as above (#1094, #1097).
+        await self.pm.ahook.before_agent_turn(
+            channel=channel, trace_id=item.trace_id, annotations=item.annotations,
+        )
+        # Log any messages injected by before_agent_turn. Messages
+        # already carrying a _db_id were persisted by their producer —
+        # logging again would double-store them.
+        for msg in conv.messages[msg_count_before:]:
+            if isinstance(msg.get("_db_id"), int):
+                continue
+            mt = msg.get("_message_type", MessageType.MESSAGE)
+            await self._log_message(channel, msg, msg, mt)
+
+    def _turn_client(self, channel: Channel, profile: str | None) -> LLMClient:
+        """The client that runs the channel's turn: its profile's when the
+        channel names one, else the default chat profile's."""
+        if profile is None:
+            return self._client
+        # The name was checked against the config file, but clients are built
+        # at startup: a reload can name a profile whose chat client needs a
+        # restart.
+        client = self.pm.get_plugin("llm").client_for_profile(profile)
+        if client is None:
+            logger.warning(
+                "channel %s: profile %r has no running chat client; using "
+                "the default chat profile; a profile added or made a "
+                "chat profile after startup needs a restart",
+                channel.id, profile,
+                extra={"channel": channel.id},
+            )
+            return self._client
+        return client
+
+    async def _call_model(
+        self,
+        item: QueueItem,
+        channel: Channel,
+        conv: ContextWindow,
+        profile: str | None,
+    ) -> AgentTurnResult | None:
+        """Step 7: build the prompt and make the turn's model call."""
+        # 7. Build prompt and call run_agent_turn (single LLM invocation)
+        messages = conv.build_prompt(
+            frozenset(channel.pending_tool_call_ids),
+            mid_conversation_system_role=self._mid_conversation_system_role,
+        )
+        llm_overrides = self._llm_overrides(channel)
+        if self._request_logprobs:
+            llm_overrides["logprobs"] = True
+
+        return await self._run_turn(
+            channel, messages, self._tool_view(channel).schemas, llm_overrides or None,
+            item, client=self._turn_client(channel, profile),
+        )
+
+    async def _gate_reply(
+        self,
+        item: QueueItem,
+        channel: Channel,
+        result: AgentTurnResult,
+        resolved: dict,
+        max_turns_limit: int,
+    ) -> _GatedReply:
+        """Step 7b: decide what enters the window and whether it may be sent."""
+        # 7b. The persistence-controlling send gate (trap #6). It fires only
+        # when this result's tool calls will NOT dispatch — a text result,
+        # or the max-turns branch — because hiding an assistant message
+        # whose calls dispatch would orphan its tool rows on reload. The
+        # dispatch condition is computed once here and _handle_response
+        # takes the same branch (turn_counter does not move in between).
+        # The gate checks exactly what would be sent: the display text, or
+        # the max-turns fallback on that branch.
+        will_dispatch = bool(result.tool_calls) and channel.turn_counter < max_turns_limit
+        assistant_message = result.message
+        display_text: str | None = None
+        unsent = False
+        if (
+            will_dispatch
+            and result.text
+            and resolved["tool_turn_text"] == ToolTurnText.REASONING
+        ):
+            # The text becomes reasoning in the row, the window and the
+            # thinking emission; _handle_response then sees no text (#1447).
+            reasoning = result.message.get("reasoning_content")
+            assistant_message = {
+                **result.message,
+                "content": "",
+                "reasoning_content": (
+                    f"{reasoning}\n\n{result.text}" if reasoning else result.text
+                ),
+            }
+            result = replace(result, message=assistant_message, text="")
+        if not will_dispatch:
+            if result.tool_calls:
+                # Max-turns: these calls never dispatch, so a row that kept
+                # them would dangle on reload. Strip them from the row AND
+                # the window copy (one dict feeds both), whatever the verdict.
+                assistant_message = {
+                    k: v for k, v in result.message.items() if k != "tool_calls"
+                }
+                if assistant_message.get("content") is None:
+                    assistant_message["content"] = ""
+            display_text = await self._resolve_display_text(
+                channel, result,
+                fallback=MAX_TURNS_FALLBACK_MESSAGE if result.tool_calls else None,
+            )
+            if not result.tool_calls and not (display_text or "").strip():
+                # An empty final is a decline (PRD §3.7 output gate items 5
+                # and 6): withhold it without consulting the gate.
+                unsent = True
+            else:
+                unsent = not await self._gate_send(channel, display_text, "final", item)
+        return _GatedReply(
+            result=result,
+            assistant_message=assistant_message,
+            display_text=display_text,
+            unsent=unsent,
+            will_dispatch=will_dispatch,
+        )
+
+    async def _record_reply(
+        self,
+        item: QueueItem,
+        channel: Channel,
+        conv: ContextWindow,
+        reply: _GatedReply,
+    ) -> None:
+        """Steps 8 to 9: put the reply in the window and the log, send its
+        reasoning, and mark what the gates vetoed."""
+        # 8. Append assistant message and log it, attaching the resolved
+        # rowid to the window copy (same rule as step 4). A vetoed final
+        # persists as UNSENT: in the window, never sent.
+        # The response hooks release a transport's typing slot on a final,
+        # so an item that replied or dispatched never reports "nothing"
+        # (#424).
+        item.outcome = "continues" if reply.will_dispatch else "replied"
+        message_type = MessageType.UNSENT if reply.unsent else MessageType.MESSAGE
+        conv.append(reply.assistant_message, message_type)
+        assistant_in_window = conv.messages[-1]
+        await self._log_message(
+            channel, assistant_in_window, reply.assistant_message, message_type
+        )
+
+        # 8b. Send an OutboundThinking event if the LLM produced
+        # reasoning_content, unless the thinking gate vetoes it.
+        unsent_markers: list[tuple[str, str]] = []
+        if reply.unsent:
+            unsent_markers.append(("final", reply.display_text or ""))
+        reasoning_text = reply.result.message.get("reasoning_content")
+        # A vetoed final withholds its reasoning with it: the reasoning
+        # often carries the answer, and the final marker already covers
+        # the whole response, so the thinking gate is not consulted.
+        if reasoning_text and not reply.unsent:
+            if await self._gate_send(channel, reasoning_text, "thinking", item):
+                await self.pm.ahook.on_send(
+                    channel=channel, event=OutboundThinking(text=reasoning_text)
+                )
+            else:
+                unsent_markers.append(("thinking", reasoning_text))
+
+        # 9. Mark each vetoed emission in the window (persisted, so the
+        # marker reloads beside the row it describes).
+        for emission, text in unsent_markers:
+            await self._append_unsent_marker(channel, emission, text)
+
+    @staticmethod
+    def _log_item_timing(
+        item: QueueItem,
+        conv: ContextWindow | None,
+        total_seconds: float,
+        phases: dict[str, float],
+        outcome: str,
+        prompt_tokens: int | None,
+    ) -> None:
+        """Log the ``queue item timing`` record that closes an item's stage."""
+        logger.info(
+            "queue item timing",
+            extra={
+                "channel": item.channel.id,
+                "trace_id": item.trace_id,
+                "role": item.role.value,
+                "total_ms": round(total_seconds * 1000),
+                # One key set whatever the outcome, so one reader handles
+                # every record (#469).
+                **{f"{k}_ms": round(v * 1000) for k, v in phases.items()},
+                "outcome": outcome,
+                "prompt_tokens": prompt_tokens,
+                "message_count": len(conv.messages) if conv else 0,
+            },
+        )
 
     async def _process_queue_item_attributed(
         self, item: QueueItem, channel: Channel, absorbed: list[QueueItem]
@@ -1721,17 +2085,8 @@ class Agent(CorvidaePlugin):
         ``item`` is the burst's last message and owns the turn. Empty for
         every other item.
         """
-        # A retry only runs while it is still the channel's pending one; a
-        # newer successful turn may have dropped it after its timer fired.
-        if item.retry:
-            state = self._turn_retries.get(channel.id)
-            if state is None or state.item is not item:
-                logger.debug(
-                    "retry superseded on channel %s (trace_id %s)",
-                    channel.id, item.trace_id,
-                    extra={"channel": channel.id, "trace_id": item.trace_id},
-                )
-                return
+        if item.retry and self._retry_superseded(item, channel):
+            return
         _t0 = time.monotonic()
         _phases: dict[str, float] = {}
         # One INFO line per item that does real work, at the moment the item
@@ -1788,21 +2143,7 @@ class Agent(CorvidaePlugin):
             self._refresh_tools_if_changed()
 
             _t_conv_init_start = time.monotonic()
-
-            # 1. Lazy-initialize conversation on the channel
-            if channel.conversation is None:
-                conv = ContextWindow(channel.id, chars_per_token=self._chars_per_token)
-                # Identity first, then the channel's register (#316).
-                conv.system_prompt = await self.channel_system_prompt(channel)
-                # The tool set is fixed for the conversation, like the system
-                # prompt it sits beside at the head of the prompt (principle 2).
-                conv.tool_view = self._build_tool_view(channel)
-                conv.fence_key = self._fence_key
-                history = await self.pm.ahook.resolve_conversation(channel=channel)
-                if history:
-                    conv.messages = history
-                channel.conversation = conv
-            conv = channel.conversation
+            conv = await self._open_window(channel)
             _phases["conv_init"] = time.monotonic() - _t_conv_init_start
 
             # 2. Reset turn_counter when this item originates a new trace
@@ -1821,48 +2162,12 @@ class Agent(CorvidaePlugin):
             max_turns_limit = resolved["max_turns"]
             max_tool_calls_per_turn = resolved.get("max_tool_calls_per_turn")
 
-            # Channel-scoped profile override: a channel config can name an
-            # llm.profiles entry; that profile's client runs this channel's
-            # turns instead of the default chat profile's.
-            turn_client = self._client
-            profile = resolved.get("profile")
-            if profile:
-                # The agent plugin hard-depends on llm (depends_on), so the
-                # plugin is loaded whenever a turn runs. The name was checked
-                # against the config file, but clients are built at startup: a
-                # reload can name a profile whose chat client needs a restart.
-                llm = self.pm.get_plugin("llm")
-                profiled = llm.client_for_profile(profile)
-                if profiled is None:
-                    logger.warning(
-                        "channel %s: profile %r has no running chat client; using "
-                        "the default chat profile; a profile added or made a "
-                        "chat profile after startup needs a restart",
-                        channel.id, profile,
-                        extra={"channel": channel.id},
-                    )
-                else:
-                    turn_client = profiled
-
             # Steps 4-6 already ran on the first attempt of a retried turn (its
             # output is in the window), so a retry goes straight to the LLM call.
             if not item.retry:
-                # 4 + 4c. Absorbed burst messages first, in arrival order, each
-                # under its own trace (they are USER items, so each one fires
-                # on_message_persisted); then the owner's message.
-                # Persist time covers every row the turn writes, burst included.
-                persist_seconds = 0.0
-                for absorbed_item in absorbed:
-                    absorbed_result = self._build_conversation_message(absorbed_item)
-                    if absorbed_result is None:
-                        continue
-                    persist_seconds += await self._append_and_persist_message(
-                        channel, conv, absorbed_item, *absorbed_result,
-                    )
-                persist_seconds += await self._append_and_persist_message(
-                    channel, conv, item, conversation_message, request_text,
+                _phases["persist"] = await self._admit_to_window(
+                    item, channel, conv, absorbed, conversation_message, request_text,
                 )
-                _phases["persist"] = persist_seconds
 
                 # 4b. Batch tool results: if this is a tool-result notification and
                 # there are still pending tool calls, skip the LLM call.
@@ -1888,205 +2193,52 @@ class Agent(CorvidaePlugin):
                             len(channel.pending_tool_call_ids),
                             extra={"channel": channel.id, "tool_call_id": item.tool_call_id},
                         )
-                        # No outcome to record: an absorbed item opened no
-                        # stage, so the finally logs nothing for it. Setting
-                        # `_outcome` here was dead (#469).
+                        # An absorbed item opened no stage, so the finally
+                        # logs nothing for it and there is no outcome to set.
                         return
 
-
-                # 5. Compact if approaching context limit
                 _t_compact_start = time.monotonic()
-                try:
-                    await self.pm.ahook.resolve_compaction(
-                        channel=channel, conversation=conv,
-                        max_tokens=resolved["max_context_tokens"],
-                    )
-                except Exception as exc:
-                    self._warn_compaction_failed(channel, exc)
+                await self._compact(channel, conv, resolved["max_context_tokens"])
                 _phases["compact"] = time.monotonic() - _t_compact_start
 
-            # 5b. Hard ceiling (#308, PRD §3.3.2): whatever compaction did or
-            # skipped, a window over max_context_tokens loses its oldest rows from
-            # memory (message_log keeps them). Not wrapped: fit_to_budget cannot
-            # raise on any row the window can hold (§3.1.18.1, #392), so a wrapper
-            # here would only hide a defect in that guarantee.
             # Outside the retry guard: a retried turn (#281) is a main-turn call
             # too, and tool results may have joined its window since.
-            max_ctx = resolved["max_context_tokens"]
-            dropped, truncated = conv.fit_to_budget(max_ctx)
-            still_over = conv.token_estimate() > max_ctx
-            if dropped or truncated or still_over:
-                self._warn_over_budget(channel, conv, max_ctx, dropped, truncated)
+            self._cut_to_budget(channel, conv, resolved["max_context_tokens"])
 
             if not item.retry:
-                # 6. Let plugins inject context before the LLM call
                 _t_before_turn_start = time.monotonic()
-                msg_count_before = len(conv.messages)
-                # Observe hook, as above (#1094, #1097).
-                await self.pm.ahook.before_agent_turn(
-                    channel=channel, trace_id=item.trace_id, annotations=item.annotations,
-                )
-                # Fire persist_message for any messages injected by
-                # before_agent_turn. Messages already carrying a _db_id were
-                # persisted by their producer — firing again would double-store
-                # them.
-                for msg in conv.messages[msg_count_before:]:
-                    if isinstance(msg.get("_db_id"), int):
-                        continue
-                    mt = msg.get("_message_type", MessageType.MESSAGE)
-                    clean = {k: v for k, v in msg.items() if not k.startswith("_")}
-                    try:
-                        results = await self.pm.ahook.persist_message(
-                            channel=channel, message=clean, message_type=mt,
-                        )
-                        rowid = resolve_single_result(results, "persist_message")
-                        if rowid is not None:
-                            msg["_db_id"] = rowid
-                    except Exception:
-                        logger.warning("persist_message hook failed", exc_info=True)
+                await self._inject_context(item, channel, conv)
                 _phases["before_turn"] = time.monotonic() - _t_before_turn_start
 
-            # 7. Build prompt and call run_agent_turn (single LLM invocation)
             _t_llm_start = time.monotonic()
-            messages = conv.build_prompt(
-                frozenset(channel.pending_tool_call_ids),
-                mid_conversation_system_role=self._mid_conversation_system_role,
-            )
-            llm_overrides = self._llm_overrides(channel)
-            if self._request_logprobs:
-                llm_overrides["logprobs"] = True
-
-            result = await self._run_turn(
-                channel, messages, self._tool_view(channel).schemas, llm_overrides or None,
-                item, client=turn_client,
-            )
+            result = await self._call_model(item, channel, conv, resolved.get("profile"))
             if result is None:
                 _outcome = "no_result"
                 return
-
-            # 7b. The persistence-controlling send gate (trap #6). It fires only
-            # when this result's tool calls will NOT dispatch — a text result,
-            # or the max-turns branch — because hiding an assistant message
-            # whose calls dispatch would orphan its tool rows on reload. The
-            # dispatch condition is computed once here and _handle_response
-            # takes the same branch (turn_counter does not move in between).
-            # The gate checks exactly what would be sent: the display text, or
-            # the max-turns fallback on that branch.
-            will_dispatch = bool(result.tool_calls) and channel.turn_counter < max_turns_limit
-            assistant_message = result.message
-            display_text: str | None = None
-            unsent = False
-            if (
-                will_dispatch
-                and result.text
-                and resolved["tool_turn_text"] == ToolTurnText.REASONING
-            ):
-                # The text becomes reasoning in the row, the window and the
-                # thinking emission; _handle_response then sees no text (#1447).
-                reasoning = result.message.get("reasoning_content")
-                assistant_message = {
-                    **result.message,
-                    "content": "",
-                    "reasoning_content": (
-                        f"{reasoning}\n\n{result.text}" if reasoning else result.text
-                    ),
-                }
-                result = replace(result, message=assistant_message, text="")
-            if not will_dispatch:
-                if result.tool_calls:
-                    # Max-turns: these calls never dispatch, so a row that kept
-                    # them would dangle on reload. Strip them from the row AND
-                    # the window copy (one dict feeds both), whatever the verdict.
-                    assistant_message = {
-                        k: v for k, v in result.message.items() if k != "tool_calls"
-                    }
-                    if assistant_message.get("content") is None:
-                        assistant_message["content"] = ""
-                display_text = await self._resolve_display_text(
-                    channel, result,
-                    fallback=MAX_TURNS_FALLBACK_MESSAGE if result.tool_calls else None,
-                )
-                if not result.tool_calls and not (display_text or "").strip():
-                    # An empty final is a decline (PRD §3.7 output gate items 5
-                    # and 6): withhold it without consulting the gate.
-                    unsent = True
-                else:
-                    unsent = not await self._gate_send(channel, display_text, "final", item)
-
-            # 8. Append assistant message and fire persistence event, attaching
-            # the resolved rowid to the window copy (same rule as step 4). A
-            # vetoed final persists as UNSENT: in the window, never sent.
-            # This turn produced a final, sent or unsent; the response
-            # hooks release the transport's typing slot on it, so the
-            # turn-end observation below must not fire too (#424).
-            item.final_sent = True
-            message_type = MessageType.UNSENT if unsent else MessageType.MESSAGE
-            conv.append(assistant_message, message_type)
-            assistant_in_window = conv.messages[-1]
-            try:
-                results = await self.pm.ahook.persist_message(
-                    channel=channel,
-                    message=assistant_message,
-                    message_type=message_type,
-                )
-                rowid = resolve_single_result(results, "persist_message")
-                if rowid is not None:
-                    assistant_in_window["_db_id"] = rowid
-            except Exception:
-                logger.warning("persist_message hook failed", exc_info=True)
-
-            # 8b. Send an OutboundThinking event if the LLM produced
-            # reasoning_content, unless the thinking gate vetoes it.
-            unsent_markers: list[tuple[str, str]] = []
-            if unsent:
-                unsent_markers.append(("final", display_text or ""))
-            reasoning_text = result.message.get("reasoning_content")
-            # A vetoed final withholds its reasoning with it: the reasoning
-            # often carries the answer, and the final marker already covers
-            # the whole response, so the thinking gate is not consulted.
-            if reasoning_text and not unsent:
-                if await self._gate_send(channel, reasoning_text, "thinking", item):
-                    try:
-                        await self.pm.ahook.send(
-                            channel=channel, event=OutboundThinking(text=reasoning_text)
-                        )
-                    except Exception:
-                        logger.warning("send hook failed for thinking", exc_info=True, extra={"channel": channel.id})
-                else:
-                    unsent_markers.append(("thinking", reasoning_text))
-
-            # 9. Mark each vetoed emission in the window (persisted, so the
-            # marker reloads beside the row it describes).
-            for emission, text in unsent_markers:
-                await self._append_unsent_marker(channel, emission, text)
+            reply = await self._gate_reply(item, channel, result, resolved, max_turns_limit)
+            await self._record_reply(item, channel, conv, reply)
             _phases["llm"] = time.monotonic() - _t_llm_start
 
-            # 10. Dispatch tool calls or send text response
+            # 10. Dispatch tool calls or send text response. The gate may have
+            # moved the result's text into reasoning, so its result is the one
+            # to act on.
             await self._handle_response(
-                result, channel, max_turns_limit, request_text, item,
-                display_text=display_text, unsent=unsent,
+                reply.result, channel, max_turns_limit, request_text, item,
+                display_text=reply.display_text, unsent=reply.unsent,
                 max_tool_calls_per_turn=max_tool_calls_per_turn,
             )
 
             # 11. Log phase timing breakdown
             _total = time.monotonic() - _t0
             _phases["other"] = max(0, _total - sum(_phases.values()))
-            # Set before the log: a raise while building `extra` would otherwise
-            # reach the finally with the flag still false and close a second
-            # time (#469).
+            # Set before the log: a raise while building the record would
+            # otherwise reach the finally with the flag still false and close
+            # a second time (#469).
             _closed = True
-            logger.info(
-                "queue item timing",
-                extra={
-                    "channel": item.channel.id,
-                    "trace_id": item.trace_id,
-                    "role": item.role.value,
-                    "total_ms": round(_total * 1000),
-                    **{f"{k}_ms": round(v * 1000) for k, v in _phases.items()},
-                    "outcome": "ok",
-                    "prompt_tokens": result.usage.get("prompt_tokens") if result.usage else None,
-                    "message_count": len(conv.messages) if conv else 0,
-                },
+            usage = reply.result.usage
+            self._log_item_timing(
+                item, conv, _total, _phases, "ok",
+                usage.get("prompt_tokens") if usage else None,
             )
         finally:
             # Every item that starts closes: an early return (an absorbed
@@ -2095,20 +2247,8 @@ class Agent(CorvidaePlugin):
             # record unpaired, which is exactly what makes duration
             # unmeasurable (#469).
             if _started and not _closed:
-                logger.info(
-                    "queue item timing",
-                    extra={
-                        "channel": item.channel.id,
-                        "trace_id": item.trace_id,
-                        "role": item.role.value,
-                        "total_ms": round((time.monotonic() - _t0) * 1000),
-                        # The same keys the success record carries, so one
-                        # reader handles both shapes (#469).
-                        **{f"{k}_ms": round(v * 1000) for k, v in _phases.items()},
-                        "outcome": _outcome,
-                        "prompt_tokens": None,
-                        "message_count": len(conv.messages) if conv else 0,
-                    },
+                self._log_item_timing(
+                    item, conv, time.monotonic() - _t0, _phases, _outcome, None,
                 )
 
     @staticmethod
@@ -2332,18 +2472,16 @@ class Agent(CorvidaePlugin):
 
         for call in tool_calls:
             # Notify transports that a tool call has been dispatched
-            try:
-                await self.pm.ahook.send(
-                    channel=channel,
-                    event=OutboundToolStatus(
-                        tool_name=call["function"]["name"],
-                        status="dispatched",
-                        args_summary=call["function"].get("arguments", "")[:200],
-                        tool_call_id=call["id"],
-                    ),
-                )
-            except Exception:
-                logger.warning("send hook failed for tool status", exc_info=True, extra={"channel": channel.id})
+            await self.pm.ahook.on_send(
+                channel=channel,
+                event=OutboundToolStatus(
+                    tool_name=call["function"]["name"],
+                    status="dispatched",
+                    # A backend can send arguments as an object or null.
+                    args_summary=str(call["function"].get("arguments") or "")[:200],
+                    tool_call_id=call["id"],
+                ),
+            )
 
             running = asyncio.create_task(
                 self._run_call(call, channel, trace_id, annotations)
@@ -2396,25 +2534,25 @@ class Agent(CorvidaePlugin):
                         f"Error: tool '{name}' did not return a result; it may "
                         "have run, so check its effects before retrying"
                     )
-            try:
-                await self.pm.ahook.send(
-                    channel=channel,
-                    event=OutboundToolStatus(
-                        tool_name=name,
-                        status="completed",
-                        result_summary=text[:200] if text else None,
-                        tool_call_id=call_id,
-                    ),
-                )
-            except Exception:
-                logger.warning("send hook failed for tool status", exc_info=True, extra={"channel": channel.id})
+            await self.pm.ahook.on_send(
+                channel=channel,
+                event=OutboundToolStatus(
+                    tool_name=name,
+                    status="completed",
+                    result_summary=text[:200] if text else None,
+                    tool_call_id=call_id,
+                ),
+            )
             item = await self._notification_item(
                 channel, "tool", text, call_id, {"trace_id": trace_id, **annotations}
             )
             await self._get_or_create_queue(channel).enqueue(item)
 
     async def on_stop(self) -> None:
-        # Stop advertising readiness first, so producers stop injecting
+        # Before _started clears: it tells release_held_messages whether the
+        # queues ever had consumers.
+        self.release_held_messages()
+        # Stop advertising readiness, so producers stop injecting
         # notifications into queues that are about to be cancelled.
         self._started = False
         if self._idle_timer is not None:
@@ -2425,8 +2563,6 @@ class Agent(CorvidaePlugin):
         for state in self._turn_retries.values():
             state.timer.cancel()
         self._turn_retries.clear()
-        # Release any message still held waiting for a start that won't come.
-        self.release_held_messages()
         # Cancel all channel queue consumers.
         for queue in self.queues.values():
             await queue.stop()
@@ -2442,8 +2578,20 @@ class Agent(CorvidaePlugin):
         """Wake every on_message held for startup so it returns unprocessed.
 
         Called by on_stop and by Runtime when startup aborts (#71); each
-        held caller logs one warning naming its channel and trace id.
+        held caller logs one warning naming its channel and trace id. When
+        the Agent never started, so does each item waiting in a queue (#1371).
         """
+        if not self._started:
+            for channel_id, queue in self.queues.items():
+                for item in queue.pending_items():
+                    trace_id = item.annotations.get("trace_id")
+                    logger.warning(
+                        "notification from %s on channel %s (trace_id %s) was not "
+                        "processed: the agent was stopping or never started; trigger "
+                        "it again after the daemon is running",
+                        item.source, channel_id, trace_id,
+                        extra={"channel": channel_id, "trace_id": trace_id},
+                    )
         self._stopping = True
         self._started_event.set()
 
@@ -2452,6 +2600,8 @@ class Agent(CorvidaePlugin):
         self._started = True
         self._stopping = False
         self._started_event.set()
+        for queue in self.queues.values():
+            queue.start(self._process_queue_item)
 
     async def _start_plugin(self, config: dict) -> None:
         """Initialize LLM client and tools."""
@@ -2495,8 +2645,12 @@ class Agent(CorvidaePlugin):
         """Release LLM client reference (lifecycle owned by LLMPlugin)."""
         self._client = None
 
+    @hookimpl(trylast=True)
+    async def transform_agent_display_text(self, text: str, **kwargs) -> str:
+        return text
+
     @hookimpl
-    async def on_config_reload(self, config: dict) -> None:
+    async def on_config_watcher_reloaded(self, config: dict) -> None:
         """Re-read agent config and re-borrow the LLM client from LLMPlugin.
 
         System prompt changes take effect only on new conversations (existing
@@ -2514,4 +2668,4 @@ class Agent(CorvidaePlugin):
         if llm is not None and hasattr(llm, "get_client"):
             self._client = llm.get_client()
 
-        logger.info("on_config_reload: agent config updated")
+        logger.info("on_config_watcher_reloaded: agent config updated")

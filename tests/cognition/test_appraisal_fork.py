@@ -31,9 +31,9 @@ async def _run(tmp_path, agent, window_rowids=(41, 42), rowid=41, config=None, o
     if config:
         new_config = {**env.appraisal.config, **config}
         env.appraisal.config = new_config
-        await env.appraisal.on_config_reload(new_config)
+        await env.appraisal.on_config_watcher_reloaded(new_config)
     env.channel.runtime_overrides.update(overrides or {})
-    await env.appraisal.on_message_persisted(
+    await env.appraisal.on_trace_started(
         channel=env.channel, trace_id="k", rowid=rowid, text="is the heater the culprit?", annotations={})
     # The reply row, as on_agent_response records it before its first await.
     env.appraisal._record_reply(env.channel, "k")
@@ -125,7 +125,7 @@ async def test_a_reply_with_no_recorded_row_skips_stage2(tmp_path, caplog):
     env = await build_env(tmp_path)
     use_fork(env.appraisal, agent)
     env.channel.conversation = window_of(env.channel.id, [41, 42])
-    await env.appraisal.on_message_persisted(
+    await env.appraisal.on_trace_started(
         channel=env.channel, trace_id="k", rowid=41,
         text="is the heater the culprit?", annotations={})
     with caplog.at_level(logging.WARNING, logger="corvidae.appraisal"):

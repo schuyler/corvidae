@@ -365,7 +365,7 @@ async def test_a_bad_reload_is_logged_and_the_old_limit_kept(h, caplog):
     channel = h.channel("signal:aci1")
 
     with caplog.at_level(logging.DEBUG, logger="corvidae.outbound_cap"):
-        await h.plugin.on_config_reload({"outbound_cap": {"max_messages": 0}})
+        await h.plugin.on_config_watcher_reloaded({"outbound_cap": {"max_messages": 0}})
 
     errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
     assert len(errors) == 1, errors
@@ -380,7 +380,7 @@ async def test_a_bad_reload_is_logged_and_the_old_limit_kept(h, caplog):
 async def test_a_good_reload_applies(h, caplog):
     """A reloaded limit takes effect on the next decision."""
     channel = h.channel("signal:aci1")
-    await h.plugin.on_config_reload({"outbound_cap": {"max_messages": 1}})
+    await h.plugin.on_config_watcher_reloaded({"outbound_cap": {"max_messages": 1}})
 
     assert await h.gate.send(channel) is True
     assert await h.gate.send(channel) is False
@@ -692,7 +692,7 @@ async def test_a_bad_window_reload_is_logged_and_the_old_limit_kept(w, caplog):
     """A reload carrying a bad window keeps running and says so at ERROR."""
     channel = w.channel("signal:aci1")
     with caplog.at_level(logging.DEBUG, logger="corvidae.outbound_cap"):
-        await w.plugin.on_config_reload({"outbound_cap": {"max_messages_per_window": 0}})
+        await w.plugin.on_config_watcher_reloaded({"outbound_cap": {"max_messages_per_window": 0}})
 
     [error] = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
     assert WINDOW_LIMIT_KEY in error

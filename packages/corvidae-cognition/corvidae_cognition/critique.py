@@ -9,7 +9,7 @@ its stub triggers.
 
 Two independent paths:
 
-  * At each of two points every selected lens runs, all in ONE fork: the built-ins
+  * At each of two points every selected lens runs, all in ONE run: the built-ins
     (predictive / constrained / adversarial / retention / proactivity) and
     plugin lenses are offered to appraisal through its ``on_appraisal_prompts``
     hook, which scores them in a critique vector and tells critique through
@@ -26,13 +26,14 @@ Two independent paths:
     bound (operator directive 3). Without an appraisal plugin (checked once,
     at ``on_start``) one random lens runs at each point on a share of
     exchanges, ``critique.fallback_rate``, and the provenance check is off.
-    The lenses run as one fork of the live window, each in its own
+    The lenses run on the live window, each in its own
     "## Lens: <name>" section, and the reply is keyed by lens. After the
-    exchange the fork may call read-only tools (``critique.max_tool_calls``),
-    waits while a user message waits on the channel, and is bounded by
+    exchange critique answers the model's read-only tool calls itself
+    (``critique.max_tool_calls``), one fork request per round, waits while a
+    user message waits on the channel, and is bounded by
     ``critique.fork_timeout``; before send it calls none and does not wait.
-    A lens whose fork can't run (forks off, no window, the reply compacted
-    out, the fork failed, timed out or its reply was unusable or had no entry
+    A lens whose run can't happen (forks off, no window, the reply compacted
+    out, the run failed, timed out or its reply was unusable or had no entry
     for it) is skipped with a warning, like provenance, and makes no
     standalone call (PRD §3.8.5, #320). A run in which no lens ran records
     no outcome.
@@ -94,11 +95,15 @@ from corvidae.attribution import reset_attribution, set_attribution
 from corvidae.persistence import PersistencePlugin
 from corvidae_cognition.fork_log import ForkRecorder, prompt_sha256
 from corvidae.agent import Agent
-from corvidae.fork import quote, window_db_ids
+from corvidae.fork import ForkRefused, quote, snapshot_window, window_db_ids
 from corvidae.fork_plugin import ForkPlugin
 from corvidae.held import HeldContext
 from corvidae.hooks import CorvidaePlugin, get_dependency, hookimpl, hookspec
 from corvidae.persistence import decode_message_row
+from corvidae.provenance import PROVENANCE_KEY, ItemMetadata, encode, frame
+from corvidae.tool import declares_read_only, dispatch_tool_call
+from corvidae.tool_collection import ToolCollectionPlugin
+from corvidae.tool_policy import disabled_on
 from corvidae.task import Task, TaskPlugin
 from corvidae.prompts import resolve_prompt
 from corvidae.tuning import config_value, resolve_tunable
@@ -149,8 +154,8 @@ SAMPLE_BELOW_RATE_DEFAULT = 0.05    # critique.sample_below_rate (false-negative
 # critique.fallback_rate: the share of exchanges that run one random lens, at
 # each point, when no appraisal plugin is loaded (owner ruling, #1169).
 FALLBACK_RATE_DEFAULT = 0.25
-# critique.max_tool_calls: read-only tool calls an idle critique fork may make
-# (before send it makes none); critique.fork_timeout: seconds the whole fork
+# critique.max_tool_calls: read-only tool calls an idle critique run may make
+# (before send it makes none); critique.fork_timeout: seconds the whole run
 # may take, pauses included. Both are static config, not tunables, so the
 # agent can't raise its own cap or deadline (#1190 I4).
 MAX_TOOL_CALLS_DEFAULT = 3
@@ -160,7 +165,7 @@ FORK_TIMEOUT_DEFAULT = 120.0
 # under load must not be able to quiet its own early-warning signal.
 SLOW_FORK_FRACTION = 0.5
 # Seconds between looks at the channel's waiting-message count while an idle
-# fork waits for the channel to clear (#1190).
+# run waits for the channel to clear (#1190).
 YIELD_POLL_SECONDS = 1.0
 PROVENANCE_ENABLED_DEFAULT = True   # critique.provenance.enabled
 # critique.lens.proactivity.enabled: static config, not a tunable, so the
@@ -418,7 +423,7 @@ DEFAULT_PROMPTS = {
 
 
 # Fork instructions (GitHub issue #51). With agent.forks on, a built-in lens
-# runs as a fork of the live window, and the provenance check runs only as
+# runs on the live window, and the provenance check runs only as
 # one (#164): the agent reviews its own response with the lens's adversarial
 # brief, the instruction appended as a user turn and followed by a quote of
 # the exchange's opening message (and, for provenance, the claims' evidence
@@ -427,8 +432,8 @@ DEFAULT_PROMPTS = {
 # critique.provenance.fork_prompt) override them
 # from static config only (not runtime tunables), so set_settings can't
 # soften the critic it is checked by. A lens prompt is a brief only: critique
-# appends one reply-format tail per fork (``_reply_tail``), because several
-# lenses share a fork and the tail depends on the fork (tools allowed or not,
+# appends one reply-format tail per run (``_reply_tail``), because several
+# lenses share a run and the tail depends on the run (tools allowed or not,
 # one key per lens, #1190).
 _FORK_PROMPT_PREDICTIVE = (
     "[Self-critique: predictive] Pause the conversation here. Review the "
@@ -792,8 +797,8 @@ FORK_BOUND_KEYS = (
 
 
 class _ForkStale(Exception):
-    """Raised from the fork's yield callback when the channel compacted while
-    the fork ran: its lenses are a miss (#1190)."""
+    """Raised when the channel compacted while the run's forks were going: its
+    lenses are a miss (#1190)."""
 
 
 class CritiqueSpec:
@@ -819,7 +824,7 @@ class CritiqueSpec:
     ) -> str:
         """Transform one lens's section of a fork instruction before the fork runs.
 
-        The selected lenses at a point share one fork (#1190), so this fires
+        The selected lenses at a point share one run (#1190), so this fires
         once per lens in ``_fork_lenses``, on that lens's section: its
         ``## Lens: <name>`` heading, the brief and any built-in extra text
         (the retention root). The exchange quote and the reply format follow
@@ -854,8 +859,8 @@ class CritiquePlugin(CorvidaePlugin):
     """
 
     # trace owns the hook critique reports its outcomes on (#1179).
-    depends_on = frozenset({"task", "llm", "trace", "held", "persistence", "fork", "agent"})
-    optional_depends_on = frozenset({"appraisal"})
+    depends_on = frozenset({"task", "llm", "trace", "held", "persistence", "fork", "agent", "tools"})
+    optional_depends_on = frozenset({"appraisal", "config_watcher"})
     # Owns the on_critique_init hook; its implementers add lenses at startup.
     hookspecs = CritiqueSpec
 
@@ -876,11 +881,11 @@ class CritiquePlugin(CorvidaePlugin):
         # random.Random; never the module-level random functions.
         self._rng = random.Random()
         # Bounded map of trace id -> originating row's message_log
-        # rowid, fed by on_message_persisted: a lens forks only while that
+        # rowid, fed by on_trace_started: a lens forks only while that
         # row is still in the window (#51).
         self._originating_rowid: collections.OrderedDict[str, int] = collections.OrderedDict()
         # Bounded map of trace id -> the exchange's true originating text,
-        # fed by on_message_persisted (the opening message a lens quotes).
+        # fed by on_trace_started (the opening message a lens quotes).
         self._originating_texts: collections.OrderedDict[str, str] = collections.OrderedDict()
         # Bounded map of trace id -> (rowid of the exchange's final reply or
         # None, the channel's compaction count then): where the provenance
@@ -1022,7 +1027,7 @@ class CritiquePlugin(CorvidaePlugin):
             )
 
     @hookimpl
-    async def on_config_reload(self, config: dict) -> None:
+    async def on_config_watcher_reloaded(self, config: dict) -> None:
         self.config = config
         # A malformed value can't fail a running daemon either: warn, and
         # the lens uses its default (its own question; proactivity enabled)
@@ -1163,7 +1168,7 @@ class CritiquePlugin(CorvidaePlugin):
             for name in DEFAULT_FORK_PROMPTS
         }
         # An added lens: the operator's override or its own brief, as written
-        # (critique appends the reply format once per fork, not per lens).
+        # (critique appends the reply format once per run, not per lens).
         for name, added in self._lenses.items():
             prompts[name] = resolve_prompt(
                 config, self._fork_prompt_key(name), added.lens.fork_prompt)
@@ -1243,6 +1248,7 @@ class CritiquePlugin(CorvidaePlugin):
         """
         self._fork = get_dependency(self.pm, "fork", ForkPlugin)
         self._agent = get_dependency(self.pm, "agent", Agent)
+        self._tools = get_dependency(self.pm, "tools", ToolCollectionPlugin)
         # The one presence check: critique acts through the hooks when
         # appraisal is registered and samples lenses itself when it is not.
         self._appraisal = self.pm.has_plugin("appraisal") if hasattr(self, "pm") else False
@@ -1264,7 +1270,7 @@ class CritiquePlugin(CorvidaePlugin):
         )
 
     async def _record_fork(self, **kwargs) -> None:
-        """Record one critique fork for #1204; never affects the verdict."""
+        """Record one critique fork-log row for #1204; never affects the verdict."""
         log = getattr(self, "_fork_log", None)
         if log is not None:
             await log.record(**kwargs)
@@ -1279,7 +1285,7 @@ class CritiquePlugin(CorvidaePlugin):
             await self._probe.close()
 
     @hookimpl
-    async def on_message_persisted(self, channel, trace_id, rowid, text, annotations) -> None:
+    async def on_trace_started(self, channel, trace_id, rowid, text, annotations) -> None:
         """Record the exchange's originating text, and its rowid for the fork
         containment check. Unpersisted exchanges (rowid None) are never forked."""
         # The opening text a lens quotes, kept whether or not it persisted.
@@ -1534,7 +1540,7 @@ class CritiquePlugin(CorvidaePlugin):
         text_in = self._originating_text(trace_id, request_text)
         origin = (annotations or {}).get("origin")
 
-        # The task body: one fork for every chosen lens, built-in or added.
+        # The task body: one run for every chosen lens, built-in or added.
         async def _work() -> str:
             await self._run_lenses(
                 channel, trace_id, text_in, response_text, names, sampled,
@@ -1650,7 +1656,7 @@ class CritiquePlugin(CorvidaePlugin):
         provenance task; the task gathers the evidence and forks the window
         to judge it. The same stage-2 reply scored the offered lenses: those above
         "none" (never another exchange's) run together as a second silent
-        task, one fork, and the choice is recorded.
+        task, one run, and the choice is recorded.
         ``lenses`` and ``past_claims`` are both None when stage 2 missed.
         """
         if not self._eligible(trace_id):
@@ -2216,9 +2222,9 @@ class CritiquePlugin(CorvidaePlugin):
 
     @staticmethod
     def _reply_tail(lenses: list[str], cap: int) -> str:
-        """The reply format, appended once per fork: one JSON key per lens.
+        """The reply format, appended once per run: one JSON key per lens.
 
-        With a tool cap above 0 the fork may search first; at 0 it is told
+        With a tool cap above 0 the run may search first; at 0 it is told
         not to call tools (and the grammar enforces the format).
         """
         keys = ", ".join(
@@ -2236,9 +2242,9 @@ class CritiquePlugin(CorvidaePlugin):
         self, channel, lenses: list[str], trace_id, originating_text, response_text,
         *, point: str,
     ) -> dict[str, list[dict]] | None:
-        """The ``lenses`` as ONE fork of the window: lens name -> its objections
-        (lens-tagged) for each lens the reply covered; None (logged skips, one
-        per lens) when the whole fork missed.
+        """The ``lenses`` as ONE run of forks of the window: lens name -> its
+        objections (lens-tagged) for each lens the reply covered; None (logged
+        skips) when the whole run missed.
 
         The instruction is one ``## Lens: <name>`` section per lens (each
         through ``transform_critique_prompt``), the exchange named by its
@@ -2246,15 +2252,19 @@ class CritiquePlugin(CorvidaePlugin):
         from the window's last assistant message, e.g. the max-turns
         fallback), and one reply-format tail. At ``point`` "before_send"
         ``response_text`` is the draft, quoted whole, the fork calls no tools,
-        never waits and is not cut. At "idle" the fork waits for the channel to
+        never waits and is not cut. At "idle" the run waits for the channel to
         be quiet before it renders (it must not render mid-turn), is cut at the
-        reply (I3), may call up to ``critique.max_tool_calls`` read-only tools,
-        pauses between rounds while a user message waits, and misses if the
-        channel compacts meanwhile. ``critique.fork_timeout`` bounds all of it.
+        reply (I3), and runs up to ``critique.max_tool_calls`` read-only tool
+        calls: each reply that carries calls is answered here, the calls and
+        their results are sent back after the instruction, and the next
+        request is made from the same copy of the window. It pauses between
+        requests while a user message waits, and misses if the channel compacts
+        meanwhile. ``critique.fork_timeout`` bounds all of it.
 
         Containment is checked after the last await that builds the
-        instruction; ForkPlugin.fork renders the prompt before its own first await,
-        so the check and the render see the same window.
+        instruction; the window copy (idle with tools) is taken, and the first
+        request rendered, with no await between, so the check and the render
+        see the same window.
         """
         # Forks may be switched off between exchanges (a config reload).
         if not self._fork.fork_enabled("critique"):
@@ -2322,22 +2332,36 @@ class CritiquePlugin(CorvidaePlugin):
                 # belonging to a different fork.
                 dispatched_sha = _dispatched_prompt_sha(channel)
 
-                async def stay_quiet() -> None:
-                    """Between rounds: wait out a waiting message, then stop
-                    the fork if the channel compacted since it started."""
+                # Every request of the run renders from one copy of the window:
+                # a turn that runs while the run waits can drop messages from
+                # the live list, which would move `cut`.
+                snapshot = (
+                    snapshot_window(
+                        channel.conversation, frozenset(channel.pending_tool_call_ids))
+                    if cap > 0 else None)
+                continuation: list[dict] = []
+                seen_ids: set[str] = set()
+                used = 0
+                while True:
+                    result = await fork.fork(
+                        channel, instruction, stage="critique", cut=cut,
+                        extra_body=None if cap > 0 else reply_extra_body(lenses),
+                        snapshot=snapshot, continuation=continuation,
+                        offer_tools=used < cap)
+                    calls = result.message.get("tool_calls")
+                    if not calls:
+                        break
+                    rows, used = await self._answer_tool_calls(
+                        channel, snapshot, calls, used, cap, seen_ids, trace_id)
+                    continuation.append(result.message)
+                    continuation.extend(rows)
                     await self._wait_quiet(channel)
                     if self._compactions.get(channel.id, 0) != epoch:
                         raise _ForkStale
-
-                result = await fork.fork(
-                    channel, instruction, stage="critique", cut=cut,
-                    extra_body=None if cap > 0 else reply_extra_body(lenses),
-                    max_tool_calls=cap,
-                    yield_to_caller=stay_quiet if idle else None)
                 # A compaction during the last request is a miss too.
                 if idle and self._compactions.get(channel.id, 0) != epoch:
                     raise _ForkStale
-                # One fork carries every selected lens (#1226), so this is one
+                # One run carries every selected lens (#1226), so this is one
                 # row per exchange: the lenses are named in lens_id.
                 await self._record_fork(
                     channel=channel, stage="critique", point="lens",
@@ -2347,7 +2371,7 @@ class CritiquePlugin(CorvidaePlugin):
                 )
                 parsed = _parse_json_block(result.text)
         except _ForkStale:
-            # One fork carries every selected lens (#1226), so the compaction
+            # One run carries every selected lens (#1226), so the compaction
             # cost the batch one miss, not one per lens (#1402).
             self._skip_lens(
                 channel, "+".join(lenses), trace_id,
@@ -2365,7 +2389,7 @@ class CritiquePlugin(CorvidaePlugin):
                     else f"the channel stayed busy past critique.fork_timeout "
                          f"({timeout} s) after {waited:.3f}s")
                 # A busy-wait miss dispatched nothing, so it names no prompt.
-                # One fork carries every selected lens (#1226), so the deadline
+                # One run carries every selected lens (#1226), so the deadline
                 # expired for the batch, not for each lens in turn: logging a
                 # skip per lens made a fast lens read as a timeout whenever a
                 # batch-mate was slow (#1289). The batch is named the way the
@@ -2404,6 +2428,97 @@ class CritiquePlugin(CorvidaePlugin):
                 continue
             found[lens] = self._objections_from_entry(entry, lens)
         return found
+
+    async def _answer_tool_calls(
+        self, channel, snapshot, calls: list, used: int, cap: int,
+        seen_ids: set[str], trace_id,
+    ) -> tuple[list[dict], int]:
+        """The ``tool`` rows answering one reply's ``calls``, and the new count
+        of calls used. Only tools declared read-only are dispatched, with no
+        hooks; every call counts against ``cap``, refused or not, and each
+        result is framed as untrusted data whatever the tool declares.
+
+        Raises:
+            ForkRefused: a call is malformed or repeats an id seen earlier in
+                the run; checked for the whole reply before any call runs.
+        """
+        for call in calls:
+            fn = call.get("function") if isinstance(call, dict) else None
+            call_id = call.get("id") if isinstance(call, dict) else None
+            if (
+                not isinstance(call_id, str) or not call_id
+                or call_id in seen_ids
+                or not isinstance(fn, dict)
+                or not isinstance(fn.get("name"), str)
+                or not isinstance(fn.get("arguments"), str)
+            ):
+                raise ForkRefused(
+                    f"fork on {channel.id} answered with a malformed or "
+                    f"repeated tool call (stage critique)"
+                )
+            seen_ids.add(call_id)
+        view = snapshot.conv.tool_view
+        fence_key = snapshot.conv.fence_key
+        rows = []
+        token = set_attribution(channel_id=channel.id, mode="fork")
+        try:
+            for call in calls:
+                name = call["function"]["name"]
+                if used >= cap:
+                    result = "Error: tool-call limit reached in this fork"
+                    dispatched = False
+                elif (
+                    name in disabled_on(channel)
+                    or name not in view.tools
+                    or not declares_read_only(view.tools[name])
+                ):
+                    result = (
+                        f"Error: {name} is not available in a fork; only "
+                        "tools declared read-only can be called"
+                    )
+                    dispatched = False
+                else:
+                    result = (await dispatch_tool_call(
+                        call, view.tools,
+                        schemas={
+                            spec["name"]: spec["parameters"]
+                            for schema in view.schemas
+                            if (spec := schema.get("function")) and spec.get("parameters")
+                        },
+                        channel=channel,
+                        task_queue=None,
+                        pm=None,
+                        call_timeouts=self._tools.call_timeouts,
+                    )).content
+                    dispatched = True
+                used += 1
+                logger.info(
+                    "fork tool call",
+                    extra={
+                        "channel": channel.id, "stage": "critique",
+                        "trace_id": trace_id, "tool": name,
+                        "dispatched": dispatched,
+                    },
+                )
+                row = {
+                    "role": "tool", "tool_call_id": call["id"],
+                    "content": result,
+                    PROVENANCE_KEY: encode(
+                        ItemMetadata(tool=name, untrusted=True), {}
+                    ),
+                }
+                rows.append(frame(row, row, channel.id, fence_key)[1])
+        finally:
+            reset_attribution(token)
+        if used >= cap:
+            logger.warning(
+                "fork tool-call limit reached",
+                extra={
+                    "channel": channel.id, "stage": "critique",
+                    "trace_id": trace_id, "max_tool_calls": cap,
+                },
+            )
+        return rows, used
 
     async def _lens_section(self, channel, lens: str, trace_id) -> str:
         """One lens's ``## Lens:`` section of the fork instruction, after

@@ -1580,7 +1580,7 @@ class TestOutboundSend:
         h = await _start_plugin(tmp_path)
         try:
             cli_channel = h.registry.get_or_create("cli", "local")
-            await h.plugin.send(channel=cli_channel, event=OutboundMessage(text="ignored"))
+            await h.plugin.on_send(channel=cli_channel, event=OutboundMessage(text="ignored"))
             await asyncio.sleep(0.1)
             assert h.server.received == []
         finally:
@@ -1594,7 +1594,7 @@ class TestOutboundSend:
         try:
             channel = h.registry.get_or_create("signal", AUTH_ACI)
             assert h.plugin._outstanding.get(channel.id, 0) == 0
-            await h.plugin.send(channel=channel, event=OutboundMessage(text="reminder: stand up"))
+            await h.plugin.on_send(channel=channel, event=OutboundMessage(text="reminder: stand up"))
             # Wait for the send frame and check its text.
             while True:
                 frame = await h.server.next_request(timeout=5)
@@ -1615,7 +1615,7 @@ class TestOutboundSend:
             h.server.fail_next_matching("send", "delivery boom")
             channel = h.registry.get_or_create("signal", AUTH_ACI)
             with caplog.at_level(logging.WARNING):
-                await h.plugin.send(channel=channel, event=OutboundMessage(text="hello"))  # must not raise
+                await h.plugin.on_send(channel=channel, event=OutboundMessage(text="hello"))  # must not raise
                 await _wait_until(
                     lambda: any("delivery boom" in _record_text(r) for r in caplog.records), timeout=5
                 )
@@ -1630,7 +1630,7 @@ class TestOutboundSend:
             long_text = "\n\n".join(paragraphs)
             assert len(long_text) > 200
 
-            await h.plugin.send(channel=channel, event=OutboundMessage(text=long_text))
+            await h.plugin.on_send(channel=channel, event=OutboundMessage(text=long_text))
 
             sends = []
             while True:
@@ -1719,7 +1719,7 @@ class TestLiveness:
             # transport minted; persist it under that same id, as the
             # agent's queue consumer would when processing starts.
             _, trace_id, channel = h.agent.calls[0]
-            await h.plugin.on_message_persisted(
+            await h.plugin.on_trace_started(
                 channel=channel, trace_id=trace_id, rowid=1, text="hi", annotations={}
             )
 
@@ -1758,7 +1758,7 @@ class TestLiveness:
 
                 block.set()
                 channel = h.pm.ahook.on_message.await_args.kwargs["channel"]
-                await h.plugin.send(channel=channel, event=OutboundMessage(text="final reply"))
+                await h.plugin.on_send(channel=channel, event=OutboundMessage(text="final reply"))
 
                 await _wait_until(
                     lambda: any(f.get("method") == "send" for f in h.server.received), timeout=5
@@ -1804,11 +1804,11 @@ class TestLiveness:
                 await _wait_until(lambda: h.plugin._outstanding.get(channel.id) == 2, timeout=5)
 
                 # The first reply clears the indicator although "two" is owed.
-                await h.plugin.send(channel=channel, event=OutboundMessage(text="reply to one"))
+                await h.plugin.on_send(channel=channel, event=OutboundMessage(text="reply to one"))
                 await _wait_until(lambda: _typing_frames(h.server, stop=True), timeout=5)
 
                 # The second reply finds nothing outstanding: no second stop.
-                await h.plugin.send(channel=channel, event=OutboundMessage(text="reply to two"))
+                await h.plugin.on_send(channel=channel, event=OutboundMessage(text="reply to two"))
                 await asyncio.sleep(TYPING_SILENCE_WINDOW)
                 assert len(_typing_frames(h.server, stop=True)) == 1
             finally:
@@ -1828,7 +1828,7 @@ class TestLiveness:
                 await _wait_until(lambda: h.plugin._outstanding.get(channel.id) == 3, timeout=5)
 
                 # A single reply answers the whole burst.
-                await h.plugin.send(channel=channel, event=OutboundMessage(text="one reply"))
+                await h.plugin.on_send(channel=channel, event=OutboundMessage(text="one reply"))
                 assert h.plugin._outstanding.get(channel.id, 0) == 0
                 await _wait_until(lambda: _typing_frames(h.server, stop=True), timeout=5)
                 stop_frame = _typing_frames(h.server, stop=True)[0]
@@ -1880,7 +1880,7 @@ class TestLiveness:
             h.server.fail_next_matching("typing", "boom")
 
             with caplog.at_level(logging.WARNING):
-                await h.plugin.send(channel=channel, event=OutboundMessage(text="the reply"))
+                await h.plugin.on_send(channel=channel, event=OutboundMessage(text="the reply"))
                 await _wait_until(lambda: _typing_frames(h.server, stop=True), timeout=5)
                 await _wait_until(
                     lambda: any(
@@ -1926,7 +1926,7 @@ class TestLiveness:
                 # A reply releases every outstanding slot (R10, #398), so the
                 # count of 2 asserted above is what discriminates here: without
                 # the decrement on rejection it would have stayed at 3.
-                await h.plugin.send(channel=channel, event=OutboundMessage(text="reply to one"))
+                await h.plugin.on_send(channel=channel, event=OutboundMessage(text="reply to one"))
                 await asyncio.sleep(0.5)
                 settled = len(h.server.requests_matching("typing"))
                 await asyncio.sleep(TYPING_SILENCE_WINDOW)
@@ -1961,7 +1961,7 @@ class TestLiveness:
                 channel = h.pm.ahook.on_message.await_args.kwargs["channel"]
 
                 # Reply, then a new message before the loop's sleep ends.
-                await h.plugin.send(channel=channel, event=OutboundMessage(text="reply to one"))
+                await h.plugin.on_send(channel=channel, event=OutboundMessage(text="reply to one"))
                 await h.server.push_notification(
                     "receive", make_data_envelope(source_uuid=AUTH_ACI, source_number=None, text="two"),
                 )
@@ -2032,7 +2032,7 @@ class TestLiveness:
     async def test_unanswered_receipt_does_not_stall_the_inbound_processor(
         self, tmp_path, caplog
     ):
-        """#413: the same for `sendReceipt`, sent from on_message_persisted.
+        """#413: the same for `sendReceipt`, sent from on_trace_started.
 
         The receipt runs on the serial inbound processor without covering it,
         so an unanswered one holds the next inbound message. The call has to
@@ -2059,7 +2059,7 @@ class TestLiveness:
                 with caplog.at_level(logging.WARNING):
                     # Bounded: this returns only because the call gave up.
                     await asyncio.wait_for(
-                        h.plugin.on_message_persisted(
+                        h.plugin.on_trace_started(
                             channel=channel, trace_id=trace_id, rowid=1, text="hi", annotations={}
                         ),
                         timeout=5,
@@ -2259,7 +2259,7 @@ class TestTransportMintedIds:
 
             # Persist the second message, as the agent's queue consumer would.
             channel = agent.calls[1][2]
-            await h.plugin.on_message_persisted(
+            await h.plugin.on_trace_started(
                 channel=channel, trace_id=agent.tid_for("kept"),
                 rowid=1, text="kept", annotations={},
             )
@@ -2360,7 +2360,7 @@ class TestTransportMintedIds:
 
     async def test_persist_for_unknown_id_sends_no_receipt(self, tmp_path):
         """O1/O3: receipts are looked up by id, not popped oldest-first. A
-        notification-born turn's on_message_persisted carries an id Signal
+        notification-born turn's on_trace_started carries an id Signal
         never minted; it must send nothing and leave the owed message's
         timestamp for that message's own persist."""
         h = await _start_plugin(tmp_path)
@@ -2374,14 +2374,14 @@ class TestTransportMintedIds:
             channel = agent.calls[0][2]
 
             # A notification-born turn on the same channel persists first.
-            await h.plugin.on_message_persisted(
+            await h.plugin.on_trace_started(
                 channel=channel, trace_id="notif-id", rowid=9, text="n", annotations={},
             )
             await asyncio.sleep(0.2)
             assert h.server.requests_matching("receipt") == []
 
             # The owed message's own persist sends its receipt.
-            await h.plugin.on_message_persisted(
+            await h.plugin.on_trace_started(
                 channel=channel, trace_id=agent.tid_for("owed"),
                 rowid=10, text="owed", annotations={},
             )
@@ -2469,7 +2469,7 @@ class TestOrphanedPendingReceipts:
             assert h.plugin._outstanding[channel.id] == 2
 
             with caplog.at_level(logging.WARNING, logger="corvidae.signal_plugin"):
-                await h.plugin.on_message_persisted(
+                await h.plugin.on_trace_started(
                     channel=channel, trace_id=h.agent.tid_for("b"),
                     rowid=2, text="b", annotations={},
                 )
@@ -2502,7 +2502,7 @@ class TestOrphanedPendingReceipts:
             await _wait_until(lambda: len(h.agent.calls) >= 2, timeout=3)
             channel = h.agent.calls[0][2]
 
-            await h.plugin.on_message_persisted(
+            await h.plugin.on_trace_started(
                 channel=channel, trace_id=h.agent.tid_for("a"),
                 rowid=1, text="a", annotations={},
             )

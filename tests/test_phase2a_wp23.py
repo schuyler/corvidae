@@ -171,7 +171,7 @@ class TestResolveTunableResolutionOrder:
 
     def test_mutating_held_config_dict_changes_next_resolution_without_reinit(self):
         """Changing the config dict a plugin holds (simulating
-        on_config_reload) changes the resolved value on the very next call —
+        on_config_watcher_reloaded) changes the resolved value on the very next call —
         no restart, no re-init, no caching inside resolve_tunable."""
         from corvidae.tuning import resolve_tunable
 

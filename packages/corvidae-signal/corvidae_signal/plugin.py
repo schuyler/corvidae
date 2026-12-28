@@ -25,7 +25,7 @@ from corvidae.channels._registers import shipped_register
 from corvidae.channels.split import split_message
 from corvidae.channels.stale import format_stale_prefix
 from corvidae.context import MessageType
-from corvidae.hooks import TransportPlugin, final_was_unsent, get_dependency, hookimpl
+from corvidae.hooks import TransportPlugin, TurnOutcome, final_was_unsent, get_dependency, hookimpl
 from corvidae.outbound import OutboundMessage, OutboundProgress
 from corvidae.trace import mint_trace_id
 
@@ -277,6 +277,7 @@ class SignalPlugin(TransportPlugin):
     check_allowance = 90
     # A chat transport: a person is on the other end who may end the exchange.
     conversational = True
+    optional_depends_on = frozenset({"agent"})
 
     def __init__(self, pm=None) -> None:
         if pm is not None:
@@ -1242,7 +1243,7 @@ class SignalPlugin(TransportPlugin):
         return source_uuid in self._resolved_aliases.values()
 
     @hookimpl
-    async def resolve_register_prompt(self, channel: Channel) -> str | None:
+    async def resolve_agent_register_prompt(self, channel: Channel) -> str | None:
         """Default register for Signal channels (one-on-one chats): chat
         norms plus plain text, since Signal shows Markdown literally."""
         if not self.owns(channel):
@@ -1351,14 +1352,14 @@ class SignalPlugin(TransportPlugin):
     ) -> None:
         """Note that this message was admitted, so the inbound handler's
         finally keeps its pending receipt and typing slot (they are released
-        by the reply or by on_message_persisted instead). Admission fires
+        by the reply or by on_trace_started instead). Admission fires
         before on_message returns."""
         if not channel.matches_transport("signal"):
             return
         self._admitted.add(trace_id)
 
     @hookimpl
-    async def on_message_persisted(
+    async def on_trace_started(
         self, channel: Channel, trace_id: str, rowid: int | None, text: str, annotations: dict
     ) -> None:
         """Fire the read receipt at processing start, not arrival -- a
@@ -1374,7 +1375,7 @@ class SignalPlugin(TransportPlugin):
         if timestamp_ms is None:
             return
         try:
-            # Bounded (#413): on_message_persisted runs on the serial inbound
+            # Bounded (#413): on_trace_started runs on the serial inbound
             # processor, so an unanswered receipt would hold the next message.
             await asyncio.wait_for(
                 self._send_rpc(
@@ -1440,10 +1441,14 @@ class SignalPlugin(TransportPlugin):
                 logger.warning("signal: failed to deliver message: %s", exc, exc_info=True)
 
     @hookimpl
-    async def on_turn_ended_without_final(self, channel: Channel, trace_id: str | None) -> None:
-        """Release this channel's typing slots when a turn ends with no final
+    async def on_turn_ended(
+        self, channel: Channel, trace_id: str | None, outcome: TurnOutcome
+    ) -> None:
+        """Release this channel's typing slots when a turn ends with nothing
         (#424): an admitted message whose turn dies before a response would
         otherwise leave the indicator refreshing until later traffic."""
+        if outcome != "nothing":
+            return
         await self._release_all(channel)
 
     @hookimpl
@@ -1509,7 +1514,7 @@ class SignalPlugin(TransportPlugin):
     # -----------------------------------------------------------------
 
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         """Offer the agent one way to send a file to a Signal contact.
 
         Only when a ``signal:`` block configured the transport: an inert

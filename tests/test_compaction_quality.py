@@ -198,7 +198,7 @@ class TestDeathSpiralCompaction:
         with patch.object(plugin, "_view_summary", side_effect=mock_view_summary):
             # Use a small max_tokens to ensure compaction triggers
             # (conversation has many long messages from the fixture)
-            result = await plugin.resolve_compaction(
+            result = await plugin.resolve_agent_compaction(
                 channel=channel, conversation=conv, max_tokens=200,
             )
 
@@ -241,7 +241,7 @@ class TestDeathSpiralCompaction:
             return "No user instructions found."
 
         with patch.object(plugin, "_view_summary", side_effect=mock_view_summary):
-            result = await plugin.resolve_compaction(
+            result = await plugin.resolve_agent_compaction(
                 channel=channel, conversation=conv, max_tokens=200,
             )
 
@@ -285,7 +285,7 @@ class TestFirstCompactionAgainstFixture:
             return "First compaction summary"
 
         with patch.object(plugin, "_view_summary", side_effect=mock_view_summary):
-            result = await plugin.resolve_compaction(
+            result = await plugin.resolve_agent_compaction(
                 channel=channel, conversation=conv, max_tokens=500,
             )
 

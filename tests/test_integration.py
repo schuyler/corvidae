@@ -26,6 +26,7 @@ from corvidae.fork_plugin import ForkPlugin
 from corvidae.hooks import (
     TransportPlugin,
     create_plugin_manager,
+    install_plugin_hookspecs,
     hookimpl,
     validate_dependencies,
 )
@@ -244,10 +245,13 @@ async def _build_harness(config: dict) -> IntegrationHarness:
     agent_loop = Agent(pm)
     pm.register(agent_loop, name="agent")
 
+    install_plugin_hookspecs(pm)
     validate_dependencies(pm)
 
-    # The harness broadcasts no on_init; the spill service reads its config there.
+    # The harness broadcasts no on_init; the spill service reads its config
+    # there, and the Agent finds the persistence plugin.
     await spill.on_init(pm=pm, config=config)
+    await agent_loop.on_init(pm=pm, config=config)
     await fork_plugin.on_init(pm=pm, config=config)
 
     # Patch LLMClient so LLMPlugin.on_start() uses the mock instead of creating a real session.
@@ -1188,7 +1192,7 @@ class TestGroupDMultiChannel:
             # At this point: chan_b's gated_tool is in flight, gate not set.
             # Phase 3: Trigger compaction on channel A by sending a 6th message.
             # This appends the user message, token_estimate exceeds threshold,
-            # CompactionPlugin.resolve_compaction runs (calls fake_summarize),
+            # CompactionPlugin.resolve_agent_compaction runs (calls fake_summarize),
             # then the LLM is called for the 6th response.
             await h.pm.ahook.on_message(
                 channel=chan_a, sender="user", text=long_text,

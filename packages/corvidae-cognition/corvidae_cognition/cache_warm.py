@@ -92,8 +92,8 @@ class CacheWarmPlugin(CorvidaePlugin):
     """Marks compacted windows and prefills them while the channel is quiet."""
 
     depends_on = frozenset({"clock", "llm", "tools", "agent"})
-    # The log the quiet is measured from; without it the plugin stays inert.
-    optional_depends_on = frozenset({"persistence"})
+    # persistence is the log the quiet is measured from; without it the plugin stays inert.
+    optional_depends_on = frozenset({"config_watcher", "persistence"})
     reloadable_keys = ("cache_warm.max_attempts",)
 
     def __init__(self) -> None:
@@ -118,7 +118,7 @@ class CacheWarmPlugin(CorvidaePlugin):
         self._max_attempts = _parse_max_attempts(config)
 
     @hookimpl
-    async def on_config_reload(self, config: dict) -> None:
+    async def on_config_watcher_reloaded(self, config: dict) -> None:
         self._max_attempts = _parse_max_attempts(config)
 
     @hookimpl

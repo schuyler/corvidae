@@ -277,14 +277,14 @@ async def test_a_revert_produces_no_llm_config_changed_line(caplog):
 
     with caplog.at_level(logging.WARNING):
         # Reload 1: a real change, which must be reported.
-        await plugin.on_config_reload({"llm": changed})
+        await plugin.on_config_watcher_reloaded({"llm": changed})
         assert any("llm config changed" in m for m in _warnings(caplog)), (
             "reload 1 must report the change"
         )
 
         # Reload 2: back to the running config, which must not.
         caplog.clear()
-        await plugin.on_config_reload({"llm": dict(running)})
+        await plugin.on_config_watcher_reloaded({"llm": dict(running)})
 
     assert not _warnings(caplog), (
         f"a revert must not log: {_warnings(caplog)}"

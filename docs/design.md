@@ -66,7 +66,7 @@ commit; CI installs with `uv sync --locked`, so a stale lock fails the run
 ## Hook Specifications
 
 Defined in `hooks.py`. All hooks are async (called via `pm.ahook`)
-except `register_tools` and `register_llm_stages`, which are sync. This is a representative subset of
+except `register_llm_stages`, which is sync. This is a representative subset of
 `AgentSpec` covering the turn-loop and message-lifecycle hooks; the
 [Hook reference](#hook-reference) table below is the complete, authoritative
 list of every hook (including lifecycle hooks like `on_init` not shown
@@ -77,8 +77,8 @@ class AgentSpec:
     async def on_start(self, config: dict) -> None
     async def on_stop(self) -> None
     async def on_message(self, channel: Channel, sender: str, text: str, trace_id: str) -> None
-    async def send(self, channel: Channel, event: Outbound) -> None  # corvidae/outbound.py
-    def register_tools(self, tool_registry: list) -> None  # sync; plugins append Tool instances or bare callables
+    async def on_send(self, channel: Channel, event: Outbound) -> None  # corvidae/outbound.py
+    async def on_register_tools(self, tool_registry: list) -> None  # plugins append Tool instances or bare callables
     def register_llm_stages(self, stages: dict[str, str]) -> None  # sync; plugins add stages[name] = "chat" | "embedding"
     async def on_agent_response(self, channel: Channel, request_text: str, response_text: str, trace_id: str | None, annotations: dict, logprobs: dict | None) -> None
     async def on_notify(self, channel: Channel, source: str, text: str, tool_call_id: str | None, annotations: dict | None) -> None
@@ -87,19 +87,16 @@ class AgentSpec:
     async def should_start_work(self, channel: Channel, kind: str, source_channel: str | None, trace_id: str | None, annotations: dict) -> WorkRefusal | None  # corvidae/admission.py
     async def on_message_admitted(self, channel: Channel, trace_id: str, sender: str, text: str) -> None
     async def on_message_rejected(self, channel: Channel, trace_id: str, sender: str, text: str) -> None
-    async def on_message_persisted(self, channel: Channel, trace_id: str, rowid: int | None, text: str, annotations: dict) -> None
-    async def resolve_llm_error(self, channel: Channel, error: Exception) -> str | None
-    async def resolve_compaction(self, channel: Channel, conversation: ContextWindow, max_tokens: int) -> None
+    async def on_trace_started(self, channel: Channel, trace_id: str, rowid: int | None, text: str, annotations: dict) -> None
     async def transform_tool_result(self, tool_name: str, result: str, channel: Channel | None) -> str | None
     async def before_agent_turn(self, channel: Channel, trace_id: str | None, annotations: dict) -> None
-    async def transform_display_text(self, channel: Channel, text: str, result_message: dict) -> str | None
     async def transform_system_prompt(self, channel: Channel, text: str) -> str | None
     async def resolve_conversation(self, channel: Channel) -> list[dict] | None
     async def resolve_channel(self, channel_id: str) -> Channel | None
-    async def resolve_register_prompt(self, channel: Channel) -> str | None
-    async def persist_message(self, channel: Channel, message: dict, message_type: MessageType) -> int | None
+    async def on_message_logged(self, channel: Channel, message: dict, message_type: MessageType, message_id: int) -> None
     async def before_compaction(self, channel: Channel, compacted_ids: list[int], cut: int) -> None
     async def on_compaction(self, channel: Channel, summary_msg: dict, retain_count: int, compacted_ids: list[int]) -> None
+    async def on_turn_ended(self, channel: Channel, trace_id: str | None, outcome: TurnOutcome) -> None
 ```
 
 `create_plugin_manager()` in `hooks.py` creates the manager and adds
@@ -196,7 +193,7 @@ Text that reaches a channel without being a message or a tool result (a late che
 - **A contribution that misses the allowance** is held as a `once` batch when it arrives (`gather`'s `on_late`) and is admitted at the channel's next turn that can take it. It wakes nothing. A newer `once` batch from the same source replaces an older held one, at WARNING, and the older one's `on_held_admitted` fires with no keys.
 - **Stragglers.** `gather` returns one future per implementation still running at the deadline, which `held` keeps for the channel. A future resolves `True` when `held`'s late handler held a non-empty `Contribution` (after it was held), `False` otherwise. `held.in_flight(channel_id)` returns them for `ponder`; finished ones are dropped at the channel's next `admit_for_turn`.
 - A retry does not fire `before_agent_turn`, so it admits nothing.
-- **Rows.** `held` appends each admitted batch to the window with `conv.append(message, MessageType.CONTEXT)` and nothing else; the loop's persist sweep after `before_agent_turn` hands every row added during the hook that has no row id to `persist_message`, in window order. `on_held_admitted` therefore fires before the row is logged. `held`'s rows have no promised place among the rows other plugins add before the same model call. What a `before_agent_turn` implementation does before its first suspension has happened by the time any `on_held_admitted` implementation runs.
+- **Rows.** `held` appends each admitted batch to the window with `conv.append(message, MessageType.CONTEXT)` and nothing else; the loop's persist sweep after `before_agent_turn` hands every row added during the hook that has no row id to `PersistencePlugin.log_message`, in window order. `on_held_admitted` therefore fires before the row is logged. `held`'s rows have no promised place among the rows other plugins add before the same model call. What a `before_agent_turn` implementation does before its first suspension has happened by the time any `on_held_admitted` implementation runs.
 
 **Admission, `admit_for_turn`.** It collects, in this order, the channel's next-turn batches (`hold`, late checks, late contributions), the batches held for this turn's origin (`annotations["origin"]`, none on a turn whose annotations hold `task_id`) and the turn's in-time contributions. Each is a `HeldBatch(source, entries, keys, created, trace_id, once, origin)`; `created` is `Clock.monotonic()` at the moment it was held. The store calls `transform_held_admission(channel, conversation, batches)` once and gets one `BatchPlan(batch, admit, duplicate, drop)` per batch it decides on, entry indexes in admission order. For each plan, in the order returned, it appends one CONTEXT row of the admitted entries, framed (below). Then it fires `on_held_admitted(channel, source, trace_id, admitted_keys, duplicate_keys)` once per offered batch, one with nothing admitted included; a key is the entry's key, or its text when the batch has no keys, and `trace_id` is the trace that produced the batch.
 
@@ -239,28 +236,27 @@ implementation that raises is logged (`logger.exception`, naming the plugin,
 the kind and the channel) and counts as no opinion; the first `WorkRefusal`
 wins and later implementations are not called.
 
-Hooks marked `firstresult=True` in the hookspec (`resolve_llm_error`,
-`resolve_compaction`, `transform_tool_result`, `transform_display_text`,
+Hooks marked `firstresult=True` in the hookspec (`resolve_agent_turn_error`,
+`resolve_agent_compaction`, `transform_tool_result`, `transform_agent_display_text`,
 `transform_system_prompt`, `resolve_conversation`, `resolve_channel`) use pluggy's own first-non-None-wins dispatch — the
 first handler to return a non-None value stops the chain; no separate
 resolver function is involved. `transform_tool_result` and
-`transform_display_text` and `transform_system_prompt` are wrapper chains: `@hookimpl(wrapper=True)`
+`transform_agent_display_text` and `transform_system_prompt` are wrapper chains: `@hookimpl(wrapper=True)`
 implementations compose transforms over an identity seed.
 
 Pure broadcast hooks (e.g. `on_start`, `on_stop`) resolve neither way;
-their return values are ignored. `persist_message` and
-`on_agent_notify_received` are broadcast hooks resolved with
-`resolve_single_result`: every implementation runs and at most one returns a
-value (persistence for the first, `spill` for the second); a second answer
-is logged at ERROR and the first in hook order is used.
+their return values are ignored. `on_agent_notify_received` is a broadcast
+hook resolved with `resolve_single_result`: every implementation runs and at
+most one returns a value (`spill`); a second answer is logged at ERROR and the
+first in hook order is used.
 
 Hook names follow a grammar: the prefix tells you the resolution
 (`on_`/`before_`/`after_` observe, `should_` vetoes, `resolve_` takes the
 first non-None result, `transform_` runs a wrapper chain; observe hooks
 fail soft in the kernel's dispatch, so one implementation's failure is
 logged and the rest still run, and a caller may combine the returned
-values), and a short
-allowlist of bare imperatives covers the rest. The table and the rule for
+values), and an
+allowlist of bare imperatives (`register_llm_stages`) covers the rest. The table and the rule for
 adding a hook are in [plugin-guide.md](plugin-guide.md#hook-grammar);
 `tests/test_hook_grammar.py` enforces the name/option half for
 `AgentSpec`, and `install_plugin_hookspecs` enforces it at startup for
@@ -275,8 +271,8 @@ owner's plugin name after the prefix.
 | `on_start` | broadcast | daemon startup, after config load |
 | `on_stop` | broadcast | SIGINT/SIGTERM |
 | `on_message` | broadcast | inbound message from any transport; the transport mints and passes `trace_id` (required, no default) |
-| `send` | broadcast (imperative) | outbound delivery. `Agent` sends `OutboundMessage` (replies, error text), `OutboundThinking` (when the LLM response carries `reasoning_content`, or tool-turn text under `tool_turn_text: reasoning`), `OutboundProgress` (the text of a dispatching tool-call turn, under `tool_turn_text: progress`) and `OutboundToolStatus` (a tool call dispatched and completed). Transports receive it through `TransportPlugin.send`, which filters by `owns(channel)` and dispatches by event type |
-| `register_tools` | broadcast (sync) | startup tool collection |
+| `on_send` | broadcast | outbound delivery. `Agent` sends `OutboundMessage` (replies, error text), `OutboundThinking` (when the LLM response carries `reasoning_content`, or tool-turn text under `tool_turn_text: reasoning`), `OutboundProgress` (the text of a dispatching tool-call turn, under `tool_turn_text: progress`) and `OutboundToolStatus` (a tool call dispatched and completed). Transports receive it through `TransportPlugin.on_send`, which filters by `owns(channel)` and dispatches by event type. A raising implementation is logged and the caller gets no exception |
+| `on_register_tools` | broadcast | tool collection, each time `ToolCollectionPlugin` builds the registry (at startup and on a rebuild) |
 | `register_llm_stages` | broadcast (sync, imperative) | `LLMPlugin.on_start`, once, before it creates clients: plugins add `stages[name] = kind` (`chat` or `embedding`) for each model-calling stage they own |
 | `on_agent_response` | broadcast | after agent loop produces a text response, including a final the gate vetoed (or an empty one): the assistant row is already in the window, tagged `UNSENT` when not sent (`final_was_unsent`), and the transport send comes after. Discord, Signal, Zulip, ACP and CLI implement it to release per-turn state for an unsent final; `SilencePlugin` records declines; `MemoryPlugin` runs its turn consolidation trigger from it, awaiting nothing, since the send waits on the hook |
 | `on_notify` | broadcast | inject a notification into a channel queue |
@@ -286,27 +282,28 @@ owner's plugin name after the prefix.
 | `should_start_work` | veto, called by hand / first `WorkRefusal` wins | the [admission seam](#the-admission-seam-should_start_work) (K1, #1050): `subagent` (kind `task`), `fork_self` (kind `fork_self`) and `notify_other_channel` (kind `note`) call `offer_work` before they enqueue anything; `channel` is the queue the work would land on, `source_channel` the channel it comes from; a raising implementation is logged and treated as no opinion; `LimitsPlugin` refuses past `limits.max_waiting` (`core-periphery` extra); no kernel implementation, so with none registered everything starts |
 | `on_message_admitted` | broadcast | `on_message`, after a USER message is admitted; fires exactly once per admitted message |
 | `on_message_rejected` | broadcast | `on_message`, after a USER message is vetoed; fires exactly once per rejected message |
-| `on_message_persisted` | broadcast | dequeue, after the trace-originating row is persisted; fires once per originating item regardless of outcome (`rowid` may be None). Each message of a coalesced burst fires it under its own trace, in arrival order, before the turn's model call |
-| `resolve_llm_error` | firstresult=True | `_run_turn`, after LLM exception; return error string or None for default |
-| `resolve_compaction` | firstresult=True | `_process_queue_item`, step 6; the first non-None return stops the chain (`CompactionPlugin` is `trylast`, so a default-priority replacement runs first); the caller ignores the value |
+| `on_trace_started` | broadcast | dequeue, after the write of the trace-originating row; fires once per originating item whether or not the row was written (`rowid` is None if not). Each message of a coalesced burst fires it under its own trace, in arrival order, before the turn's model call |
+| `resolve_agent_turn_error` | firstresult=True; declared by `agent` | `_run_turn`, after LLM exception; return error string or None for default |
+| `resolve_agent_compaction` | firstresult=True; declared by `agent` | `_process_queue_item`, step 6; the first non-None return stops the chain (`CompactionPlugin` is `trylast`, so a default-priority replacement runs first); the caller ignores the value |
 | `should_execute_tool` | broadcast / resolve_reject_wins, under the [check allowance](#the-check-allowance) | `dispatch_tool_call`, once a call's arguments parse and validate and before it runs, on every dispatch path (main turn, subagent, `fork_self`), with the calling channel, the tool name, the validated arguments and the trace id; any `False` or `Refusal` refuses and the [refusal text](#the-tool-veto) is the call's result; a raising implementation is no refusal; no kernel implementation, so with none registered nothing is refused (#148) |
 | `transform_tool_result` | firstresult=True wrapper chain | `dispatch_tool_call` (both subagent and main agent paths), after tool execution; return replacement string or None for default |
 | `before_agent_turn` | broadcast | `_process_queue_item`, before LLM call; plugins inject context into conversation log |
 | `before_held_compose` | gathered under the [check allowance](#the-check-allowance) by `corvidae.checks.gather` (`phase="before_compose"`), never through `pm.ahook`; declared by `held` | `HeldContext.before_agent_turn`, on every turn but a retry; each implementation returns a `corvidae.held.Contribution` or `None` and runs concurrently. An answer in time is admitted into this turn's prompt (or held for the next turn that can append, when a tool call is outstanding); a late one is held and wakes nothing. Anything else non-`None` is logged at WARNING and dropped. `MemoryPlugin` and `RecallSourceMixin` sources implement it. See [Held text](#held-text-and-before_held_compose) |
 | `transform_held_admission` | firstresult=True, with `held`'s own `trylast` seed; declared by `held` | `HeldContext.admit_for_turn`, once per admitting turn with every batch due; returns one `BatchPlan` per batch it decides on, and the order of the list is the order rows are appended. The seed admits every entry as offered. A policy plugin's plain hookimpl (the cognition `funnel`) runs before the seed, and its list wins; it dedupes, budgets and orders. A raise or a malformed plan is logged at WARNING and every entry is admitted. `held` frames what is admitted whatever this returns |
 | `on_held_admitted` | broadcast; declared by `held` | `HeldContext`, once per offered batch after its plan is applied and before the admitted row is logged, one with nothing admitted included, so a source can close its records; carries the batch's source, the producing `trace_id` and the admitted and duplicate keys. `MemoryPlugin` writes its retrieval records from it |
-| `transform_display_text` | firstresult=True wrapper chain | `_resolve_display_text`, before the reply is sent; return transformed text or None to leave unchanged |
+| `transform_agent_display_text` | firstresult=True wrapper chain, with `agent`'s own `trylast` seed; declared by `agent` | `_resolve_display_text`, before the reply is sent; return transformed text or None to leave unchanged |
 | `transform_system_prompt` | firstresult=True wrapper chain | `Agent.channel_system_prompt`, when the identity and register are composed: a new conversation, a restart, a compaction boundary, and the background views that share it. Return the transformed prompt or None to leave unchanged. A raising wrapper is logged at WARNING with the channel and the untransformed prompt is used. A transform that modifies the identity+register prefix is rejected with a WARNING; the untransformed prompt is used. Appending is the expected use. `SilencePlugin` appends its instruction on conversational channels |
 | `resolve_conversation` | firstresult=True | `_process_queue_item`, when `channel.conversation is None`; return list of tagged message dicts or None to defer |
-| `resolve_register_prompt` | firstresult=True | `Agent`, when a conversation starts on a channel with no `register_prompt` configured at any layer; the owning transport returns its default register text, others return None. `SignalPlugin`, `DiscordPlugin`, `ZulipPlugin` and `IRCPlugin` implement it, from fragments shipped in `corvidae/channels/registers/`. ACP, web and CLI return nothing. No answer means no register |
+| `resolve_agent_register_prompt` | firstresult=True; declared by `agent` | `Agent`, when a conversation starts on a channel with no `register_prompt` configured at any layer; the owning transport returns its default register text, others return None. `SignalPlugin`, `DiscordPlugin`, `ZulipPlugin` and `IRCPlugin` implement it, from fragments shipped in `corvidae/channels/registers/`. ACP, web and CLI return nothing. No answer means no register |
 | `resolve_channel` | firstresult=True | `SchedulerPlugin`, for a persisted channel id the registry does not hold (e.g. a reminder due after a restart); a transport returns the live Channel for ids it owns, created with transport-specific config, or None to defer. `SignalPlugin`, `DiscordPlugin` and `ZulipPlugin` implement it. A transport may also return None for an id it owns but cannot build yet (Signal before its first alias resolution). For an id whose prefix names a transport that implements the hook, the scheduler retries; for other ids, callers fall back to `registry.get_or_create` from the split id |
-| `persist_message` | broadcast (imperative) | `_process_queue_item` after every `conv.append()`, `held`'s CONTEXT rows included; every implementation runs (persistence, JSONL logging). `PersistencePlugin` returns the `message_log` rowid and the caller resolves the list with `resolve_single_result` into `_db_id` |
+| `on_message_logged` | broadcast | `PersistencePlugin`, after each row it writes to `message_log`, compaction summaries included, with the row's id; not fired for a failed write. `JsonlLogPlugin` implements it |
+| `on_turn_ended` | broadcast | `Agent`, once for each queue item it processes, for the item that owned the turn (a coalesced burst's last message); `outcome` is `replied` (a final reply was produced, sent or not), `continues` (tool calls dispatched, a reply still owed) or `nothing`. Transports release typing indicators on `nothing` |
 | `before_compaction` | broadcast, awaited | `CompactionPlugin`, after the summary succeeded and before `replace_with_summary()`; the window still holds `messages[:cut]`, so a plugin can fork over the dropped prefix (see [Forks](#forks)); failures logged, never block compaction |
 | `on_compaction` | broadcast | `CompactionPlugin`, after `replace_with_summary()`; side effects only (persistence) |
-| `on_llm_request` | broadcast | `LLMClient.chat()` via LLMPlugin's injected observer, before the retry loop; side effects only (observability) |
-| `on_llm_response` | broadcast | `LLMClient.chat()` via the observer, exactly once per call (success or terminal failure); names the model the request was sent with (an `extra_body` override wins, #297) and carries llama-server's `timings` verbatim, plus the call's start time, total duration across retried attempts, attempts made, the request's message and tool counts, and its lease wait (`lease_wait_ms`, None when it took no lease); side effects only (metrics, usage log) |
+| `on_llm_request` | broadcast; declared by `llm` | `LLMClient.chat()` via LLMPlugin's injected observer, before the retry loop; side effects only (observability) |
+| `on_llm_response` | broadcast; declared by `llm` | `LLMClient.chat()` via the observer, exactly once per call (success or terminal failure); names the model the request was sent with (an `extra_body` override wins, #297) and carries llama-server's `timings` verbatim, plus the call's start time, total duration across retried attempts, attempts made, the request's message and tool counts, and its lease wait (`lease_wait_ms`, None when it took no lease); side effects only (metrics, usage log) |
 | `on_metrics` | broadcast | any plugin via `pm.ahook.on_metrics(...)`; built-in emission from `MetricsPlugin.on_llm_response` and, once per failed turn including a failed retry, from the first line of the `Agent`'s error path (`agent.turn.failed`, tags `channel` and `exception`, the TRD K10 name and keys, #1060); never emit from inside an `on_metrics` implementation (recursion) |
-| `on_config_reload` | broadcast | `ConfigWatcherPlugin`, when `agent.yaml`'s mtime changes; per-plugin error isolation |
+| `on_config_watcher_reloaded` | broadcast; declared by `config_watcher` | `ConfigWatcherPlugin`, when `agent.yaml`'s mtime changes; per-plugin error isolation |
 
 **Resolution at compaction.** `on_compaction` re-resolves the system prompt
 from config at every compaction boundary, not only when a runtime override
@@ -402,7 +399,7 @@ created (compaction and forks keep it), so a prompt edit at any layer
 reaches only conversations that start after the reload.
 
 **Live versus restart-only (#408, #473).** Each plugin declares the config-key
-prefixes its `on_config_reload` re-reads, as `reloadable_keys` on
+prefixes its `on_config_watcher_reloaded` re-reads, as `reloadable_keys` on
 `CorvidaePlugin`. Before dispatching the reload, `ConfigWatcherPlugin`
 compares the new config against the one the running daemon is using — not
 against the previous reload — and logs one WARNING per changed key that no
@@ -426,7 +423,7 @@ identity (`agent.system_prompt`, never set per channel; a channel-level
 channel's register, then passed through `transform_system_prompt`
 (below). `ChannelConfig.resolve` returns the register as
 `register_prompt`, or None when no layer sets it; `Agent` then asks the
-owning transport through `resolve_register_prompt`. An explicit `""` or
+owning transport through `resolve_agent_register_prompt`. An explicit `""` or
 `[]` is no register. A register file that can't be read (`OSError`,
 `UnicodeDecodeError`) is logged at WARNING and the conversation starts on
 the identity alone.
@@ -1074,10 +1071,10 @@ All operations are synchronous; no database access:
   mid-window, so there is no method for removing entries by type; stale
   `CONTEXT` entries retire by aging past the compaction boundary.
 
-After each `conv.append()`, `Agent` fires `persist_message` (broadcast)
-so persistence plugins can write to their storage. After `replace_with_summary()`,
-`CompactionPlugin` fires `on_compaction` (broadcast) so persistence plugins can
-update the DB boundary.
+`Agent` hands each message it appends to `PersistencePlugin.log_message`, when
+that plugin is loaded; after a successful write persistence fires
+`on_message_logged`. After `replace_with_summary()`, `CompactionPlugin` fires
+`on_compaction` (broadcast) so persistence can update the DB boundary.
 
 ### Append-only log
 
@@ -1098,7 +1095,7 @@ Old CONTEXT rows in the DB become invisible after the next compaction (their
 timestamps fall below the boundary), exactly as they leave the in-memory window.
 
 **Thinking token handling** — three layers:
-- Display: `ThinkingPlugin.transform_display_text` calls `strip_thinking()`
+- Display: `ThinkingPlugin.transform_agent_display_text` calls `strip_thinking()`
   to remove `<think>` blocks before text is sent to the channel
 - Persistent log: full message dict preserved (including `reasoning_content`)
 - Active prompt: a window row carries its `reasoning_content` into the
@@ -1134,9 +1131,8 @@ In-memory message dicts carry a `_message_type` metadata key (set by `append()`)
 `build_prompt()` strips it before returning messages to the LLM.
 
 The `before_agent_turn` hook gives plugins a chance to inject entries (e.g., `CONTEXT`
-rows) into the conversation before each LLM call. `Agent` fires
-`persist_message` for each injected message after the hook returns, in window
-order. Text meant for the next prompt (retrieval, a reviewer's verdict, a late
+rows) into the conversation before each LLM call. `Agent` logs each injected
+message after the hook returns, in window order. Text meant for the next prompt (retrieval, a reviewer's verdict, a late
 check) does not use it: a source returns it from `before_held_compose` or hands
 it to the `held` store, which frames it as data and appends the row from its
 own `before_agent_turn` ([Held text](#held-text-and-before_held_compose)).
@@ -1316,7 +1312,7 @@ Retrieves `ChannelRegistry` during `on_start` via
 `get_dependency(pm, "registry", ChannelRegistry)` from `hooks.py`.
 
 DB lifecycle (open/close) is delegated to `PersistencePlugin`. Conversation
-initialization is handled directly in `Agent._process_queue_item`: a
+initialization is handled in `Agent._open_window`: a
 `ContextWindow` is created, then `resolve_conversation` (firstresult=True) is
 called so persistence plugins can populate history. `Agent` reads `_chars_per_token`
 and `_base_dir` from config in `_start_plugin`.
@@ -1329,10 +1325,16 @@ cuts a result reads it.
 
 `Agent.started` is True from the end of `on_start` until `on_stop`.
 `Runtime.start()` broadcasts `on_start` to every plugin concurrently and
-calls `Agent.on_start` only afterwards, so a producer whose background
-task begins in its own `on_start` (`SchedulerPlugin`) waits for this flag
-before calling `on_notify`; otherwise the queue consumer could run before
-`Agent` has a registry and client.
+calls `Agent.on_start` only afterwards, so a plugin's `on_start` runs while
+the flag is still False. `SchedulerPlugin` waits for it before calling
+`on_notify`.
+
+A channel's queue consumer runs only once the Agent has started (#1371). An
+item queued earlier, by `on_notify` or any other path, waits in the queue
+and is handled after start, in order. If the Agent never starts
+(`Agent.on_stop`, or `Runtime._cleanup_failed_start` through
+`Agent.release_held_messages`), each waiting item logs one WARNING naming
+its source, its channel and the trace id its annotations carry.
 
 Inbound messages are held, not dropped (#71). A transport can deliver from
 its own `on_start`, before step 12 starts the Agent; `Agent.on_message`
@@ -1396,7 +1398,7 @@ A transport mints the trace id for each inbound user message
 (`corvidae.trace.mint_trace_id()`, a stdlib-only leaf module;
 `corvidae.agent` re-exports it) and passes it to `on_message`. `Agent.on_message`
 uses it verbatim for the gate, the admitted/rejected hooks and the
-`QueueItem`, so `on_message_persisted` carries the same id. It never mints
+`QueueItem`, so `on_trace_started` carries the same id. It never mints
 for a USER item: a falsy id raises `ValueError`, checked before the
 readiness check so a mis-wired transport fails even while the agent starts.
 Omitting the argument entirely fails at the hook call (`HookCallError`).
@@ -1410,8 +1412,8 @@ or `None`) proceeds to enqueue.
 
 `on_message` and `on_notify` both enqueue a `QueueItem` onto a
 per-channel `SerialQueue`. The queue's consumer calls
-`_process_queue_item`, which delegates to four helper methods. Before them
-comes the coalescing dequeue described next.
+`_process_queue_item`, which runs most steps of a turn through helper
+methods. Before those steps comes the coalescing dequeue described next.
 
 **Coalescing (#398, PRD §3.1.19).** Messages that queue up behind a turn
 coalesce into one turn when the queue reaches them. At dequeue, a USER item
@@ -1443,12 +1445,12 @@ attribute; replace the asyncio.Queue with an owned deque plus an Event if
 it ever moves.`
 
 Inside `_process_queue_item_attributed`, steps 1 to 4 below run once. Step 5
-(append, `persist_message`, then `on_message_persisted`, one helper,
+(append, the log write, then `on_trace_started`, one helper,
 `_append_and_persist_message`, after `_build_conversation_message` builds
 the item's message) runs once per absorbed item, in arrival
 order and each under its own item's trace, then for the owner as usual.
 Steps 5b onward run once, for the owner. The result: every message is its
-own `message_log` row with its own persisted event, all before the model
+own `message_log` row with its own `on_trace_started`, all before the model
 call; `turn_counter` resets once, on the owner, so a burst is one exchange
 for `max_turns`; a burst that arrives mid-tool-cycle is charged to that
 cycle and leaves the pending set alone. A retry (below) copies the owner;
@@ -1480,16 +1482,16 @@ that trace.
    by scheduler notifications would otherwise exhaust it after ten
    responses and have every later tool call suppressed.
 4. Resolves channel config (including `max_turns`)
-5. Appends the inbound message to conversation; fires `persist_message`
-   (broadcast: every implementation runs; `PersistencePlugin`'s rowid is
-   resolved with `resolve_single_result` and stored as `_db_id`)
+5. Appends the inbound message to conversation and, when the persistence
+   plugin is loaded, writes it with `log_message`; the returned rowid is
+   stored as `_db_id`
 5b. **Tool result batching** — if the item is a tool-result notification
     (`role=NOTIFICATION` with `tool_call_id` set), removes the ID from
     `channel.pending_tool_call_ids`. If the set is non-empty after the
     removal, returns immediately (more results still pending). The LLM call
     is deferred until the last result clears the set. User messages can
     interleave during this window — they don't clear the pending set.
-6. Calls `resolve_compaction` (`firstresult=True`): the first non-None
+6. Calls `resolve_agent_compaction` (`firstresult=True`): the first non-None
    return stops the chain, so a default-priority replacement runs before
    the `trylast` `CompactionPlugin`; the return value is not used. A
    `tryfirst` handler may return None, which doesn't stop the chain.
@@ -1497,8 +1499,8 @@ that trace.
    `conv.fit_to_budget(max_context_tokens)` (also when no compaction
    plugin is loaded) and logs one WARNING if it dropped rows, truncated
    the newest row, or the window is still over budget
-7. Calls `before_agent_turn` hook (broadcast), then fires `persist_message`
-   for every row added during the hook that has no row id yet, in window order.
+7. Calls `before_agent_turn` hook (broadcast), then logs every row added
+   during the hook that has no row id yet, in window order.
    The [held-text store](#held-text-and-before_held_compose) is one of the
    hook's implementations: it gathers `before_held_compose` under the
    channel's check allowance and admits what is due, the channel's held text
@@ -1507,7 +1509,7 @@ that trace.
    otherwise the contributions are held for the next turn that can. A retry
    skips this step. (`agent.py` numbers this step 6.)
 8. **`_run_turn`** — calls `run_agent_turn` (single LLM invocation).
-   On exception, calls `resolve_llm_error` (`firstresult=True`; if the hook
+   On exception, calls `resolve_agent_turn_error` (`firstresult=True`; if the hook
    itself raises, the failure is logged at WARNING and the default message
    is used), sends the error message to the channel, and returns `None` to abort
    processing. `LLMPlugin` implements it `trylast`: for an unloaded
@@ -1558,7 +1560,7 @@ that trace.
     whitespace is left unsent as a decline (`UNSENT`, final marker) without
     firing the gate (#355).
 9. Appends the assistant message to conversation (as `UNSENT` after a
-   final veto, else `MESSAGE`); fires `persist_message`. Then sends
+   final veto, else `MESSAGE`) and logs it. Then sends
    `OutboundThinking` for `reasoning_content`, unless the final was vetoed
    (the reasoning goes with it) or `should_send_response(emission="thinking")`
    vetoes it
@@ -1591,7 +1593,7 @@ message as a prefill and rejects it under `enable_thinking`.
 
 The Agent also fires `on_idle` (see [The idle tick](#the-idle-tick-on_idle)).
 
-**`_resolve_display_text`** calls `transform_display_text`
+**`_resolve_display_text`** calls `transform_agent_display_text`
 (`firstresult=True` wrapper chain). If the hook returns a value,
 that value is used; otherwise falls back to `result.text`. When a
 `fallback` is provided and the resolved text is falsy, the fallback is
@@ -1741,7 +1743,7 @@ same state when `final_was_unsent(channel)` (newest assistant row is
 `UNSENT`) is true. A sent final releases only in `send_message`, so each
 final releases once. This runs whether or not any plugin vetoed, so an empty
 final ends the turn too. Web clears its "working" indicator the same way,
-in `send_message`, `on_agent_response` and `on_turn_ended_without_final`,
+in `send_message`, `on_agent_response` and `on_turn_ended` (outcome `nothing`),
 unless a reply is still owed. The rule for plugin authors is in
 [plugin-guide.md](plugin-guide.md#transports-with-per-turn-state).
 
@@ -1956,7 +1958,7 @@ class QueueItem:
 `retry` marks the re-run of a turn whose LLM call could not reach the backend
 (#281). The item's message is already in the window and the log, so the
 retry skips the `turn_counter` reset, the append/persist,
-`on_message_persisted`, tool-result batching, compaction and
+`on_trace_started`, tool-result batching, compaction and
 `before_agent_turn` and goes straight to the LLM call; the
 `max_context_tokens` ceiling (`fit_to_budget`, #308) still runs first.
 
@@ -2363,7 +2365,7 @@ next-newest summary is tried with its own timestamp boundary. Because
 `message_log` is append-only, an older summary plus the rows after it still
 covers the whole conversation, only less compressed. If no summary decodes, the
 query widens to the full non-summary history. Either fallback can return more
-history than the last compaction kept; the `resolve_compaction` pass before each
+history than the last compaction kept; the `resolve_agent_compaction` pass before each
 LLM call can compact it again once it crosses the compaction threshold.
 
 A corrupt ordinary row is skipped the same way, on both the summary-boundary
@@ -2388,20 +2390,25 @@ the row and repair it by hand (#232):
   `message_fts` backfill): see
   [cognition.md](cognition.md#corrupt-message_log-rows).
 
-### persist_message
+### log_message
 
-Implements `persist_message` (broadcast). Called after every `conv.append()`.
-Strips `_message_type` from the message dict before inserting into `message_log`.
+A method, not a hook: `Agent` calls it for each message it appends to a window.
+Strips every `_`-prefixed key, inserts the row into `message_log`, fires
+`on_message_logged` with the stored message and its rowid, and returns the
+rowid. A write that fails is logged at WARNING and returns None, and no hook
+fires.
 
 ### on_compaction
 
 Implements `on_compaction` (broadcast). Called after `replace_with_summary()`.
 Determines the timestamp boundary from the most-recent non-retained row, inserts
 the summary row with `timestamp = boundary - 1e-6`, in one write unit that also
-reads the boundary.
+reads the boundary. After the write it fires `on_message_logged` for the
+summary, with type `summary`.
 
-**Graceful degradation:** without `PersistencePlugin`, `resolve_conversation` returns
-no history and conversation events are not persisted.
+**Graceful degradation:** without `PersistencePlugin` no history loads, nothing
+is logged and the JSONL mirror records nothing; turns still run. Plugins that
+declare `persistence` in `depends_on` have to be disabled with it.
 
 ## JsonlLogPlugin
 
@@ -2413,16 +2420,12 @@ absent, the plugin is a complete no-op — all hookimpls return early.
 When configured, `on_start` resolves the directory relative to
 `_base_dir` and creates it if necessary.
 
-### persist_message
+### on_message_logged
 
-Implements `persist_message` (broadcast). Strips `_message_type`
-from the message dict and writes a JSON line with `ts`, `channel`,
-`type`, and `message` fields to a per-channel `.jsonl` file.
-
-### on_compaction
-
-Implements `on_compaction` (broadcast). Writes the compaction summary as
-a JSON line with `type: "summary"`.
+Implements `on_message_logged`. Writes a JSON line with `ts`, `channel`,
+`type`, and `message` fields to a per-channel `.jsonl` file, for each message
+the conversation log wrote; a compaction summary has `type: "summary"`. With
+`PersistencePlugin` disabled nothing is recorded.
 
 ### File handles
 
@@ -2613,7 +2616,7 @@ advance time without sleeping.
 
 Implements one hook:
 
-- `transform_display_text`: calls `strip_thinking` on the response text
+- `transform_agent_display_text`: calls `strip_thinking` on the response text
   and returns the stripped string.
 
 **Graceful degradation:** without `ThinkingPlugin`, `<think>` blocks
@@ -2621,7 +2624,7 @@ pass through to the channel.
 
 ## CompactionPlugin
 
-`compaction.py` — implements the `resolve_compaction` hook to keep
+`compaction.py` — implements the `resolve_agent_compaction` hook to keep
 conversation history within the configured token budget. Registered as
 the `"compaction"` entry point. Declares `depends_on = {"llm", "fork", "agent"}`.
 Logger name: `corvidae.compaction`.
@@ -2630,7 +2633,7 @@ Logger name: `corvidae.compaction`.
 by `MemoryPlugin` (memory consolidation plus retrieval), and
 per-turn token stats now live in the `usage_log` table.
 
-### resolve_compaction
+### resolve_agent_compaction
 
 **Over-budget fallback.** Compaction can decline (too few rows, failure
 cooldown, too soon, an empty summary) or fail, so after the hook the
@@ -2643,7 +2646,7 @@ fires, and one WARNING names the channel, the rows dropped (with their
 rows don't fit the budget, compaction never runs on that channel and the
 fallback alone keeps it under budget.
 
-Implements the `resolve_compaction` hook (`firstresult=True`) at
+Implements the `resolve_agent_compaction` hook (`firstresult=True`) at
 `trylast`, so it runs only if no earlier implementation (tryfirst or
 default priority) returned non-None first. The caller does not use the return value.
 
@@ -2694,7 +2697,7 @@ default priority) returned non-None first. The caller does not use the return va
    uncapped prefix: the window is over budget when compaction runs. If the fork
    raises a connection-class error (`is_backend_unreachable`), the view call is not
    attempted: it would spend the same wait on a backend that is already
-   down. `_fork_summary` raises `BackendUnreachable`, `resolve_compaction`
+   down. `_fork_summary` raises `BackendUnreachable`, `resolve_agent_compaction`
    records the failure cooldown and returns, and the turn's own retry loop
    waits for the backend (#400, PRD §3.1). If the view call raises or returns
    nothing (logged at WARNING), compaction declines and the over-budget fallback (#308) brings the
@@ -2723,7 +2726,7 @@ The summary LLM call is attributed `stage="compaction"` plus
 `mode="fork"` or, for the view call, `mode="standalone"`.
 
 **Graceful degradation:** without `CompactionPlugin`, the
-`resolve_compaction` hook returns `None` on every turn and compaction
+`resolve_agent_compaction` hook returns `None` on every turn and compaction
 does not run. The conversation history will grow without bound until the
 LLM context window is exceeded.
 
@@ -2779,8 +2782,8 @@ written out); transport errors propagate.
 **The fork plugin's stage records (#469).** Every `ForkPlugin.fork` call logs
 `stage start` at entry and `stage done` when it returns or raises, each
 carrying `stage`, `channel`, `trace_id`, `seq` (a per-call counter on the
-plugin, so a trace that forks several times under one stage — critique's lenses
-do — gives each call its own pair), and — on the done record — `duration_ms`
+plugin, so a trace that forks several times under one stage — a critique run
+that answers tool calls does — gives each call its own pair), and — on the done record — `duration_ms`
 and `ok`. They are the fork plugin's records (logger `corvidae.fork_plugin`), not
 stage plugin ones, so a stage that later refuses (`ForkRefused`) still has a start; the pair is what makes a
 stage's duration derivable from the log without a clock. A stage run
@@ -2797,7 +2800,7 @@ conversation build, and `buffered` is not an outcome any record carries
 (#469 round 4).
 
 **Prefix parity.** `ForkPlugin.fork(channel, instruction, *, stage, cut=None,
-extra_body=None, snapshot=None, max_tool_calls=0, yield_to_caller=None)` renders with exactly what step 7 of the agent loop uses:
+extra_body=None, snapshot=None, continuation=(), offer_tools=False)` makes one model request, rendered with exactly what step 7 of the agent loop uses:
 the rendered
 window's tool schemas (`conv.tool_view.schemas`, per-channel since #149),
 `build_prompt(pending_ids, mid_conversation_system_role)`, and the same
@@ -2826,7 +2829,7 @@ is left alone, because Qwen 3.8/Swift's template renders the effort
 sentence first in the system block: a fork at a different effort would
 miss the cache from its first token.
 On top of that a fork sends `tool_choice: "none"` (tools stay in the
-render; `"auto"` while a fork with `max_tool_calls` has calls left) and the stage's own `extra_body` (`response_format`; consolidation
+render; `"auto"` when its caller passes `offer_tools`) and the stage's own `extra_body` (`response_format`; consolidation
 sends the memory-record schema). A reasoning budget is no longer a fork
 setting: put `reasoning_budget_tokens` in the `extra_body` of the profile the
 stage maps to, and a fork sends none when its profile has none.
@@ -2840,7 +2843,7 @@ body is built to give this order, later entries winning:
 3. The channel's runtime overrides, minus every key the stage profile's
    `extra_body` also sets.
 4. The stage's `extra_body` argument (`response_format`).
-5. `tool_choice: "none"` (`"auto"` while a fork with `max_tool_calls` still has calls left).
+5. `tool_choice: "none"` (`"auto"` when the caller passes `offer_tools`).
 
 So the profile beats `set_settings`: a channel's runtime `max_tokens: 200`
 against a stage profile with `extra_body.max_tokens: 4096` sends 4096. The
@@ -2862,60 +2865,62 @@ channel's main turns.
 **Invariants.** A fork mutates nothing, persists nothing and fires no
 hooks. (A cognition stage that runs a fork may record it afterwards — the fork
 log — but that write belongs to the plugin's recorder, not to `ForkPlugin.fork`; see
-[cognition.md](cognition.md#the-fork-log-1204-1229).) With `max_tool_calls=0` (the default) it never dispatches tools: a
-reply carrying `tool_calls`, or a tool call written out as text
-(`<tool_call>`, a `<function…>` tag, a bare `{"name", "arguments"}`
-object), raises `ForkRefused`.
+[cognition.md](cognition.md#the-fork-log-1204-1229).) A fork is one model
+request and dispatches no tool. A reply carrying `tool_calls` raises
+`ForkRefused` unless its caller passes `offer_tools`; a tool call written out
+as text (`<tool_call>`, a `<function…>` tag, a bare `{"name", "arguments"}`
+object) in a reply with no `tool_calls` raises it either way. No live window or no client for its stage
+raises `ForkUnavailable`.
 
-**Read-only tool calls (#1190).** With `max_tool_calls=N` above 0, a fork
-may call tools whose function declares `reads_only = True`
-(`corvidae.tool.declares_read_only`). It sends the window's tool schemas
-as before, so the prefix still matches, with `tool_choice: "auto"` while
-calls remain. On a reply with tool calls:
+**Read-only tool calls (#1190).** A caller that passes `offer_tools=True`
+gets `tool_choice: "auto"` and the window's tool schemas as before, so the
+prefix still matches. A reply that carries `tool_calls` comes back in
+`ForkResult.message`, unvalidated, for the caller to answer; the caller sends
+the reply and its answers back as `continuation`, which `fork` appends after
+the instruction, and calls `fork` again. Critique's after-the-exchange lens
+run is the only caller that does (`critique.max_tool_calls`), and it makes
+every check below in `_answer_tool_calls`:
 
 1. The whole reply is checked first. A call that is not a dict, whose `id`
-   is not a non-empty string or repeats an id seen earlier in the fork, or
+   is not a non-empty string or repeats an id seen earlier in the run, or
    whose `function` lacks a string `name` and `arguments`, raises
    `ForkRefused`.
-2. Each call, in order, is looked up in the rendered window's tool view and checked
+2. Each call, in order, is looked up in the window copy's tool view and checked
    against the live `disabled_on` list, as the main loop does.
    - A tool that is missing, disabled, or not declared read-only is not run;
      its result is a refusal naming it.
    - Otherwise the call goes through `dispatch_tool_call` with `pm=None`
      and no task queue, so no hook fires: no `transform_tool_result`, and no
      pre-tool-use check.
-   - Every call counts against N, and a call past the cap gets a "limit
+   - Every call counts against the cap, and a call past the cap gets a "limit
      reached" result.
 3. Each result, refusal or not, becomes a tool row carrying a provenance
    record `ItemMetadata(tool=name, untrusted=True)` and is rendered through
    `provenance.frame` with the window's fence key. So it reaches the model
    in the main loop's untrusted fence whatever the tool declares (PRD §3.8
    item 1).
-4. The assistant message and the framed results are appended to the fork's
-   private message list, and the loop repeats. Nothing is persisted, and
-   the window is untouched.
+4. The assistant message and the framed results are appended to the run's
+   `continuation`. Nothing is persisted, and the window is untouched. Every
+   request of the run renders from one `snapshot_window` copy, so a turn that
+   runs in between cannot move the cut.
 
-The request after the Nth call sends `tool_choice: "none"`, and reaching
-the cap logs WARNING `fork tool-call limit reached`. Each call logs INFO
-`fork tool call` with `stage`, `channel`, `trace_id`, `tool` and
-`dispatched`. The loop runs inside the fork's `set_attribution(mode="fork")`
-scope, so every request, and any embedding call a tool makes, is metered
-under the caller's stage. `lease_scope` wraps each request only. The
-`stage start`/`stage done` pair stays one pair per fork, and
-`ForkResult.usage` is the last request's. No live window or
-no client for its stage raises `ForkUnavailable`.
+The request after the cap sends `tool_choice: "none"` (`offer_tools` false),
+and a tool-call reply to it raises `ForkRefused`. Reaching the cap logs
+WARNING `fork tool-call limit reached`. Each call logs INFO `fork tool call`
+with `stage`, `channel`, `trace_id`, `tool` and `dispatched`. Both come from
+critique's logger (`corvidae.critique`). Critique dispatches each reply's
+calls under `mode="fork"` attribution, inside the stage it set for the run, so
+an embedding call a tool makes is metered under critique's stage.
+`lease_scope` wraps each request only. Between requests the
+run waits while a user message waits on the channel and misses if the channel
+compacted.
 
-**Yielding to the caller (#1190).** `ForkPlugin.fork` takes a keyword-only
-`yield_to_caller: Callable[[], Awaitable[None]] | None`, a cooperative yield:
-the loop awaits it after each tool round's results, before the next model
-request, outside `lease_scope`, and continues when it returns. It is never
-awaited before the first request (the render and that request have no await
-between) or after the final reply. If it raises, the exception propagates out
-of `fork` and `stage done` logs `ok=False`: raising abandons the fork. It is a
-caller callback, not a hook, so the fork still fires no hooks (PRD §3.8 item 1).
-Critique's after-the-exchange fork passes one that waits while a user message
-waits on the channel and raises if the channel compacted; nothing else passes
-it.
+Each request is one `fork` call and logs its own `stage start`/`stage done`
+pair under
+`stage=critique`; tool dispatch and the quiet wait are inside no pair.
+`ForkResult.usage` and `latency_ms` cover that one request. The corpus row
+(cognition.md, "The fork log") is built from the run's last result.
+
 Every caller treats any fork exception, or an empty or unparseable reply,
 as a miss: it logs at WARNING and the live-window stage skips, with no
 standalone call (PRD §3.8.5, #320). The exceptions are compaction, whose
@@ -2938,13 +2943,13 @@ Stage names are opaque to core (it never names cognition plugins).
 
 | Stage | Cut | Runs | On a miss |
 |---|---|---|---|
-| `compaction` | dropped prefix | inline in `resolve_compaction` | standalone view call on the same prefix (the `compaction` stage's profile, no tools), then the over-budget fallback (#308); on a connection-class failure the view is skipped and compaction defers to the turn's retry loop (#400) |
+| `compaction` | dropped prefix | inline in `resolve_agent_compaction` | standalone view call on the same prefix (the `compaction` stage's profile, no tools), then the over-budget fallback (#308); on a connection-class failure the view is skipped and compaction defers to the turn's retry loop (#400) |
 | `consolidation` (compaction trigger) | dropped prefix of a copy of the window taken in `before_compaction` (#628) | in a background task `before_compaction` spawns (it returns at once), after waiting for the channel's in-flight turn or idle consolidation task (#621); the task is stashed and the `on_compaction` task, which waits the same way, awaits its record | catch-up in the `on_compaction` task: no stash (range not in `messages[:cut]`, fork failed) or the watermark moved since the fork; the rebuilt view, sent as the `consolidation` stage |
 | `consolidation` (idle trigger) | window up to `range_end` (cut just past it, #622) | in the idle task | range wholly in the live window: skip with a warning, watermark unchanged, retried by a new message, the turn trigger or compaction and not by the next idle firing (#342); no registered channel or window, or a range row not in the window: catch-up (rebuilt view, sent as the `consolidation` stage) |
 | `consolidation` (turn trigger) | window up to `range_end` (cut just past it, #622) | in the task `on_agent_response` spawns, once the new window tokens in `(watermark, range_end]` reach `memory.consolidate_after_tokens`; never attempted with forks off for `consolidation` (silent) | range wholly in the live window: skip with a warning, watermark unchanged, retried on the next turn trigger, until three consecutive failures back the trigger off for the channel (one warning) until the watermark moves or `memory.idle_consolidate_after` passes (#620); no registered channel or window, or a range row not in the window: skip at DEBUG, never catch-up (idle or compaction consolidates it) |
 | `appraisal` (before send) | full window at run time, plus the draft quoted whole in the instruction | inline in `should_send_response`, on a final that is not a decline and has a trace, unless a hold is outstanding on the channel; refuses the draft when peers object, which holds it for one revision | skip with a warning (forks off, originating text unknown, originating rowid out of the window, fork failed or unusable); `on_appraisal_before_send` still fires, with `lenses=None` |
 | `appraisal` (stage 2) | full window at run time | silent TaskQueue task | skip with a warning (forks off, originating rowid left the window or was never persisted, fork failed or unusable) |
-| `critique` (every lens chosen by the critique vector, in one fork) | after the exchange, the window cut at the reply; before send, the whole window | silent TaskQueue task, enqueued once stage 2 lands; before send, the lenses appraisal's draft scores chose (or the fallback draw), in one fork with no tools, run inline in the output gate, and its objections go back to appraisal (or, in the fallback, to critique's own refusal), which hold the draft for one revision (`critique_before_send`) | same as appraisal; a stage-2 miss also skips the lens (no vector, so the sampled draw is the only path); a fork that misses skips every lens in it, one that lacks a lens's key skips that lens alone; if no lens ran, no outcome is recorded beyond `lens_selection` |
+| `critique` (every lens chosen by the critique vector, on one instruction) | after the exchange, the window cut at the reply; before send, the whole window | silent TaskQueue task, enqueued once stage 2 lands; before send, the lenses appraisal's draft scores chose (or the fallback draw), in one fork with no tools, run inline in the output gate, and its objections go back to appraisal (or, in the fallback, to critique's own refusal), which hold the draft for one revision (`critique_before_send`) | same as appraisal; a stage-2 miss also skips the lens (no vector, so the sampled draw is the only path); a run that misses skips every lens in it, one that lacks a lens's key skips that lens alone; if no lens ran, no outcome is recorded beyond `lens_selection` |
 | `critique` (provenance) | prefix ending at the exchange's final reply | silent TaskQueue task | skip with a warning (forks off, no live window, reply not recorded or not in the window, a compaction since the reply, or a failed fork) |
 
 Seeding, imports and the `eval_*` scripts have no live window and always
@@ -2990,7 +2995,7 @@ fork's prefill is just its instruction. Containment for consolidation is
 exact: every `message`-type row in the range must be a `_db_id` in the
 fork's window (summary rows are skipped; a live window's summary has no
 rowid and summaries are never consolidated). Appraisal and the stylistic lenses check
-the originating rowid recorded by their own `on_message_persisted`
+the originating rowid recorded by their own `on_trace_started`
 (critique per lens, right before each fork, since an earlier lens's fork
 is an await during which compaction can drop the exchange), and read the
 window at run time, so a fork after the user has said more still sees the
@@ -3027,7 +3032,7 @@ shows). `ForkPlugin.fork` always sets it, so it is None only when a
 
 **Configuration** (`agent.forks`, validated at startup and on reload by
 `validate_agent_config`; `ForkPlugin` parses it at `on_init` and again on
-`on_config_reload`):
+`on_config_watcher_reloaded`):
 
 ```yaml
 agent:
@@ -3185,7 +3190,7 @@ option for lookups that outgrow a full re-scan).
   It then logs where each stage resolves: `llm stages resolved: ...`
   (`→(none)` for a stage with no profile).
 - `on_stop` — calls `stop()` on all clients.
-- `on_config_reload` — swaps no client. If the reloaded `llm:` section
+- `on_config_watcher_reloaded` — swaps no client. If the reloaded `llm:` section
   parses to something other than what the daemon started with, it logs one
   summary WARNING (ConfigWatcher's per-key restart-only warnings fire too,
   since `LLMPlugin` declares no `reloadable_keys`): `llm config changed; LLM providers, profiles, llm.stages and llm.defaults
@@ -3370,7 +3375,7 @@ setup.
 
 - `on_start` — reads `tools.max_result_chars` from config (default 100,000).
   Falls back to `agent.max_tool_result_chars` with a deprecation warning.
-  Calls `pm.hook.register_tools(tool_registry=collected)` (sync broadcast) to
+  Calls `pm.ahook.on_register_tools(tool_registry=collected)` (broadcast) to
   collect tools from all plugins, then builds a `ToolRegistry`. Tools whose
   name is in `tools.disabled` are dropped from the registry here — the
   single chokepoint every registered tool passes through, so there are no
@@ -3587,10 +3592,10 @@ await pm.ahook.on_notify(
 ```
 
 From there the normal pipeline runs: serial queue, persistence,
-origin-keyed consumers, attribution, and `send`, whose reply on the
+origin-keyed consumers, attribution, and `on_send`, whose reply on the
 row's channel is the unprompted message. A job on a channel no
 transport owns (such as `internal:notes`) reaches the log and persistence
-only, because `TransportPlugin.send` delivers only to the transport that
+only, because `TransportPlugin.on_send` delivers only to the transport that
 owns a channel. The originating notification resets `turn_counter`
 (step 3 of [Message processing](#message-processing)).
 
@@ -3623,7 +3628,7 @@ one interval behind fires once with the prefix; one further behind skips
 ahead without firing. Startup never fires directly; the timer does, once
 it is ready.
 
-**Job sync.** On `on_start` and `on_config_reload`, by `name`. A new name
+**Job sync.** On `on_start` and `on_config_watcher_reloaded`, by `name`. A new name
 is inserted. An existing name updates text, channel, and origin, and
 recomputes `next_fire_at` only when `schedule_spec` changed or the row
 was disabled. A name no longer configured is disabled as
@@ -3719,7 +3724,7 @@ step-by-step and summarize results on completion.
 ## McpClientPlugin
 
 `mcp_client.py` — connects to external MCP servers during `on_start`, caches
-their tool lists, and exposes them to the agent loop via `register_tools`.
+their tool lists, and exposes them to the agent loop via `on_register_tools`.
 
 ### Lifecycle
 
@@ -3737,8 +3742,8 @@ their tool lists, and exposes them to the agent loop via `register_tools`.
   broadcast returns, so `Agent.on_start`, which `Runtime` runs after the
   broadcast, sees them. A failed rebuild logs a WARNING naming the servers
   and does not abort startup.
-- `register_tools` — extends `tool_registry` with the cached `Tool` instances
-  (sync). It runs on every `rebuild_registry`: the tools plugin's own build
+- `on_register_tools` — extends `tool_registry` with the cached `Tool`
+  instances. It runs on every `rebuild_registry`: the tools plugin's own build
   in `on_start` (possibly before any server has connected, which gives an
   empty list), the rebuild at the end of this plugin's `on_start`, and the
   rebuild after a retry reconnects a server.
@@ -4019,7 +4024,7 @@ Every transport (CLI, IRC, Signal, Discord, Zulip, web, ACP) subclasses
 `TransportPlugin` (`hooks.py`) and sets `transport` to the name its
 channel ids start with. A chat transport also sets
 `conversational = True` (IRC, Discord, Signal and Zulip do; the default is False),
-which a `transform_system_prompt` wrapper can read to tailor the prompt to chats. The base class implements the outbound `send`
+which a `transform_system_prompt` wrapper can read to tailor the prompt to chats. The base class implements the outbound `on_send`
 hook once: it drops events for channels the transport does not own
 (`owns(channel)`, by default `channel.matches_transport(self.transport)`;
 `WebPlugin` narrows it to also require that it is enabled), then
@@ -4277,7 +4282,7 @@ envelope whose send timestamp is more than five minutes old gets a
 `[sent YYYY-MM-DD HH:MM UTC]` prefix prepended, so backlog delivered after
 a reconnect reads as backlog rather than as current.
 
-**Outbound files.** `register_tools` offers `send_signal_attachment` when a
+**Outbound files.** `on_register_tools` offers `send_signal_attachment` when a
 `signal:` block is present. It takes a `signal:<aci>` channel the registry
 knows, a path, an optional caption and an optional `voice_note` flag, and
 sends one `send` RPC with the file as a data URI (`data:<type>;filename=<name>;base64,<payload>`; the type is
@@ -4369,13 +4374,13 @@ monitored.
   WARNING rather than holding the inbound processor or the reply path
   (#413). The bound covers typing and receipts only: `send` is not bounded
   this way, because a send that times out may have been delivered.
-- *Read receipt.* Sent from `on_message_persisted` — processing start —
+- *Read receipt.* Sent from `on_trace_started` — processing start —
   not on arrival. A message can sit queued behind contended local
   inference, and a "read" marker followed by a long silence is worse than
   no marker. Envelope timestamps are held per channel keyed by trace
   id and popped by that id when the matching turn starts, so a vetoed or
   dropped message cannot shift a later receipt onto the wrong timestamp.
-  `on_message_persisted` also fires for notification-originated turns,
+  `on_trace_started` also fires for notification-originated turns,
   whose ids were never recorded, so those are a no-op. An admitted message
   whose turn dies before persistence (conversation init raised, the item
   was dropped) would otherwise keep its entry and its typing slot until some
@@ -4437,7 +4442,7 @@ Neither is an allowlist: there is no cross-channel allowlist in corvidae, by
 PRD decision (the decision table's "No cross-channel allowlist and no memory
 compartments").
 
-**Reaction tools.** `register_tools` also offers `signal_react(emoji)` and
+**Reaction tools.** `on_register_tools` also offers `signal_react(emoji)` and
 `signal_unreact(emoji)` under the same `signal:` guard as the attachment tool.
 Neither takes a message or a channel: the target is always the message that
 started the current turn, and the model cannot aim them anywhere else.
@@ -4646,7 +4651,7 @@ have registered it had someone typed in the thread first. A permission refusal
 is reported as the permission Discord wanted (Create Public Threads), not as an
 SDK exception.
 
-**Reactions.** `register_tools` offers `discord_react(emoji)` and
+**Reactions.** `on_register_tools` offers `discord_react(emoji)` and
 `discord_unreact(emoji)` next to the other Discord tools (only when a token is
 set). Neither takes a message id or a channel: the target is the message that
 started the current turn. Data flow: `_handle_message` mints the trace id and,
@@ -4945,7 +4950,7 @@ the entry and passed to `on_message`, plus an `admitted` flag. The admitted
 and rejected hooks find their entry by that id, with no ambient state:
 admission sets `admitted`, rejection removes the entry (and the `rejected`
 frame carries its display id, so the right item is marked even when two
-tabs send the same text), and `on_message_persisted` removes the entry.
+tabs send the same text), and `on_trace_started` removes the entry.
 A hook carrying an id no entry holds changes nothing (a rejection reports a
 null id). Admission and rejection fire before `on_message` returns, so the
 send handler's `finally` removes any entry still un-admitted: dropped,
@@ -4954,7 +4959,7 @@ raised or cancelled. Removal is idempotent.
 **Working indicator.** On at admission. Off when a turn on the channel ends
 with nothing more owed: after the final's `send_message` frame, on
 `on_agent_response` for a final a gate kept from sending, and on
-`on_turn_ended_without_final`. A reply is still owed while an admitted
+`on_turn_ended` with outcome `nothing`. A reply is still owed while an admitted
 message is not yet persisted (a later turn answers it) or tool calls are
 pending; the turn that answers them re-checks. Web never reads the Agent's
 queues, so a queued notification that is not a tool result (a scheduler
@@ -5146,7 +5151,7 @@ Known limitations:
 - a turn that ends in an exception without a `send_message` leaves the
   indicator on until the channel's next `send_message`;
 - an exception in the agent after dequeue but before step 4c
-  (`on_message_persisted`) leaves that message's entry until restart: the
+  (`on_trace_started`) leaves that message's entry until restart: the
   indicator stays on and the message keeps appearing at the end of
   history. That path is logged at ERROR, and such a channel gets no
   replies at all;
@@ -5205,7 +5210,7 @@ identity, because trims fire no hook:
 | head trim, compaction (`replace_with_summary`), newest-row truncation | resync |
 | system prompt or tool view changed (late prompt refresh) | resync |
 
-**Live events.** `send` runs for every channel; while the panel is serving
+**Live events.** `on_send` runs for every channel; while the panel is serving
 it buffers thinking, progress and tool-status events per channel, each with
 a global sequence number. The buffer is stamped with the window's mark, the
 row count and a digest of row 0, when its first event arrives. `/poll`
@@ -5419,7 +5424,7 @@ A critique lens is `Lens(name, fork_prompt, appraisal_question, wakes=False, bef
 the earlier thresholds, reply patterns and sample rate: critique no longer
 decides from rules a lens carries. The appraisal fork scores each
 offered lens's `appraisal_question` and "none"; every lens whose share beats "none"'s runs and "none"
-wins ties; the lenses at a point share one fork (cognition.md, "How a lens is chosen"). Lenses are scored at two
+wins ties; the lenses at a point share one instruction and reply (cognition.md, "How a lens is chosen"). Lenses are scored at two
 points: after the exchange (stage 2) and, for a lens with
 `before_send=True` (default `False`; the built-ins except retention are
 always offered), on a final draft before it is sent. `wakes=True` makes the
@@ -5815,7 +5820,7 @@ WARNING for an impl of a hook owned by an absent optional dependency.
 ### Current dependency graph
 
 ```
-Agent               → "registry", "llm", "tools", "clock"
+Agent               → "registry", "llm", "tools", "clock"; optional "config_watcher", "persistence"
 HeldContext         → "registry", "spill", "clock"; optional "agent"
 NotificationSpill   → "clock", "tools"; optional "agent", "persistence"  (kernel object, registered as "spill")
 ShellToolPlugin     → (none)
@@ -5829,12 +5834,12 @@ AcpPlugin           → "registry"    (ChannelRegistry)
 SubagentPlugin      → "llm", "tools", "task"
 ForkToolPlugin      → "llm", "tools", "agent", "task"
 McpClientPlugin     → "clock"       (background reconnect loop)
-ForkPlugin          → "agent", "llm", "tools", "registry"
+ForkPlugin          → "agent", "llm", "registry"
 CompactionPlugin    → "llm", "fork", "agent"
 ThinkingPlugin      → (none)
 MemoryPlugin        → "persistence", "llm", "clock", "trace", "registry", "fork"; optional "heartbeat", "held"  (cognition extra)
 MemoryToolsPlugin   → "memory"      (MemoryPlugin)                                (cognition extra)
-CritiquePlugin      → "task", "llm", "trace", "held", "persistence", "fork", "agent"  (cognition extra)
+CritiquePlugin      → "task", "llm", "trace", "held", "persistence", "fork", "agent", "tools"  (cognition extra)
 TracePlugin         → none; optional "outcome_log" (startup warning only)          (cognition extra)
 OutcomeLogPlugin    → "persistence", "trace"                                      (cognition extra)
 AppraisalPlugin     → "persistence", "trace", "task", "held", "fork"  (cognition extra)
@@ -5860,7 +5865,7 @@ stops at startup, naming the dependent and `fork`. With forks off
 
 Transport plugins use `get_dependency(pm, "registry", ChannelRegistry)` in
 `on_start` to retrieve the shared `ChannelRegistry`. `ForkPlugin` does the same
-for `agent`, `llm`, `tools` and `registry`, and its callers for `fork`. `SubagentPlugin` calls
+for `agent`, `llm` and `registry`, and its callers for `fork`. `SubagentPlugin` calls
 `get_dependency(pm, "tools", ToolCollectionPlugin)` and
 `get_dependency(pm, "llm", LLMPlugin)` at tool-call time inside `_launch`.
 
@@ -5879,7 +5884,7 @@ corvidae/
 ├── context.py            # ContextWindow, MessageType, DEFAULT_CHARS_PER_TOKEN
 ├── checks.py             # gather(), the one deadline gather (before-effect checks, before_held_compose)
 ├── held.py               # HeldContext (the held-text store), HeldSpec, Contribution, HeldBatch, BatchPlan
-├── jsonl_log.py          # JsonlLogPlugin (persist_message, on_compaction)
+├── jsonl_log.py          # JsonlLogPlugin (on_message_logged)
 ├── logging.py            # StructuredFormatter, configure_logging()
 ├── agent.py              # Agent (single-turn dispatch)
 ├── persistence.py        # PersistencePlugin (DB lifecycle, conversation init)

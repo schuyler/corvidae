@@ -120,7 +120,7 @@ async def _warm_env(
     clock = install_kernel_clock(pm)
     db = await aiosqlite.connect(":memory:")
     await init_db(db)
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db = db
     pm.register(persistence, name="persistence")
 
@@ -466,7 +466,7 @@ async def test_warm_skips_when_tool_view_stale():
 
 async def test_max_attempts_reloads_live():
     async with _warm_env() as env:
-        await env["plugin"].on_config_reload({"cache_warm": {"max_attempts": 7}})
+        await env["plugin"].on_config_watcher_reloaded({"cache_warm": {"max_attempts": 7}})
         assert env["plugin"]._max_attempts == 7
 
 

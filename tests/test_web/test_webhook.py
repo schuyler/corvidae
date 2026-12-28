@@ -324,6 +324,7 @@ async def test_subscriber_notifies_agent(start):
     async def capture(item) -> None:
         items.append(item)
     agent._process_queue_item = capture
+    agent._mark_started()
 
     async def forward(delivery) -> None:
         await agent.pm.ahook.on_notify(

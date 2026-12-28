@@ -115,6 +115,7 @@ class GatePlugin(CorvidaePlugin):
 
     # The trace protocol plugin owns the hooks gates fires (#1179).
     depends_on = frozenset({"trace"})
+    optional_depends_on = frozenset({"config_watcher"})
 
     def __init__(self, pm=None) -> None:
         if pm is not None:
@@ -143,7 +144,7 @@ class GatePlugin(CorvidaePlugin):
         warn_removed_keys(config, _REMOVED_KEYS)
 
     @hookimpl
-    async def on_config_reload(self, config: dict) -> None:
+    async def on_config_watcher_reloaded(self, config: dict) -> None:
         # Tunables resolve at decision time; swapping the reference is all
         # reload needs, apart from reporting a removed key it brings back.
         self.config = config
@@ -156,7 +157,7 @@ class GatePlugin(CorvidaePlugin):
             await asyncio.gather(*set(self._record_tasks), return_exceptions=True)
 
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
+    async def on_register_tools(self, tool_registry: list) -> None:
         """Offer speak_up whatever gate.send.quiet_origins holds.
 
         Tools are collected once at startup while the quiet list is re-read

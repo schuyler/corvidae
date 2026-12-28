@@ -104,7 +104,7 @@ one is a bug even if its tests pass.
 
 3. **Background cognition avoids blocking the main turn.** The point is
    interactivity. The agent loop is single-turn dispatch: one LLM call per
-   queue item, tool calls as tasks, results re-entering as notifications.
+   queue item, tool calls running outside the turn, results re-entering as notifications.
    Appraisal and critique after the exchange, consolidation, and retention
    run opportunistically as silent tasks or plugin-owned tasks, and shape
    the *next* turn.
@@ -241,7 +241,7 @@ one is a bug even if its tests pass.
     interleaved messages, or a period of silence is proven in the harness,
     not in pytest. Shakedown sessions discover; probes claim.
 
-13. **The agent lives between messages.** The kernel turns three things
+13. **The agent lives between messages.** The kernel and the loop turn three things
     into events: what arrives, what finishes, and time passing. Plugins
     decide what each means. There are two kinds of time-driven work. Upkeep
     (consolidation, retention, scans) never starts a turn, though it may
@@ -336,7 +336,7 @@ one is a bug even if its tests pass.
     deployment choice rather than an architectural one. The operator
     declares how many warm heads each provider has; work runs under leases
     on them, and contexts switch at call boundaries chosen to keep prefixes
-    warm, not call by call (§3.13). The kernel's default order keeps a
+    warm, not call by call (§3.13). The `llm` plugin's default order keeps a
     prefix warm while no other queue wants its head and is only
     best-effort under contention; choosing switch points that suit a
     backend's cache is a scheduler plugin's job (§3.13.7). Principles 2,
@@ -355,8 +355,7 @@ contract does not say. The other items are requirements the contract does not
 cover.
 
 1. Kernel contract, "The queue" 1 and "The loop" 12. Queues are visible to other plugins by reference.
-2. Kernel contract, "The loop" 1 and 2. Each tool call becomes a task on the shared
-   task queue; the exchange's next LLM call waits until the last result of a batch clears
+2. Kernel contract, "The loop" 1 and 2. The exchange's next LLM call waits until the last result of a batch clears
    the channel's pending set. The task queue has configurable concurrency and
    a bounded completed-result buffer.
 3. The turn limit is a per-exchange budget. The counter resets on any item
@@ -367,13 +366,15 @@ cover.
    charged to the budget of the chain that woke it, never given a fresh
    one.
 4. Kernel contract, "The loop" 7. An opaque set of plugin annotations rides with
-   the trace id on every hook, every task, every completion notification, and
-   every per-call usage record. The annotations belong to the plugins: their
+   the trace id on every hook and every per-call usage record; a background
+   agent's report carries the launching turn's annotations and starts a new
+   trace. The annotations belong to the plugins: their
    conventions (the origin among them) are theirs, and core never stamps
-   meaning into them. What the kernel certifies goes in the item's
-   kernel metadata instead: kind, origin scope, cause, sender, and whether
-   the message addressed the agent. Only kernel code sets that metadata,
-   from what it observes itself; it is never a hook argument, never changes once set, and persists with
+   meaning into them. What the loop certifies goes in the item's
+   metadata instead: kind, origin scope, cause, sender, and whether
+   the message addressed the agent. Only the loop sets that metadata,
+   from what it observes itself and from the values a plugin answers the
+   loop's offer with (`on_agent_notify_received`); it is never a hook argument, never changes once set, and persists with
    the message. An empty id is refused as a missing one is.
 5. Kernel contract, "The queue" 2, `on_message_admitted` and
    `on_message_rejected` in "Hook dispatch", and `on_trace_started` in "The
@@ -395,7 +396,7 @@ cover.
     completion; one that raises an `Exception` is logged at WARNING and
     contributes nothing to the values returned; a `BaseException` propagates
     once the rest have finished. A wrapper implementation on an observer hook
-    other than the initialization and start hooks fails startup. A test holds the kernel's own hooks to the naming rule. A
+    other than the initialization and start hooks fails startup. A test holds the hooks `AgentSpec` declares to the naming rule. A
     hook only one plugin calls carries the owner's plugin name right after its
     semantic prefix and has exactly one owner. Startup checks all of this and
     fails naming the hook, the plugin and the fix.
@@ -420,15 +421,16 @@ cover.
     plugin, logged at ERROR, not fatal; a misconfigured replacement stops
     startup. A misspelled entry in the disabled-plugins list shows up in
     the startup log as blocked-but-still-loaded.
-15. The kernel provides a clock: plugins can have work run after time
+15. The `clock` plugin provides a clock: plugins can have work run after time
     passes, with no inbound traffic. The scheduler (§3.9) uses it.
 16. A channel is idle when it has had no inbound item (a message or a
-    notification; scheduler firings and task completions count) and has no
-    queued or in-flight work; the system is idle when every channel is. A
+    notification; scheduler firings and task completions count) and its queue
+    has no item queued or in flight; the system is idle when every channel is. A
     plugin can act on a channel, or the system, having been idle for a
     period the plugin chooses, and keeps getting that signal at a bounded
-    rate through sustained quiet. The signal never fires for a channel with
-    work queued or in flight. No plugin needs another component's queues to
+    rate through sustained quiet. The signal is one for the whole system: it
+    never fires while a channel's queue has an item queued or in flight, and
+    a tool call or background task still running does not hold it off. No plugin needs another component's queues to
     learn that a channel is idle. A plugin may give its idle work a latency
     bound: the quiet the work needs shrinks the longer it has waited, so it
     runs no later than the bound whatever the traffic (principle 13).
@@ -462,7 +464,7 @@ cover.
     stops a run of coalescing messages and keeps its place, as a tool result
     or a notification does. A coalesced burst is one exchange for the turn
     limit (item 3). Batching before the queue is allowed: a
-    producer may merge a burst into one notification, and the kernel holds
+    producer may merge a burst into one notification, and the `held` plugin holds
     notification payloads outside the queue and admits them per channel and
     origin at the turn their one stub triggers (item 22).
 20. Internal work that is about to start (a task, a fork, a note or other
@@ -471,7 +473,7 @@ cover.
     emissions are. A refusal returns to whatever tried to start the work
     as a result naming the limit and the remedy, and is logged at
     warning. The result of work already started is never offered. The
-    kernel gives no verdict of its own, and lets plugins read how much
+    offer carries no verdict of its own, and the loop and the `task` plugin let plugins read how much
     accepted work is waiting.
 21. Plugins act on a turn at three points. Before compose, before the
     model call, a plugin may contribute context for the turn; there is
@@ -489,7 +491,7 @@ cover.
     allowance has run out is not discarded for being late: it
     reaches the channel at its next turn as framed CONTEXT (item 22) and
     wakes no turn, and the miss is recorded, naming the point.
-22. The kernel holds text bound for a channel's window until a turn
+22. The `held` plugin holds text bound for a channel's window until a turn
     admits it at the tail (principle 2): contributions to a turn and late
     answers (item 21), non-tool-call notification payloads, and anything else a
     plugin offers for that turn. A notification payload is held outside
@@ -498,13 +500,13 @@ cover.
     stub; a held payload leaves the queue at admission, and the pending
     flag clears when a drain is attempted. A payload can instead be held
     without a stub; it is admitted at the channel's next turn, whatever
-    that turn's origin, and wakes nothing. The kernel appends and persists
-    what it admits as one CONTEXT row, which carries its row id, and frames
+    that turn's origin, and wakes nothing. The `held` plugin appends
+    what it admits as one CONTEXT row, which the loop persists and which carries its row id, and frames
     it as data, not instructions, labelled with where it came from, in one
     form whoever offered it (principle 9). Which held entries are
     admitted, and in what order, is an admission policy plugin's choice
     (§3.7 Funnel); with none loaded, every entry is admitted as offered.
-    The kernel never expires held text; a policy plugin may.
+    The `held` plugin never expires held text; a policy plugin may.
 
 ### 3.2 Transports
 
@@ -697,23 +699,26 @@ Discord transports are in the README of each one's package under
     in it can imitate a header, a role or a control token, and the fence is
     derived from the stored row, so a reload renders the same prompt.
     Sanitizing happens only when the prompt is built; the stored row and
-    the log keep what arrived. The framing is the kernel's, in one place,
+    the log keep what arrived. The framing is the loop's, in one place,
     so no transport can frame it differently: plugins extend the header
     only by static declaration (which annotation keys the model may see,
-    which tools return untrusted output), and the kernel owns the format,
+    which tools return untrusted output) and by the values a plugin answers
+    the loop's offer with (`on_agent_notify_received`: the cut's numbers, the
+    spill path, the page size, a read-back's source), which the loop cleans
+    and prints, and the loop owns the format,
     the fence and the sanitizing floor, so no plugin can weaken them.
     A notification too long to show inline is cut by the plugin that
-    sends it, and the full text is spilled to a file through one kernel
-    service, so every plugin cuts the same way. The header, not the
+    sends it, and the full text is spilled to a file through one
+    service, the `spill` plugin, so every plugin cuts the same way. The header, not the
     payload, says the item was cut: how much is shown, the full length in
     characters, and, where the channel's tool set can read the file, the
     spill file's path, which the agent reads on demand. Which tools can
-    read spill files is a tool plugin's static declaration; the kernel
-    names none. The marker is the kernel's and is derived from the stored
+    read spill files is a tool plugin's static declaration; `spill`
+    names none. The marker is the loop's and is derived from the stored
     row like the rest of the header. Content read back from a spill file
     through a tool declared to return untrusted output is fenced like any
     other such result. A tool result over the operator-set size limit is
-    cut by the kernel and spilled through the same service, with the same
+    cut by the `spill` plugin and spilled through the same service, with the same
     header (§3.5.4).
 
 ### 3.4 Persistence
@@ -807,12 +812,12 @@ Discord transports are in the README of each one's package under
    so dependents do not run.
 4. A tool result over the operator-set result limit is cut to its
    first that many characters, and its full text is spilled
-   through the same kernel service as notifications (§3.3.11, §3.4.9):
+   through the same `spill` plugin as notifications (§3.3.11, §3.4.9):
    the header, derived from the stored row, says how much is shown, the
    full length, and, where the channel's tool set can read spill files,
    the file's path. A subagent's loop stores no rows, so there the same
    words head the result as plain text. Results from
-   tools that return untrusted output are fenced as data by the kernel
+   tools that return untrusted output are fenced as data by the loop
    (§3.3.11); a tool plugin declares which of its tools those are. The
    declaration is an attribute of the registered tool, as it stood when
    the call was dispatched, recorded in the result row's provenance, so a
@@ -938,7 +943,7 @@ Discord transports are in the README of each one's package under
     refusal wins. A refused call does not run, and its result to the
     model is the refusal, naming the tool, the reason and what to do
     next, so the turn continues (§3.1.9). Every dispatched call is
-    offered, a subagent's included; a fork's read-only calls are not
+    offered, a subagent's included; the read-only calls critique makes for a fork are not
     (§3.8). An implementation that raises is
     logged at warning and counts as no refusal, since one component's
     failure must not stop the agent acting (principle 5); a plugin that must refuse
@@ -1094,7 +1099,7 @@ only as text the kernel holds, admits and frames (§3.1.22).
    verbatim replay of a channel's message range. Neither changes access
    statistics; both return their output fenced as untrusted.
 
-**Funnel.** The admission policy for the CONTEXT the kernel holds
+**Funnel.** The admission policy for the CONTEXT the `held` plugin holds
 (§3.1.22): dedupe against CONTEXT already in the window, on the entry's key when its source
 gives one (matched against that source's CONTEXT; memory gives its record
 id), else on its text; per-source token budgets
@@ -1146,8 +1151,8 @@ deciding only what to newly append and in what order.
    is less than every reply. A lens is added without
    changing critique; it declares its appraisal questions, and the
    questions are operator-configurable. Every lens judges the exchange as
-   the agent saw it (§3.8). After the exchange, a critique fork may search
-   with read-only tools (§3.8): at most an operator-set number of calls,
+   the agent saw it (§3.8). After the exchange, critique may search
+   with read-only tools for its fork (§3.8): at most an operator-set number of calls,
    few by default, and none while a message waits on its channel. Before
    the reply is sent it makes none.
 2. The provenance check runs on any claim about the past, independent of
@@ -1204,7 +1209,7 @@ deciding only what to newly append and in what order.
    final-text result, or the max-turns branch). A veto stores the row as
    withheld: transports never see it, history
    replay included; the window always does, including across restarts,
-   with a core-appended marker so the model does not
+   with a loop-appended marker so the model does not
    cite unsent statements as said. The max-turns branch strips
    `tool_calls` from both the row and the window copy regardless.
 3. Per-emission firings at the progress, thinking, and error-fallback
@@ -1313,7 +1318,7 @@ records carry no trust tag and nothing is quarantined. The most intimate
 write-side channel is the agent's own consolidation path: a prior
 instance's note re-enters with the authority of an internal voice. `self`
 facts need no gate of their own: they are memory-tier data, re-entering
-only through the kernel's framing of held text, and trust inheritance plus the
+only through the `held` plugin's framing of held text, and trust inheritance plus the
 provenance-gate exclusion already answer a poisoned one. The self-model
 below is the exception, because it is the one agent-authored write outside
 that framing. Epistemic framing at consolidation plus the append-only log, reachable
@@ -1344,14 +1349,14 @@ and consumes nearly all of it subcortically: admitted memory lines carry
 their own relevance band, but the aggregate retrieval profile, the
 entropy summary, and window fill reach the model only
 through the interoception line. The interoception line is one compact
-CONTEXT line per turn, held and admitted by the kernel (§3.1.22), exposing that state so the agent can
+CONTEXT line per turn, held and admitted by the `held` plugin (§3.1.22), exposing that state so the agent can
 perceive and narrate its own condition instead of confabulating it: a few
 tokens, never load-bearing, absent signals degrade to an absent line, and
 its eval is whether self-reports become accurate against the outcome log,
 which records window fill. The self-model is a compact block compiled from
 `self` facts into the stable prompt region, refreshed rarely (a legitimate,
 infrequent cache break, the same argument as the skills index). Because the
-stable region is the one prompt position the kernel's data framing of held text does not
+stable region is the one prompt position the `held` plugin's data framing of held text does not
 reach, the compile reads only `self` facts whose inherited trust meets a
 configured floor, and each refresh notifies the operator with the diff of
 the block: a review after the fact, not an approval before it. The
@@ -1400,12 +1405,12 @@ design, not requirement. The requirements are outcomes:
 
 1. A fork can't act, so the window and the log change only through main
    turns (principles 2 and 4). It changes no stored state and fires
-   no hooks of its own. The only calls it may make are to tools their
+   no hooks of its own. The only calls made on its behalf are to tools their
    plugin declares read-only: tools that change no stored state,
    access statistics included, and send nothing anywhere but the
    operator's configured model providers. No tool is read-only unless its
    plugin says so. Such a call is not offered for refusal (§3.5.12), and
-   its result reaches the fork framed as data, whatever the tool declares
+   its result reaches the next fork framed as data, whatever the tool declares
    (principle 9). A call to any other tool is never run, and a reply
    carrying a tool call where none is allowed, structured or written out
    as text, is refused.
@@ -1463,7 +1468,7 @@ design, not requirement. The requirements are outcomes:
    target channel id, text, origin (always reminder), creator (config or
    tool), enabled flag and a durable disabled reason. There is no firing
    log; a firing is a persisted conversation row.
-2. Each row fires at its due time, using the kernel clock (§3.1.15), and
+2. Each row fires at its due time, using the clock (§3.1.15), and
    only after the database is open and the Agent has started. A due row's channel
    is resolved first. If the owning transport declines (§3.2.7), the row
    stays due and is retried. Then the row is advanced or disabled before
@@ -1475,7 +1480,7 @@ design, not requirement. The requirements are outcomes:
    the whole pipeline then runs. A firing on a channel no transport owns is delivered by no
    transport; it reaches a person by speaking on another channel
    (§3.5.9), like any turn.
-4. The scheduler supplies a firing's origin and the kernel renders its
+4. The scheduler supplies a firing's origin and renders its
    frame (§3.3.11): reminder text as data with its quote marks
    neutralized, an operator job as the operator's. A late firing's frame
    says how overdue it was.
@@ -1496,7 +1501,7 @@ design, not requirement. The requirements are outcomes:
    cancel config jobs. A floor on how often a reminder the
    agent sets may recur is a restriction the operator can apply
    (principle 15).
-8. Retention runs on the kernel clock (§3.1.15, §3.7 Memory 6) and does
+8. Retention runs on the clock (§3.1.15, §3.7 Memory 6) and does
    not depend on the scheduler.
 
 ### 3.10 Observability
@@ -1686,7 +1691,7 @@ requirements until decided.
    heads.
    A queue (a channel's serial queue, a subagent's run, or a plugin's own
    stream of upkeep such as consolidation) takes a lease when it has work
-   and a head is free. Under the kernel's default order (item 7) it keeps
+   and a head is free. Under the `llm` plugin's default order (item 7) it keeps
    the lease across calls, idle included, while no other queue waits for
    a head, and gives it up at its next call boundary when one does
    (item 5), when it yields of its own accord, or when it is stopped
@@ -1702,7 +1707,7 @@ requirements until decided.
 4. A fork runs under the lease that holds its prefix. Exchange-scoped
    background work (appraisal, critique) forks the conversation
    (§3.8), so it runs under the lease of the queue whose head holds that
-   prefix. Under the kernel's default order (item 7) a fork's calls keep
+   prefix. Under the `llm` plugin's default order (item 7) a fork's calls keep
    that head as any of its queue's calls do: while no other queue waits.
    A head is never taken mid-call, so a fork already running finishes,
    and one not yet started when its queue gives up the head waits as the
@@ -1735,7 +1740,7 @@ requirements until decided.
    lease holder yields at its next call boundary when a waiting queue's
    work reaches its latency bound, and the head goes to that queue. A holder may also yield of its own accord at any
    call boundary (consolidation between chunks, for example), and it goes
-   to the end of the line. Under the kernel's default order every call
+   to the end of the line. Under the `llm` plugin's default order every call
    boundary is a yield point: a holder with no call in flight on a
    provider, whether it is waiting on a tool result, between items or
    idle, gives up its head there as soon as another queue is waiting for
@@ -1749,7 +1754,7 @@ requirements until decided.
    waiting, background work included: background work runs beside a main
    turn rather than yielding to it. Principle 3's yield applies only when
    every head is leased.
-7. The kernel provides the mechanism (leases, stop and resume, and the
+7. The `llm` plugin provides the mechanism (leases, stop and resume, and the
    view of item 8) and ships a default order on it: FIFO grants, keep a
    head while no other queue waits for one, and give it up at a call
    boundary to one that does (item 5). Under that order a head is held
@@ -1774,10 +1779,10 @@ requirements until decided.
    lapses at its deadline. A pause
    never needs a turn to undo it, so the agent cannot pause itself into a
    state no turn can leave, and the operator can resume any channel
-   without going through a channel's queue. The kernel's own lease
+   without going through a channel's queue. The `llm` plugin's own lease
    decisions never call a model, like the inbound gate (principle 3); a
    replacement that calls one draws on a provider like any other call.
-8. Policy decides from a view the kernel keeps current without calling a
+8. Policy decides from a view the `llm` plugin keeps current without calling a
    model. Per queue: depth, the kinds and ages of waiting items, latency
    class, whether it holds a lease, and how long the channel has been idle
    (§3.1.16). Per provider: declared heads, which queues hold leases, and the
@@ -1807,7 +1812,7 @@ record that holds the reasoning.
 | Decision | Where |
 |---|---|
 | apluggy entry points, not a hand-written registration order; `depends_on` validated at startup | principle 1; §3.1.13 |
-| Depend downward by type, sideways by hook: a plugin holds a reference only to a kernel plugin, named in its `depends_on` and resolved with `get_dependency`, and reaches any other plugin through hooks; it fires only hooks in `AgentSpec` or hooks whose owner it names in `depends_on` | principle 1; `docs/plugin-guide.md` "Plugin boundaries"; #1178; owner, 2026-11-22 |
+| Depend downward by type, sideways by hook: a plugin holds a reference only to a plugin under `corvidae/`, named in its `depends_on` and resolved with `get_dependency`, and reaches any other plugin through hooks; it fires only hooks in `AgentSpec` or hooks whose owner it names in `depends_on` | principle 1; `docs/plugin-guide.md` "Plugin boundaries"; #1178; owner, 2026-11-22 |
 | The outcome log keeps every record reported about a trace, never overwriting one, instead of one row per trace merged in place; reporters reach it through an event any plugin may hear, and a disabled outcome log is reported at startup | §3.7 Outcome log; #1179; owner, 2026-11-23 |
 | Plugins write the kernel database only through the kernel's write route, as short synchronous units under a deadline; one that wants its own write connection opens its own file. A stalled unit is rolled back and its owner logged, so one plugin cannot stop persistence by holding the write lock | §3.4.1; #1211; owner, 2026-11-26 |
 | A bundled plugin is replaced by naming an installed entry point that subclasses it in `plugins.replace`, never by an import path; a replacement that fails to load falls back loudly to the bundled plugin | principle 1; §3.1.14; #1107, operator, 2026-11-20 |
@@ -1826,12 +1831,11 @@ record that holds the reasoning.
 | The agent behaves the same whatever language a message is written in: nothing decides by matching one language's words or assuming one script's conventions | #1185; #1186; owner, 2026-11-22 |
 | Core mints the exchange key | §3.7 Appraisal 1–2 |
 | Origin is stamped and propagated, never inferred. Critique eligibility does not depend on origin: every main-loop turn is judged, and the recursion brake is delivery (objections on a `critique`-origin turn wake nothing) | §3.1.4; §3.7 Critique 3–4; #1031; owner, 2026-11-17 |
-| Two grades on a queue item: kernel-certified `metadata`, never a hook argument, and plugin-owned `annotations`; non-human items (and a person's message whose transport supplies a name or addressing) get a code-built header, and outside payloads a fence derived from the stored row; foreign-origin items are framed, never withheld (no silence default) | §3.1.4; §3.3.11; #555 |
-| Silent tasks require no `tool_call_id` | principle 3; §3.1.22 |
+| Two grades on a queue item: loop-set `metadata`, never a hook argument, and plugin-owned `annotations`; non-human items (and a person's message whose transport supplies a name or addressing) get a code-built header, and outside payloads a fence derived from the stored row; foreign-origin items are framed, never withheld (no silence default) | §3.1.4; §3.3.11; #555 |
 | Persona may tune its own gates; `immutable_settings` is the valve | operator directive 2, 2026-07-06 |
 | Self-modification is a design goal: every restriction on it is a lock the framework supports and the operator can lift, never architecture; the principle 9 floors and the append-only log stay fixed | principle 15; operator directive, 2026-10-31 |
 | Every provider keeps warm context heads, and the operator declares how many; queues lease heads and switch at call boundaries (drain or yield, latency classes); no spend or rate caps for now; single-slot is a deployment choice, not architecture; the lease order is pluggable (release on drain superseded 2026-11-15, row below) | principle 16; §3.13; #296; operator, 2026-11-02 |
-| Leases are a kernel mechanism (a lease per provider and queue, stop and resume at a call boundary, the policy view) under a replaceable default order: FIFO grants, a holder keeps its head across calls while no other queue waits and gives it up at its next call boundary when one does (sticky until contention). That keeps prefixes warm on a best-effort basis and cannot deadlock, since a head is held against a waiter only until the calls already in flight end; backend-aware optimisation is a scheduler plugin's job. It replaces an earlier default that kept a lease until the queue drained and its exchange's forks had run, which needed the kernel to infer when a queue still had work coming and kept finding ways to hold a head its own work was waiting for. Nothing orders forks ahead of their own channel's next main turn, because what that order would save depends on how a provider manages its cache; a pool is a provider, not a separate concept | principle 3; §3.13.3–5, 7; #364; #362; operator, 2026-11-15 |
+| Leases are a mechanism of the `llm` plugin (a lease per provider and queue, stop and resume at a call boundary, the policy view) under a replaceable default order: FIFO grants, a holder keeps its head across calls while no other queue waits and gives it up at its next call boundary when one does (sticky until contention). That keeps prefixes warm on a best-effort basis and cannot deadlock, since a head is held against a waiter only until the calls already in flight end; backend-aware optimisation is a scheduler plugin's job. It replaces an earlier default that kept a lease until the queue drained and its exchange's forks had run, which needed the mechanism to infer when a queue still had work coming and kept finding ways to hold a head its own work was waiting for. Nothing orders forks ahead of their own channel's next main turn, because what that order would save depends on how a provider manages its cache; a pool is a provider, not a separate concept | principle 3; §3.13.3–5, 7; #364; #362; operator, 2026-11-15 |
 | Core/periphery: one deliberative core context and a peripheral per channel, as a plugin strategy beside the base topology. Whether a fork blocks names only whether its parent's next turn waits for its result; every fork shares its parent's lease, and leases are the scheduler's handle for paging context heads. The strategy's pauses are the base's stop and its ordering a replacement lease order, so it amends nothing in §3.13. Trust passes through the core. Accepted as the target; its TRD was accepted on 2026-11-17, and conformance is checked from then | supplement; TRD; #16, #296, #527; operator, 2026-11-07, 2026-11-15 and 2026-11-17 |
 | A latency bound is optional for any queue: work with none never preempts and is never overdue, and a replacement order may delay it indefinitely. Where a bound matters, the requirement says so (§3.1.16's idle-work bounds, the heartbeat's, and any plugin whose documented behaviour must hold under traffic, principle 13), and on a channel with no class its exchange's forks lose principle 3's starvation guarantee. Supersedes "every queue has a latency bound" | principle 3; §3.13.5, 7; #989; operator, 2026-11-15 |
 | Best-guess defaults first; thresholds fit from experience; closed-loop fitting is a capability the operator can permit | principle 7; operator directives 1, 3; operator directive, 2026-10-31 |
@@ -1853,11 +1857,11 @@ record that holds the reasoning.
 | No distributed infrastructure | principle 8; diverges from the Persyn spec |
 | Metering at `LLMClient`, not the turn loop | principle 11; §3.10 |
 | LLM settings are profiles the client applies, not roles that prescribe a purpose; the operator maps each stage to one profile, used on every path the stage takes, with no separate fork and standalone profiles (the split only let a standalone call render the prompt differently from a fork, and no stage needs that), so a stage's view calls and windowless calls share its forks' provider, and corvidae passes profile parameters through without interpreting them; plugins name no profiles, and an unmapped stage uses its kind's default, with no fallback chains; caps come from the profile on every path; a fork that misses its window's prefix is reported, not prevented | §3.6.1, 5; §3.8.4, 6; #439; operator, 2026-11-03 |
-| `resolve_compaction` keeps `firstresult`; the first non-None return is how a plugin replaces the compactor | #23 |
+| `resolve_agent_compaction` keeps `firstresult`; the first non-None return is how a plugin replaces the compactor | #23 |
 | `transform_system_prompt` is append-only: a transform that modifies the identity+register prefix is rejected with a WARNING listing the hook's implementors (the seed plugin among them; the offending wrapper is not singled out); the untransformed prompt is used. The seed is re-composed from config at each boundary, so there is no accumulation. The hook re-runs at every boundary (conversation start, restart, compaction), not just conversation start | #136; proposed 2026-11-01, implemented 2026-11-04 |
 | Same repository, second distribution for cognition; no compatibility aliases on renamed hooks | principle 1; §1 |
 | Observe hooks (`on_`/`before_`/`after_`) fail soft by prefix, applied once by the kernel's plugin manager, which wraps each implementation as it is registered so that during fail-soft dispatch a raise comes back as a value, not at each call site; dispatch is stock apluggy, and the apluggy fork carries only behaviour pluggy implies and bug fixes, not features corvidae alone needs; only `on_init` and `on_start` fail hard (`on_web_console_init` is not exempt). This retires the `collect_` class, which bypassed apluggy dispatch to isolate failures for one hook | §3.1.10; owner, 2026-11-19, 2026-11-20; #1094; #1104 |
-| No typed event bus unless the observe class passes 20 hooks or a third `send`-shaped consolidation appears | §3.1.11 |
+| No typed event bus unless the observe class passes 20 hooks or a third `on_send`-shaped consolidation appears | §3.1.11 |
 | A hook only one plugin calls is owned by that plugin, not `AgentSpec`; names are `<prefix><owner>_<name>`, one owner per hook, checked at startup; the admission criterion (§3.1.11) still applies | #229 |
 | Review findings gate on consequence for inputs a real source can deliver, not on likelihood; tests derive from acceptance criteria, not the design's test list; new capability goes through requirements | principle 12 |
 | Summary role: `assistant` from the agent's own view, `user` only when the retained tail has no user message, or for a neutral summary written without the view (evals), with data framing | §3.3.3; `threat-model.md` finding 3; #380; #388 |
@@ -1889,5 +1893,6 @@ record that holds the reasoning.
 | A reply may be checked before it is sent, ending in send or held back for a revision; a revision is not held back again, a present limit and not a principle; a held-back draft is not judged after the fact, its revision is; the check delays a reply only within its channel's check allowance, and the reply sends unchecked when it runs out | principle 3; §3.7 Critique 1 and 3, Output gate 4 and 7; §3.13.5; #1149; operator, 2026-11-21 and 2026-11-22 |
 | The pre-send check has two outcomes, send or hold back for a revision, and never withholds: the revising turn may still decline, so a lens never silences a reply on its own | §3.7 Output gate 7; #1149; owner, 2026-11-23 |
 | Consecutive queued messages coalesce into one turn owned by the last message's trace; typing clears on any final, sent or withheld; the channel queue never coalesces notification items | §3.1.19; #398, #296; owner, 2026-11-03 |
-| A fork may call tools its plugin declares read-only, meaning no stored state changed and nothing sent beyond the configured model providers; no tool is read-only by default; a critique fork calls them only after the exchange, capped by an operator-set count with a small default; the calls are not offered to the pre-tool-use check, a choice made for speed that the threat model records and that is open to revisiting; every lens above "none" runs at a point, "none" winning ties; provenance stays a check, not a lens, until tool-using forks are measured | principle 9; §3.5.12; §3.7 Critique 1, 4; §3.8.1; #1190; owner, 2026-11-23 |
+| Tools their plugin declares read-only may be called on a fork's behalf, meaning no stored state changed and nothing sent beyond the configured model providers; no tool is read-only by default; critique calls them only after the exchange, capped by an operator-set count with a small default; the calls are not offered to the pre-tool-use check, a choice made for speed that the threat model records and that is open to revisiting; every lens above "none" runs at a point, "none" winning ties; provenance stays a check, not a lens, until tool-using forks are measured | principle 9; §3.5.12; §3.7 Critique 1, 4; §3.8.1; #1190; owner, 2026-11-23 |
 | Text the model writes beside dispatching tool calls is stored as reasoning and emitted as thinking by default, because visible content becomes an in-context example and the model keeps narrating; a per-channel setting selects progress | §3.3.6; §3.5.6; §3.7 Output gate 3; #1447; owner, 2026-12-06 |
+| `on_agent_notify_received` and `on_agent_check_refused_late`, hooks the `agent` plugin fires, have one implementer each (`spill`; `held`). The owner approved each by name as an exception to the admission criterion, which is unchanged | §3.1.11; owner, 2026-12-26 |

@@ -6,8 +6,8 @@ PR 2's design (requirements on issue #1190), named by its tag:
 - S1      every offered lens above "none" is selected; "none" wins ties;
 - R1      the selected lenses are one fork, each lens's wake setting and
           outcome survive, in one record;
-- R5.1/2  the idle fork's tool cap is ``critique.max_tool_calls`` (3), the
-          before-send fork's is 0;
+- R5.1/2  the idle run offers tools for ``critique.max_tool_calls`` (3)
+          requests, the before-send fork for none;
 - R5.3    no model call while a user message waits (before render and
           between rounds), a compaction during the fork is a miss;
 - R5.4    findings name the reply (or draft) they judge;
@@ -18,9 +18,9 @@ PR 2's design (requirements on issue #1190), named by its tag:
 
 Critique is driven the way the daemon drives it (``on_agent_response``,
 appraisal's ``on_appraisal_idle``, then the queued task). The fork agent is a
-fake that behaves as ``ForkPlugin.fork`` does for the parameters under test; the
-kernel half (``yield_to_caller``) is tested against the real ``ForkPlugin.fork`` in
-tests/test_fork_read_only_tools.py.
+fake that behaves as ``ForkPlugin.fork`` does for the parameters under test;
+tests/cognition/test_critique_tool_rounds.py drives the tool rounds over the
+real ``ForkPlugin.fork``.
 """
 
 import asyncio
@@ -36,6 +36,8 @@ with optional_extra("corvidae_cognition"):
     from corvidae_cognition import critique as critique_module
     from corvidae_cognition.critique import DEFAULT_FORK_PROMPTS
 
+from corvidae.fork import ForkResult
+from corvidae.tool_policy import ToolView
 from helpers import FakeForkAgent, window_of, use_fork
 
 from tests.cognition.test_critique import (
@@ -72,11 +74,14 @@ TWO = {"predictive": 0.5, "constrained": 0.4, "none": 0.1}
 
 
 class RoundsForkAgent(FakeForkAgent):
-    """A fork agent whose fork makes ``rounds`` model requests, handing control
-    to ``yield_to_caller`` between them as the kernel's tool loop does.
+    """A fork agent for a run of ``rounds`` requests: each ``fork`` call is
+    one request, and each of the first ``rounds - 1`` that offers tools is
+    answered with one call to ``lookup`` (the read-only tool ``_env_with``
+    puts in the window's view); the rest answer ``text``.
 
     ``waiting`` is what the Agent the env registers reports as waiting
-    messages (``_env_with`` hands it over); ``events`` logs each request; ``on_request(i, channel)`` runs inside request i (0-based).
+    messages (``_env_with`` hands it over); ``events`` logs each request;
+    ``on_request(i, channel)`` runs inside request i (0-based).
     """
 
     def __init__(self, *args, rounds=1, on_request=None, **kwargs):
@@ -87,20 +92,33 @@ class RoundsForkAgent(FakeForkAgent):
         self.events: list[str] = []
 
     async def fork(self, channel, instruction, **kwargs):
-        # Record the call (and fail like the base fake does) before any round.
+        # Record the call (and fail like the base fake does) first.
         result = await super().fork(channel, instruction, **kwargs)
-        for i in range(self.rounds):
-            if i:
-                await kwargs["yield_to_caller"]()
-            self.events.append(f"request {i + 1}")
-            if self.on_request is not None:
-                await self.on_request(i, channel)
+        i = len(self.events)
+        self.events.append(f"request {i + 1}")
+        if self.on_request is not None:
+            await self.on_request(i, channel)
+        if kwargs.get("offer_tools") and i + 1 < self.rounds:
+            call = {"id": f"call-{i + 1}", "type": "function",
+                    "function": {"name": "lookup", "arguments": "{}"}}
+            return ForkResult(
+                text="", message={"role": "assistant", "content": "", "tool_calls": [call]})
         return result
+
+
+async def lookup() -> str:
+    """Read something."""
+    return "looked up"
+
+
+lookup.reads_only = True
 
 
 async def _env_with(tmp_path, agent, *lenses, config=None, with_held=False):
     """critique's wiring with ``agent`` as the fork plugin and a window of
-    rows 1 (user), 2 (the reply) and 50 (a later user message)."""
+    rows 1 (user), 2 (the reply) and 50 (a later user message), keyed and
+    offering the read-only tool ``lookup``, as critique frames and looks up
+    tool calls against the window."""
     env = await build_critique(
         tmp_path, FakeAppraisal(), chat_text=KEYED_PREDICTIVE, config=config,
         with_held=with_held, fork=False,
@@ -110,6 +128,11 @@ async def _env_with(tmp_path, agent, *lenses, config=None, with_held=False):
     if hasattr(agent, "waiting"):
         env.pm.get_plugin("agent").waiting = agent.waiting
     env.channel.conversation = window_of(env.channel.id, [1, 2, 50])
+    env.channel.conversation.fence_key = b"k" * 32
+    env.channel.conversation.tool_view = ToolView(
+        tools={"lookup": lookup},
+        schemas=[{"type": "function", "function": {"name": "lookup", "parameters": {}}}],
+    )
     env.fork_agent = agent
     env.plugin._rng = FixedRng(value=0.99)
     return env
@@ -238,32 +261,36 @@ async def test_r1_before_send_one_fork_and_records_carry_lenses(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+#: Rounds enough that the fake calls a tool on every request offered one.
+UNTIL_THE_CAP = 100
+
+
 @pytest.mark.parametrize("config,expected", [
     (None, 3),                                      # unset: the default
     ({"critique": {"max_tool_calls": 5}}, 5),       # operator-set
     ({"critique": {"max_tool_calls": 0}}, 0),       # zero is valid: no tools
 ])
 async def test_r5_1_idle_fork_gets_the_configured_cap(tmp_path, config, expected):
-    """R5.1: the idle fork is called with ``max_tool_calls`` = the configured
-    value, 3 when unset."""
-    env = await _env(tmp_path, config=config)
+    """R5.1: a model that calls a tool whenever it may gets tools offered on
+    exactly the configured number of requests, 3 when unset, then a request
+    that offers none."""
+    agent = RoundsForkAgent({"critique"}, text=KEYED_PREDICTIVE, rounds=UNTIL_THE_CAP)
+    env = await _env_with(tmp_path, agent, config=config)
     try:
         await _judged_turn(env, "kc", PREDICTIVE_ONLY)
-        [call] = env.fork_agent.calls
-        assert call["max_tool_calls"] == expected
+        assert [c["offer_tools"] for c in agent.calls] == [True] * expected + [False]
     finally:
         await _teardown(env)
 
 
-async def test_r5_2_before_send_fork_calls_no_tools_and_never_yields(tmp_path):
-    """R5.2: the before-send fork is called with ``max_tool_calls=0``, even
-    when the idle cap is set, and with no ``yield_to_caller`` (it never waits)."""
+async def test_r5_2_before_send_fork_calls_no_tools(tmp_path):
+    """R5.2: the before-send fork is one request offering no tools, even when
+    the idle cap is set."""
     env = await _env(tmp_path, config={"critique": {"max_tool_calls": 5}})
     try:
         await _trigger(env, "before_send", PREDICTIVE_ONLY)
         [call] = env.fork_agent.calls
-        assert call["max_tool_calls"] == 0
-        assert call["yield_to_caller"] is None
+        assert call["offer_tools"] is False
     finally:
         await _teardown(env)
 
@@ -960,24 +987,25 @@ async def test_config_bad_value_at_reload_warns(tmp_path, caplog, key, value):
     caplog.set_level(logging.WARNING)
     env = await _env(tmp_path)
     try:
-        await env.plugin.on_config_reload({**env.plugin.config, "critique": {key: value}})
+        await env.plugin.on_config_watcher_reloaded({**env.plugin.config, "critique": {key: value}})
         assert _warnings(caplog, f"critique.{key}", repr(value)), caplog.text
     finally:
         await _teardown(env)
 
 
 async def test_config_bad_cap_at_fork_time_falls_back_to_the_default(tmp_path, caplog):
-    """Config: a bad cap that reached the plugin by reload never reaches
-    ``fork``: the fork gets 3 and a warning names the key and value."""
+    """Config: a bad cap that reached the plugin by reload is not used: the
+    run offers tools on 3 requests, then none, and a warning names the key
+    and value."""
     caplog.set_level(logging.WARNING)
-    env = await _env(tmp_path)
+    agent = RoundsForkAgent({"critique"}, text=KEYED_PREDICTIVE, rounds=UNTIL_THE_CAP)
+    env = await _env_with(tmp_path, agent)
     try:
-        await env.plugin.on_config_reload(
+        await env.plugin.on_config_watcher_reloaded(
             {**env.plugin.config, "critique": {"max_tool_calls": "many"}})
         caplog.clear()
         await _judged_turn(env, "kf1", PREDICTIVE_ONLY)
-        [call] = env.fork_agent.calls
-        assert call["max_tool_calls"] == 3
+        assert [c["offer_tools"] for c in agent.calls] == [True] * 3 + [False]
         assert _warnings(caplog, "critique.max_tool_calls", "'many'"), caplog.text
     finally:
         await _teardown(env)
@@ -989,7 +1017,7 @@ async def test_config_bad_timeout_at_fork_time_falls_back_to_the_default(tmp_pat
     caplog.set_level(logging.WARNING)
     env = await _env(tmp_path)
     try:
-        await env.plugin.on_config_reload(
+        await env.plugin.on_config_watcher_reloaded(
             {**env.plugin.config, "critique": {"fork_timeout": "soon"}})
         caplog.clear()
         await _judged_turn(env, "kf2", PREDICTIVE_ONLY)

@@ -1,7 +1,7 @@
 """McpClientPlugin — MCP client that exposes MCP server tools to the agent loop.
 
 Connects to configured MCP servers during on_start, caches the tool list for
-synchronous delivery via register_tools, and keeps each server's session alive
+delivery via on_register_tools, and keeps each server's session alive
 in a long-lived owner task for the daemon's lifetime.
 
 Design rationale: plans/mcp-client-plugin.md
@@ -794,12 +794,12 @@ class McpClientPlugin(CorvidaePlugin):
     Lifecycle:
         on_start  — connects to MCP servers, each in its own owner task,
                     fetches tool lists, builds cached Tool list.
-        register_tools — extends tool_registry with cached Tool instances (sync)
+        on_register_tools — extends tool_registry with cached Tool instances
         on_stop   — signals every owner task to close its session and
                     transport, and awaits them together within a bound
 
     Ordering: the on_start broadcast runs every implementation
-    concurrently, so ToolCollectionPlugin can collect register_tools
+    concurrently, so ToolCollectionPlugin can collect on_register_tools
     before the connects finish. on_start therefore rebuilds the shared
     registry once its servers are connected (#405), as the retry path
     does for a server that reconnects later. Runtime calls Agent.on_start
@@ -1055,8 +1055,8 @@ class McpClientPlugin(CorvidaePlugin):
                 )
 
     @hookimpl
-    def register_tools(self, tool_registry: list) -> None:
-        """Append cached Tool instances to tool_registry (sync delivery)."""
+    async def on_register_tools(self, tool_registry: list) -> None:
+        """Append cached Tool instances to tool_registry."""
         tool_registry.extend(self._cached_tools)
 
     async def _retry_loop(self) -> None:

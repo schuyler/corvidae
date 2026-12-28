@@ -456,6 +456,7 @@ class AppraisalPlugin(CorvidaePlugin):
 
     # trace owns the hook stage 2 is reported on (#1179).
     depends_on = frozenset({"persistence", "trace", "task", "held", "fork"})
+    optional_depends_on = frozenset({"config_watcher"})
     # Owns the on_appraisal_* hooks peers implement.
     hookspecs = AppraisalSpec
 
@@ -465,7 +466,7 @@ class AppraisalPlugin(CorvidaePlugin):
         self.config: dict = {}
         # Trace-keyed LRU of originating text (the exchange's true
         # originating USER/notification text), bounded so long-running
-        # exchanges don't leak memory. Fed by on_message_persisted.
+        # exchanges don't leak memory. Fed by on_trace_started.
         self._originating_text: collections.OrderedDict[str, str] = collections.OrderedDict()
         # Same discipline for the originating row's message_log rowid: a
         # stage-2 fork runs only while that row is still in the window.
@@ -542,7 +543,7 @@ class AppraisalPlugin(CorvidaePlugin):
             )
 
     @hookimpl
-    async def on_config_reload(self, config: dict) -> None:
+    async def on_config_watcher_reloaded(self, config: dict) -> None:
         # Swap the config reference; it, the removed-key report and the
         # fork prompt are all reload needs.
         self.config = config
@@ -561,7 +562,7 @@ class AppraisalPlugin(CorvidaePlugin):
             )
 
     @hookimpl
-    async def on_message_persisted(self, channel, trace_id, rowid, text, annotations) -> None:
+    async def on_trace_started(self, channel, trace_id, rowid, text, annotations) -> None:
         """Record the exchange's true originating text in the bounded LRU.
 
         Fires once per originating item (user messages and

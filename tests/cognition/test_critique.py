@@ -163,7 +163,7 @@ async def build_critique(
     pm = create_plugin_manager()
     # outcome_log resolves the kernel registry with get_dependency (#1180).
     add_kernel_registry(pm)
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db, persistence.writer = await attach_store(db)
     pm.register(persistence, name="persistence")
 
@@ -270,7 +270,7 @@ async def _fire(env, trace_id="k", origin="user", response_text="resp",
     # A lens forks only while the exchange's originating row is known and in
     # the window (#320); persist row 1 unless the test already recorded one.
     if env.fork_agent is not None and trace_id not in env.plugin._originating_rowid:
-        await env.plugin.on_message_persisted(
+        await env.plugin.on_trace_started(
             channel=env.channel, trace_id=trace_id, rowid=1, text=originating_text, annotations={})
     if origin in ("user", "task"):
         annotations = {}
@@ -833,7 +833,7 @@ async def _provenance_env(tmp_path, chat_text=OBJECTION_VERDICT, with_held=False
 async def _begin_exchange(env, trace_id, origin_rowid, origin="user"):
     """Record the exchange and persist its originating row."""
     await _admit(env, trace_id, origin)
-    await env.plugin.on_message_persisted(
+    await env.plugin.on_trace_started(
         channel=env.channel, trace_id=trace_id, rowid=origin_rowid,
         text="when is it due?", annotations={},
     )
@@ -881,7 +881,7 @@ class RenderingForkAgent(FakeForkAgent):
         if channel.conversation is not None:
             self.requests.append(build_fork_prompt(
                 channel.conversation, cut, instruction, frozenset(), "system"))
-        # Whatever else the caller passes (max_tool_calls, yield_to_caller) goes on.
+        # Whatever else the caller passes (continuation, offer_tools) goes on.
         return await super().fork(
             channel, instruction, stage=stage, cut=cut, extra_body=extra_body,
             **kwargs)
@@ -963,7 +963,7 @@ class TestProvenanceTrigger:
         try:
             # With an originating rowid and an empty message_fts, the old
             # wording-triggered gate would have added "provenance" here.
-            await env.plugin.on_message_persisted(
+            await env.plugin.on_trace_started(
                 channel=env.channel, trace_id="kst", rowid=50, text="q?", annotations={},
             )
             await _fire(env, "kst", response_text=CLAIM_REPLY, vector={"predictive": 1.0})

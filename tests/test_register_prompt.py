@@ -4,7 +4,7 @@ Every channel's system prompt starts with ``agent.system_prompt`` (the
 identity). A channel's register is appended after it: from
 ``register_prompt`` config (exact entry, transport-wide entries, then the
 agent level), else from the owning transport's shipped default (the
-``resolve_register_prompt`` hook), else blank. No channel setting replaces
+``resolve_agent_register_prompt`` hook), else blank. No channel setting replaces
 the identity.
 """
 
@@ -29,7 +29,8 @@ from corvidae_acp.plugin import AcpPlugin
 from corvidae_cli.plugin import CLIPlugin
 from corvidae_signal import SignalPlugin
 from corvidae_web.web import WebPlugin
-from corvidae.hooks import AgentSpec, hookimpl
+from corvidae.agent import AgentPluginSpec
+from corvidae.hooks import hookimpl
 
 from helpers import build_plugin_and_channel, drain
 from llm_response_fixtures import _make_text_response
@@ -155,7 +156,7 @@ class TestPrecedence:
 
 
 async def _default(plugin, transport: str, scope: str):
-    return await plugin.resolve_register_prompt(channel=Channel(transport=transport, scope=scope))
+    return await plugin.resolve_agent_register_prompt(channel=Channel(transport=transport, scope=scope))
 
 
 def _irc_plugin():
@@ -206,10 +207,10 @@ class TestShippedDefaults:
 
     @pytest.mark.parametrize("cls", [WebPlugin, CLIPlugin, AcpPlugin])
     def test_web_cli_acp_ship_no_default(self, cls):
-        assert not hasattr(cls, "resolve_register_prompt")
+        assert not hasattr(cls, "resolve_agent_register_prompt")
 
     def test_hookspec_is_firstresult_with_required_channel(self):
-        spec = AgentSpec.resolve_register_prompt
+        spec = AgentPluginSpec.resolve_agent_register_prompt
         assert spec.corvidae_spec["firstresult"] is True
         import inspect
 
@@ -231,7 +232,7 @@ class _DefaultRegister:
         self.text = text
 
     @hookimpl
-    async def resolve_register_prompt(self, channel):
+    async def resolve_agent_register_prompt(self, channel):
         if channel.transport != self.transport:
             return None
         return self.text

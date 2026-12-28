@@ -12,7 +12,7 @@ Design: .claude/plans/215-silence.md. Interface pinned here:
           blank line and the instruction for the mode (REGISTER_FRAGMENT in
           token mode); any other channel is unchanged
       silence.mode (token | tool | both) — token registers no tool; tool and
-          both register end_turn(reason) through the register_tools hook;
+          both register end_turn(reason) through the on_register_tools hook;
           a bad mode or a non-mapping silence block fails on_init naming the
           key and value; the instruction text follows the mode (#797)
       end_turn — on a conversational channel returns the result asking for
@@ -410,10 +410,10 @@ async def _tool_pm(mode: str | None = "tool", outcome_log=None, instruction=None
     if instruction:
         block["instruction"] = instruction
     await silence.on_init(pm=pm, config={"silence": block} if block else {})
-    # Dispatch through the manager so a register_tools missing @hookimpl
+    # Dispatch through the manager so a on_register_tools missing @hookimpl
     # never loads.
     registry: list = []
-    pm.hook.register_tools(tool_registry=registry)
+    await pm.ahook.on_register_tools(tool_registry=registry)
     return pm, silence, {tool.name: tool for tool in registry}
 
 
@@ -598,7 +598,7 @@ class TestEndTurnAtAgentLevel:
         pm.register(Chat(), name="chat")
         await silence.on_init(pm=pm, config={"silence": {"mode": "tool"}})
         registry: list = []
-        pm.hook.register_tools(tool_registry=registry)
+        await pm.ahook.on_register_tools(tool_registry=registry)
         plugin._tools = {t.name: t.fn for t in registry}
         plugin._tool_schemas = [t.schema for t in registry]
         channel = plugin._registry.get_or_create("chat", "#lex")

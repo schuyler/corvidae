@@ -4,7 +4,8 @@ from pluggy import HookimplMarker, HookspecMarker
 
 from corvidae.trace import mint_trace_id
 from corvidae.hooks import AgentSpec, hookimpl, hookspec
-from corvidae.hooks import create_plugin_manager
+from corvidae.agent import Agent
+from corvidae.hooks import create_plugin_manager, install_plugin_hookspecs
 from corvidae.hooks import get_dependency, validate_dependencies
 
 
@@ -31,17 +32,17 @@ async def test_register_plugin_with_hookimpl():
     assert called_with == {"config": {"key": "value"}}
 
 
-def test_sync_hook_register_tools():
+async def test_on_register_tools_collects_from_a_plugin():
     tool_registry = []
 
     class MyPlugin:
         @hookimpl
-        def register_tools(self, tool_registry):
+        async def on_register_tools(self, tool_registry):
             tool_registry.append("my_tool")
 
     pm = create_plugin_manager()
     pm.register(MyPlugin())
-    pm.hook.register_tools(tool_registry=tool_registry)
+    await pm.ahook.on_register_tools(tool_registry=tool_registry)
 
     assert tool_registry == ["my_tool"]
 
@@ -167,20 +168,6 @@ def test_agentspec_has_should_process_message():
     """should_process_message hookspec exists on AgentSpec."""
     assert hasattr(AgentSpec, "should_process_message"), (
         "AgentSpec must have a should_process_message hookspec"
-    )
-
-
-def test_agentspec_has_resolve_llm_error():
-    """resolve_llm_error hookspec exists on AgentSpec."""
-    assert hasattr(AgentSpec, "resolve_llm_error"), (
-        "AgentSpec must have an resolve_llm_error hookspec"
-    )
-
-
-def test_agentspec_has_resolve_compaction():
-    """resolve_compaction hookspec exists on AgentSpec."""
-    assert hasattr(AgentSpec, "resolve_compaction"), (
-        "AgentSpec must have a resolve_compaction hookspec"
     )
 
 
@@ -321,59 +308,67 @@ def test_validate_dependencies_does_not_raise_on_valid_dag():
 # ---------------------------------------------------------------------------
 
 
+def _display_text_pm():
+    """A plugin manager with the Agent's display-text spec and seed installed."""
+    pm = create_plugin_manager()
+    pm.register(Agent(), name="agent")
+    install_plugin_hookspecs(pm)
+    return pm
+
+
 class TestWrapperChainIntegration:
-    """Integration tests for wrapper chain semantics on transform_display_text
+    """Integration tests for wrapper chain semantics on transform_agent_display_text
     and transform_tool_result hooks.
 
     These tests encode the NEW behavior where:
     - Both hookspecs are firstresult=True
-    - A _SeedHooksPlugin (trylast=True) is auto-registered by create_plugin_manager()
-      and returns the input unchanged
+    - A seed (trylast=True) returns the input unchanged: the Agent's for
+      transform_agent_display_text, _SeedHooksPlugin's for transform_tool_result
     - Wrapper hookimpls wrap the chain result with @hookimpl(wrapper=True)
 
     All tests FAIL until Green phase is complete.
     """
 
     # ------------------------------------------------------------------
-    # transform_display_text
+    # transform_agent_display_text
     # ------------------------------------------------------------------
 
-    async def test_transform_display_text_seed_only_returns_input(self):
+    async def test_transform_agent_display_text_seed_only_returns_input(self):
         """Seed-only (no wrappers): result equals the input text unchanged."""
-        pm = create_plugin_manager()
+        pm = _display_text_pm()
         # No additional plugins registered — only the seed.
 
-        result = await pm.ahook.transform_display_text(
+        result = await pm.ahook.transform_agent_display_text(
             channel=None, text="hello world", result_message={}
         )
 
         # firstresult=True returns a single value, not a list.
         assert result == "hello world"
 
-    async def test_transform_display_text_single_wrapper_transforms_result(self):
+    async def test_transform_agent_display_text_single_wrapper_transforms_result(self):
         """A single wrapper plugin transforms the seed's result."""
         class UpperWrapper:
             @hookimpl(wrapper=True)
-            def transform_display_text(self, **kwargs):
+            def transform_agent_display_text(self, **kwargs):
                 result = yield
                 if result is not None:
                     return result.upper()
                 return result
 
-        pm = create_plugin_manager()
+        pm = _display_text_pm()
         pm.register(UpperWrapper(), name="upper")
 
-        result = await pm.ahook.transform_display_text(
+        result = await pm.ahook.transform_agent_display_text(
             channel=None, text="hello", result_message={}
         )
 
         assert result == "HELLO"
 
-    async def test_transform_display_text_two_wrappers_stack(self):
+    async def test_transform_agent_display_text_two_wrappers_stack(self):
         """Two wrappers compose: both transforms apply in order."""
         class ExclaimWrapper:
             @hookimpl(wrapper=True)
-            def transform_display_text(self, **kwargs):
+            def transform_agent_display_text(self, **kwargs):
                 result = yield
                 if result is not None:
                     return result + "!"
@@ -381,17 +376,17 @@ class TestWrapperChainIntegration:
 
         class UpperWrapper:
             @hookimpl(wrapper=True)
-            def transform_display_text(self, **kwargs):
+            def transform_agent_display_text(self, **kwargs):
                 result = yield
                 if result is not None:
                     return result.upper()
                 return result
 
-        pm = create_plugin_manager()
+        pm = _display_text_pm()
         pm.register(ExclaimWrapper(), name="exclaim")
         pm.register(UpperWrapper(), name="upper")
 
-        result = await pm.ahook.transform_display_text(
+        result = await pm.ahook.transform_agent_display_text(
             channel=None, text="hello", result_message={}
         )
 
@@ -400,7 +395,7 @@ class TestWrapperChainIntegration:
         # UpperWrapper returns "HELLO!"
         assert result == "HELLO!"
 
-    async def test_transform_display_text_non_wrapper_coexists_with_wrapper(self):
+    async def test_transform_agent_display_text_non_wrapper_coexists_with_wrapper(self):
         """A non-wrapper hookimpl coexists with a wrapper.
 
         The non-wrapper (regular hookimpl) returns a non-None value, short-circuiting
@@ -408,22 +403,22 @@ class TestWrapperChainIntegration:
         """
         class NonWrapperPlugin:
             @hookimpl
-            async def transform_display_text(self, channel, text, result_message):
+            async def transform_agent_display_text(self, channel, text, result_message):
                 return "from non-wrapper"
 
         class ExclaimWrapper:
             @hookimpl(wrapper=True)
-            def transform_display_text(self, **kwargs):
+            def transform_agent_display_text(self, **kwargs):
                 result = yield
                 if result is not None:
                     return result + "!"
                 return result
 
-        pm = create_plugin_manager()
+        pm = _display_text_pm()
         pm.register(NonWrapperPlugin(), name="nonwrapper")
         pm.register(ExclaimWrapper(), name="exclaim")
 
-        result = await pm.ahook.transform_display_text(
+        result = await pm.ahook.transform_agent_display_text(
             channel=None, text="original", result_message={}
         )
 

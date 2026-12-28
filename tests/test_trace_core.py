@@ -6,7 +6,7 @@ references the cognition vocabulary, plus structural assertions (QueueItem/
 Task field names, the new hookspec signatures, absence of the deleted
 surface); then behavioral round-trip tests for the generic trace
 mechanism (dequeue resolution, attribution, Task/TaskPlugin annotations
-propagation, on_message_persisted firing discipline).
+propagation, on_trace_started firing discipline).
 """
 
 import dataclasses
@@ -127,9 +127,9 @@ class TestHookspecSignatures:
             "channel", "trace_id", "sender", "text",
         ]
 
-    def test_on_message_persisted(self):
+    def test_on_trace_started(self):
         from corvidae.hooks import AgentSpec
-        assert _params(AgentSpec.on_message_persisted) == [
+        assert _params(AgentSpec.on_trace_started) == [
             "channel", "trace_id", "rowid", "text", "annotations",
         ]
 
@@ -264,7 +264,7 @@ class TestTaskPluginMetaRoundTrip:
 
         pm = MagicMock()
         pm.ahook_raise.on_notify = AsyncMock()
-        pm.ahook.send = AsyncMock()
+        pm.ahook.on_send = AsyncMock()
         plugin = TaskPlugin()
         plugin.pm = pm
 
@@ -287,7 +287,7 @@ class TestTaskPluginMetaRoundTrip:
 
 
 # ---------------------------------------------------------------------------
-# Behavioral: on_message_persisted firing discipline
+# Behavioral: on_trace_started firing discipline
 # ---------------------------------------------------------------------------
 
 
@@ -296,10 +296,10 @@ class TestOnMessagePersistedFiringDiscipline:
         self, plugin_and_channel
     ):
         plugin, channel, db = plugin_and_channel
-        # Force rowid=None: no persist_message listener returns a value.
-        plugin.pm.ahook.persist_message = AsyncMock(return_value=[None])
+        # Force rowid=None: the write produces no id.
+        plugin.pm.get_plugin("persistence").log_message = AsyncMock(return_value=None)
         persisted = AsyncMock()
-        plugin.pm.ahook.on_message_persisted = persisted
+        plugin.pm.ahook.on_trace_started = persisted
 
         mock_client = MagicMock()
         mock_client.chat = AsyncMock(return_value=_make_text_response("hi"))

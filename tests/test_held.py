@@ -99,7 +99,7 @@ async def store(H, tmp_path):
     clock = install_kernel_clock(pm)
     registry = ChannelRegistry({})
     pm.register(registry, name="registry")
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(pm)
     persistence.db, persistence.writer = _reader, _writer
     persistence._registry = registry
     pm.register(persistence, name="persistence")

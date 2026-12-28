@@ -21,7 +21,7 @@ They are plugins.
   `fork_self` runs, appraisal's and critique's silent tasks) on a worker queue,
   answers `task_status` and `task_result`, and delivers a result with
   `on_notify`. The loop does not look it up.
-- `compaction.py`: answers `resolve_compaction`.
+- `compaction.py`: answers `resolve_agent_compaction`.
 - `held.py`: the `held` plugin. It keeps text for a channel until a turn can
   take it, then appends it as a framed context row. It works from
   `before_agent_turn` and `on_agent_response`, declares `before_held_compose`,
@@ -75,29 +75,28 @@ Hooks in `hooks.py` that the contract does not list:
 
 - `should_start_work`: offers a task, a fork or a note for a verdict before it
   starts. The tools that start the work fire it.
-- `transform_display_text`: the loop fires it; `thinking` is the only
-  implementer.
 - `before_compaction`: `compaction` fires it before it drops rows.
-- `register_llm_stages`, `on_llm_request`, `on_llm_response`: `llm_plugin`
-  fires them.
-- `resolve_llm_error`: the loop fires it for a failed turn's notice;
-  `llm_plugin` is the only implementer.
+- `register_llm_stages`: `llm_plugin` fires it.
 - `on_metrics`: any plugin fires it; the loop fires it on a failed turn.
-- `resolve_channel`, `resolve_register_prompt`: transports answer them.
-  `channel` fires the first; the loop fires the second.
-- `on_config_reload`: `config_watcher` fires it.
+- `resolve_channel`: transports answer it, and `channel` fires it.
 - `on_compaction`: `compaction` fires it with the summary that replaced a
   window's oldest rows. Persistence stores the summary from it, and the loop
   refreshes the channel's system prompt and tool set.
-- `send`, `register_tools`, `persist_message`, `on_message_persisted`,
-  `on_turn_ended_without_final`: the contract lists what replaces each. See
-  the "Hooks" entries under Known gaps.
 
-Hooks slated to leave `hooks.py`, since only one component can answer each:
+One plugin fires each of `before_compaction`, `on_compaction` and
+`register_llm_stages`, so by the contract's rule each belongs to that plugin.
+`on_compaction` stays here because persistence writes the summary from it.
+`register_llm_stages` stays because it is synchronous and an implementation
+that raises stops `llm`'s start, while the contract says an `on_` hook fails
+soft.
+
+Hooks slated to go, since only one component can answer each
+(`resolve_conversation` is declared in `hooks.py`, `resolve_agent_compaction` in
+`corvidae/agent.py`):
 
 - `resolve_conversation`: returns a channel's stored history. A caller asks
   persistence directly, as a declared dependency.
-- `resolve_compaction`: shortens a window near its budget. Compaction runs
+- `resolve_agent_compaction`: shortens a window near its budget. Compaction runs
   from a general hook that fires before the model call and before the
   loop's trim.
 
@@ -135,7 +134,7 @@ meet. The list is not complete, and nothing depends on it being so.
   id; the trace id is on the item's `queue item timing` record. An exception
   outside the model call sends the channel no notice.
 - Loop 7: a message coalesced into a later message's turn keeps its trace id
-  through admission and `on_message_persisted`; the reply and every later hook
+  through admission and `on_trace_started`; the reply and every later hook
   carry the last message's id, and nothing closes the earlier ones.
 - Loop 8, reload: a window rebuilt from the log can differ from the window it
   replaces. The loop rebuilds one after a restart, and after an ACP
@@ -143,6 +142,23 @@ meet. The list is not complete, and nothing depends on it being so.
   dropped to fit since the newest summary come back at the head of the
   window, after that summary if there is one; a message cut in memory to fit
   is whole; and a message whose log write failed is gone.
+- Loop 14, rows in the log: the header and the fence are rendered from a
+  record the loop stores with the row. A notification whose row has no
+  record, and a notification or a declared tool's result whose record does
+  not decode, are rendered with no header and no fence. A record that does not
+  decode is logged with the row's id. A result stored before its tool
+  declared outside content is rendered as the result of a tool that declared
+  nothing.
+- Loop 14, a result with no declaration held: the loop reads a tool's
+  declaration when it dispatches the call, keeps it until it handles the
+  call's first result, and does not keep it across a restart. A result queued
+  for a call whose declaration it does not hold is stored as the result of a
+  tool that declared nothing.
+- Loop 14, a late result: a declared tool's result that arrives once a later
+  inbound message or model output is in the window is rendered under a line
+  that names its tool, above the header and outside the fence. The line carries the tool's
+  name unchanged, so a name with a line break in it adds lines above the
+  header. An MCP server chooses the names of its tools.
 - Queue 2: a `should_process_message` implementation that raises leaves the
   message neither admitted nor rejected. A message that arrives while the
   daemon is stopping, or before a start that then fails, is logged and
@@ -159,35 +175,25 @@ meet. The list is not complete, and nothing depends on it being so.
   runs admission and enqueues; `Agent.on_notify` enqueues). `hooks.py`, a
   kernel file, declares the loop's hooks. The loop reaches kernel objects
   beyond what "The kernel" states, for example `pending_items` on a queue.
-- The loop, its hooks: `tool_collection` fires `register_tools` and `tool`
+- The loop, its hooks: `tool_collection` fires `on_register_tools` and `tool`
   fires `transform_tool_result`. Neither is a loop file.
 - Persistence 5: a write whose statement cannot be interrupted is abandoned
-  and may still commit; one whose rollback fails twice leaves its transaction
-  open. Either way every later write is refused until restart
+  and may still commit, with no `on_message_logged` for a message that does;
+  one whose rollback fails twice leaves its transaction open. Either way every later write is refused until restart
   (`WriteAbandoned`). The goals plugin's `_seed_cmd` and `_repair_cmd` write
   the database from a second process, with no deadline.
 - Hooks, `should_`: `should_execute_tool` and the final `should_send_response`
   wait no longer than the channel's check allowance, so a refusal that arrives
   later does not win. The other `should_send_response` firings lose every
   verdict when one implementation raises.
-- Hooks, names: `hooks.py` declares `on_send` as `send`, `on_register_tools`
-  as `register_tools` and `on_trace_started` as `on_message_persisted`.
-- Hooks, `on_send`: `send` is not dispatched as an observe hook, so an
-  implementation that raises raises to the caller.
-- Hooks, `on_message_logged`: not declared. The loop fires
-  `persist_message` for each message but a summary. Persistence writes the
-  message from its implementation and returns the id, and `jsonl_log`
-  implements it too, so the JSONL mirror gets a message whether or not the
-  write to the log succeeded. Persistence and `jsonl_log` write a summary from
-  their `on_compaction` implementations.
-- Hooks, `on_turn_ended`: declared as `on_turn_ended_without_final`, which
-  carries no outcome and fires only where the outcome would be `nothing`.
-- Hooks, `on_register_tools`: an implementation of `register_tools` that
-  raises stops the ones after it from running.
+- Hooks, `on_turn_ended`: it does not fire for a message absorbed into a
+  coalesced burst, only for the burst's last message. The loop records the
+  outcome before it logs, sends or dispatches the model's answer, so an item
+  that raises after that point still reports `replied` or `continues`.
 - Who decides: modules the contract does not name keep some of its
   guarantees: `context` the window limit, `tool_collection` the tool time
-  limits. A change to one of them does not
-  go to the owner.
+  limits, `provenance` and `context` the header and fence of Loop 14. A
+  change to one of them does not go to the owner.
 - Hooks, load order: tool schemas reach the model, and `before_agent_turn`
   rows enter the window, in entry-point order. `held`'s rows land after its
   `transform_held_admission` policy answers. `silence` and `skills` both wrap

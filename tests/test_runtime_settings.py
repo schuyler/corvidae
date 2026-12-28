@@ -45,7 +45,7 @@ def _make_tool_context(channel):
     )
 
 
-def _get_set_settings_fn(immutable_settings=None):
+async def _get_set_settings_fn(immutable_settings=None):
     """Instantiate RuntimeSettingsPlugin and return the registered set_settings callable."""
     from corvidae.tool import Tool
     from corvidae.tools.settings import RuntimeSettingsPlugin
@@ -54,7 +54,7 @@ def _get_set_settings_fn(immutable_settings=None):
         immutable_settings = set()
     plugin = RuntimeSettingsPlugin(None, immutable_settings=immutable_settings)
     registry = []
-    plugin.register_tools(tool_registry=registry)
+    await plugin.on_register_tools(tool_registry=registry)
     # Find set_settings in registry
     for item in registry:
         name = item.name if isinstance(item, Tool) else item.__name__
@@ -311,21 +311,21 @@ class TestRuntimeSettingsPlugin:
         """RuntimeSettingsPlugin must be importable from corvidae.tools.settings."""
         from corvidae.tools.settings import RuntimeSettingsPlugin  # noqa: F401
 
-    def test_plugin_has_register_tools(self):
-        """RuntimeSettingsPlugin must implement the register_tools hook."""
+    def test_plugin_has_on_register_tools(self):
+        """RuntimeSettingsPlugin must implement the on_register_tools hook."""
         from corvidae.tools.settings import RuntimeSettingsPlugin
         plugin = RuntimeSettingsPlugin(None, immutable_settings=set())
-        assert hasattr(plugin, "register_tools"), "must implement register_tools"
-        assert callable(plugin.register_tools)
+        assert hasattr(plugin, "on_register_tools"), "must implement on_register_tools"
+        assert callable(plugin.on_register_tools)
 
-    def test_register_tools_adds_set_settings(self):
-        """register_tools must register a tool named 'set_settings'."""
+    async def test_on_register_tools_adds_set_settings(self):
+        """on_register_tools must register a tool named 'set_settings'."""
         from corvidae.tool import Tool
         from corvidae.tools.settings import RuntimeSettingsPlugin
 
         plugin = RuntimeSettingsPlugin(None, immutable_settings=set())
         registry = []
-        plugin.register_tools(tool_registry=registry)
+        await plugin.on_register_tools(tool_registry=registry)
 
         names = {item.name if isinstance(item, Tool) else item.__name__ for item in registry}
         assert "set_settings" in names, (
@@ -374,7 +374,7 @@ class TestDefaultBlocklist:
 
 class TestSetSettingsToolTurnText:
     async def test_valid_tool_turn_text_applied(self):
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel()
 
         await set_settings(settings={"tool_turn_text": "progress"}, _ctx=_make_tool_context(channel))
@@ -383,7 +383,7 @@ class TestSetSettingsToolTurnText:
         assert ChannelConfig().resolve({}, channel.runtime_overrides)["tool_turn_text"] == "progress"
 
     async def test_invalid_tool_turn_text_rejected_without_mutation(self):
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel()
 
         result = await set_settings(
@@ -405,7 +405,7 @@ class TestSetSettingsReasoningHistory:
     async def test_reasoning_history_is_not_accepted(self):
         """reasoning_history is not a setting: the call is refused with the
         not-accepted error naming it, and nothing changes."""
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel()
 
         result = await set_settings(
@@ -424,7 +424,7 @@ class TestSetSettingsPositiveInts:
     @pytest.mark.parametrize("key", ["max_turns", "max_context_tokens"])
     @pytest.mark.parametrize("value", ["32000", True, 0, -5, 32000.5, 32000.0])
     async def test_bad_value_refused_without_mutation(self, key, value):
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel()
 
         result = await set_settings(
@@ -441,7 +441,7 @@ class TestSetSettingsPositiveInts:
 
     @pytest.mark.parametrize("key", ["max_turns", "max_context_tokens"])
     async def test_a_valid_integer_is_stored(self, key):
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel()
 
         await set_settings(settings={key: 32000}, _ctx=_make_tool_context(channel))
@@ -452,7 +452,7 @@ class TestSetSettingsPositiveInts:
 class TestSetSettingsValid:
     async def test_valid_settings_applied_to_runtime_overrides(self):
         """Valid settings must be merged into channel.runtime_overrides."""
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel()
         ctx = _make_tool_context(channel)
 
@@ -464,7 +464,7 @@ class TestSetSettingsValid:
 
     async def test_result_is_string(self):
         """set_settings must return a string."""
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel()
         ctx = _make_tool_context(channel)
 
@@ -473,7 +473,7 @@ class TestSetSettingsValid:
 
     async def test_multiple_valid_settings_applied(self):
         """Multiple valid settings must all be applied."""
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel()
         ctx = _make_tool_context(channel)
 
@@ -484,7 +484,7 @@ class TestSetSettingsValid:
 
     async def test_result_contains_current_overrides(self):
         """Return value must describe the current state of runtime_overrides."""
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel()
         ctx = _make_tool_context(channel)
 
@@ -502,7 +502,7 @@ class TestSetSettingsValid:
 class TestSetSettingsPartialUpdate:
     async def test_settings_merged_not_replaced(self):
         """set_settings must merge new settings into existing overrides, not replace them."""
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel(runtime_overrides={"temperature": 0.5})
         ctx = _make_tool_context(channel)
 
@@ -523,7 +523,7 @@ class TestSetSettingsBlocked:
     async def test_blocked_key_rejects_entire_call(self):
         """When any key is blocked, the entire call must be rejected and
         no settings must be applied."""
-        set_settings = _get_set_settings_fn()  # default blocklist: {system_prompt}
+        set_settings = await _get_set_settings_fn()  # default blocklist: {system_prompt}
         channel = _make_channel()
         ctx = _make_tool_context(channel)
 
@@ -541,7 +541,7 @@ class TestSetSettingsBlocked:
 
     async def test_blocked_key_error_message_mentions_all_blocked_keys(self):
         """Error result must name all blocked keys."""
-        set_settings = _get_set_settings_fn(immutable_settings={"max_turns"})
+        set_settings = await _get_set_settings_fn(immutable_settings={"max_turns"})
         channel = _make_channel()
         ctx = _make_tool_context(channel)
 
@@ -555,7 +555,7 @@ class TestSetSettingsBlocked:
 
     async def test_single_blocked_key_rejects_call(self):
         """A single blocked key must reject the entire call."""
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel()
         ctx = _make_tool_context(channel)
 
@@ -569,7 +569,7 @@ class TestSetSettingsBlocked:
 
     async def test_unblocked_key_is_applied(self):
         """Keys not in the blocklist must be applied."""
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel()
         ctx = _make_tool_context(channel)
 
@@ -585,7 +585,7 @@ class TestSetSettingsBlocked:
 class TestSetSettingsNullClears:
     async def test_null_value_clears_existing_override(self):
         """Passing null (None) for a key must delete it from runtime_overrides."""
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel(runtime_overrides={"temperature": 0.9})
         ctx = _make_tool_context(channel)
 
@@ -596,7 +596,7 @@ class TestSetSettingsNullClears:
 
     async def test_null_for_nonexistent_key_does_not_raise(self):
         """Passing null for a key not in runtime_overrides must not raise."""
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel()
         ctx = _make_tool_context(channel)
 
@@ -606,7 +606,7 @@ class TestSetSettingsNullClears:
 
     async def test_none_not_stored_in_runtime_overrides(self):
         """None values must be deleted, never stored as None."""
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel(runtime_overrides={"temperature": 0.5})
         ctx = _make_tool_context(channel)
 
@@ -625,7 +625,7 @@ class TestSetSettingsNullBlockedKey:
     async def test_null_for_blocked_key_is_rejected(self):
         """Passing null for a blocked key must be rejected — blocked keys can
         never be in runtime_overrides, so there is nothing to clear."""
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel()
         ctx = _make_tool_context(channel)
 
@@ -643,7 +643,7 @@ class TestSetSettingsNullBlockedKey:
     async def test_blocklist_check_runs_before_null_delete(self):
         """Order of operations: blocklist check runs before null-delete.
         Even null for a blocked key is rejected."""
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel()
         ctx = _make_tool_context(channel)
 
@@ -661,7 +661,7 @@ class TestSetSettingsAuditLogging:
     async def test_info_log_emitted_on_successful_change(self, caplog):
         """set_settings must emit an INFO log when a setting is successfully changed."""
         import logging
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel()
         ctx = _make_tool_context(channel)
 
@@ -679,7 +679,7 @@ class TestSetSettingsAuditLogging:
     async def test_info_log_contains_channel_id(self, caplog):
         """The INFO audit log must include the channel id in its extra fields."""
         import logging
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel()
         ctx = _make_tool_context(channel)
 
@@ -703,7 +703,7 @@ class TestSetSettingsAuditLogging:
     async def test_info_log_contains_overrides(self, caplog):
         """The INFO audit log must include the current overrides in its extra fields."""
         import logging
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel()
         ctx = _make_tool_context(channel)
 
@@ -727,7 +727,7 @@ class TestSetSettingsAuditLogging:
     async def test_warning_log_emitted_on_blocked_key(self, caplog):
         """set_settings must emit a WARNING log when a blocked key is rejected."""
         import logging
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel()
         ctx = _make_tool_context(channel)
 
@@ -745,7 +745,7 @@ class TestSetSettingsAuditLogging:
     async def test_warning_log_contains_blocked_keys(self, caplog):
         """The WARNING audit log must include the rejected key names in its extra fields."""
         import logging
-        set_settings = _get_set_settings_fn(immutable_settings={"max_turns"})
+        set_settings = await _get_set_settings_fn(immutable_settings={"max_turns"})
         channel = _make_channel()
         ctx = _make_tool_context(channel)
 
@@ -771,7 +771,7 @@ class TestSetSettingsAuditLogging:
     async def test_warning_log_blocked_is_sorted(self, caplog):
         """The 'blocked' extra in the WARNING log must be a sorted list."""
         import logging
-        set_settings = _get_set_settings_fn(immutable_settings={"max_turns"})
+        set_settings = await _get_set_settings_fn(immutable_settings={"max_turns"})
         channel = _make_channel()
         ctx = _make_tool_context(channel)
 
@@ -792,7 +792,7 @@ class TestSetSettingsAuditLogging:
     async def test_no_warning_on_successful_change(self, caplog):
         """set_settings must NOT emit a WARNING log when the call succeeds."""
         import logging
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel()
         ctx = _make_tool_context(channel)
 
@@ -810,7 +810,7 @@ class TestSetSettingsAuditLogging:
     async def test_no_info_on_blocked_key(self, caplog):
         """set_settings must NOT emit an INFO audit log when the call is rejected."""
         import logging
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel()
         ctx = _make_tool_context(channel)
 
@@ -843,7 +843,7 @@ class TestSetSettingsAllowlist:
         """The whole call is refused and nothing changes, and the message
         names the rejected key, the accepted keys, and that dotted plugin
         tunables are also allowed."""
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel()
 
         result = await set_settings(
@@ -862,7 +862,7 @@ class TestSetSettingsAllowlist:
     async def test_null_for_unlisted_key_rejected(self):
         """Clearing is refused too, so the model can't drop transport
         metadata (ACP's cwd) parked on runtime_overrides."""
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel(runtime_overrides={"cwd": "/work"})
 
         result = await set_settings(settings={"cwd": None}, _ctx=_make_tool_context(channel))
@@ -874,7 +874,7 @@ class TestSetSettingsAllowlist:
     async def test_rejection_logged_at_warning_with_keys(self, caplog):
         """The refusal is logged with the rejected keys for the audit trail."""
         import logging
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel()
 
         with caplog.at_level(logging.WARNING, logger="corvidae.tools.settings"):
@@ -901,7 +901,7 @@ class TestSetSettingsAllowlist:
     async def test_allowlisted_and_dotted_keys_accepted(self, key, value):
         """Every documented inference and framework key, plus any dotted
         plugin tunable, is still accepted."""
-        set_settings = _get_set_settings_fn()
+        set_settings = await _get_set_settings_fn()
         channel = _make_channel()
 
         await set_settings(settings={key: value}, _ctx=_make_tool_context(channel))
@@ -911,7 +911,7 @@ class TestSetSettingsAllowlist:
     async def test_blocklist_still_applies_to_allowlisted_key(self):
         """immutable_settings narrows the allowlist: an operator can pin
         temperature."""
-        set_settings = _get_set_settings_fn(immutable_settings={"temperature"})
+        set_settings = await _get_set_settings_fn(immutable_settings={"temperature"})
         channel = _make_channel()
 
         result = await set_settings(settings={"temperature": 0.9}, _ctx=_make_tool_context(channel))

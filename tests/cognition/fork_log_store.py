@@ -7,6 +7,7 @@ from pathlib import Path
 import aiosqlite
 from _optional_extras import optional_extra
 
+from corvidae.hooks import create_plugin_manager
 from corvidae.persistence import PersistencePlugin
 
 with optional_extra("corvidae_cognition"):
@@ -24,7 +25,7 @@ async def open_log(path: str | Path, **kwargs) -> ForkLog:
     """
     db, reader, writer = await open_test_store(path)
     db.row_factory = aiosqlite.Row
-    persistence = PersistencePlugin()
+    persistence = PersistencePlugin(create_plugin_manager())
     persistence.db, persistence.writer = reader, writer
     log = ForkLog(lambda: persistence, **kwargs)
     log.seed_db = db  # type: ignore[attr-defined]

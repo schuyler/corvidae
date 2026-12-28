@@ -45,7 +45,7 @@ async def _setup(disabled: frozenset[str] = frozenset()):
 
     class Source:
         @hookimpl
-        def register_tools(self, tool_registry):
+        async def on_register_tools(self, tool_registry):
             tool_registry.extend(fns)
 
     plugin.pm.register(Source(), name="fake_source")

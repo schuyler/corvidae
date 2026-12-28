@@ -303,7 +303,7 @@ class Declarer(CorvidaePlugin):
 
 @pytest.fixture
 async def started(tmp_path):
-    """Start Agents with ``plugins`` loaded; ``persisted`` is what persist_message (the jsonl log) got."""
+    """Start Agents with ``plugins`` loaded; ``persisted`` is what on_message_logged (the jsonl log) got."""
     made = []
 
     async def start(*plugins):
@@ -312,7 +312,7 @@ async def started(tmp_path):
 
         class Recorder:
             @hookimpl
-            async def persist_message(self, channel, message, message_type):
+            async def on_message_logged(self, channel, message, message_type, message_id):
                 persisted.append(message)
 
         llm = NonCallableMagicMock(spec=LLMPlugin)
@@ -679,7 +679,7 @@ async def test_a_read_file_result_of_a_spill_file_renders_fenced(started):
     from corvidae.tools import FileToolsPlugin
 
     registry: list = []
-    FileToolsPlugin(None).register_tools(tool_registry=registry)
+    await FileToolsPlugin(None).on_register_tools(tool_registry=registry)
     read_file_fn = next(t.fn for t in registry if t.name == "read_file")
     call = {"id": "call_1", "type": "function", "function": {
         "name": "read_file", "arguments": json.dumps({"path": SPILL})}}
@@ -814,13 +814,13 @@ def test_a_person_rows_header_is_still_not_counted() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_shell_and_task_pipeline_declare_untrusted_output():
+async def test_shell_and_task_pipeline_declare_untrusted_output():
     """R1: the two tools that can print a spill file's contents declare it."""
     from corvidae.tool import declares_untrusted_output
     from corvidae.tools import ShellToolPlugin
 
     registry: list = []
-    ShellToolPlugin(None).register_tools(tool_registry=registry)
+    await ShellToolPlugin(None).on_register_tools(tool_registry=registry)
     fns = {t.name: t.fn for t in registry}
     for name in ("shell", "task_pipeline"):
         assert declares_untrusted_output(fns[name]), f"{name} must declare returns_untrusted"
@@ -832,7 +832,7 @@ async def test_a_shell_result_renders_fenced(started):
     from corvidae.tools import ShellToolPlugin
 
     registry: list = []
-    ShellToolPlugin(None).register_tools(tool_registry=registry)
+    await ShellToolPlugin(None).on_register_tools(tool_registry=registry)
     shell_fn = next(t.fn for t in registry if t.name == "shell")
     call = {"id": "call_sh", "type": "function", "function": {
         "name": "shell", "arguments": json.dumps({"command": "cat spill.txt"})}}
@@ -854,7 +854,7 @@ async def test_a_task_pipeline_result_renders_fenced(started):
     from corvidae.tools import ShellToolPlugin
 
     registry: list = []
-    ShellToolPlugin(None).register_tools(tool_registry=registry)
+    await ShellToolPlugin(None).on_register_tools(tool_registry=registry)
     pipeline_fn = next(t.fn for t in registry if t.name == "task_pipeline")
     call = {"id": "call_tp", "type": "function", "function": {
         "name": "task_pipeline", "arguments": json.dumps({"definition": "tasks: []"})}}

@@ -142,7 +142,7 @@ class TestPhase0Acceptance:
             conv.tool_view = ToolView()
             channel.conversation = conv
 
-            result = await compaction.resolve_compaction(
+            result = await compaction.resolve_agent_compaction(
                 channel=channel, conversation=conv, max_tokens=120
             )
             assert result is True

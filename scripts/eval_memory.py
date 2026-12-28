@@ -142,7 +142,7 @@ async def run_live_evaluation(args) -> None:
     import aiosqlite
     from corvidae_cognition.memory import MemoryPlugin
 
-    from corvidae.hooks import create_plugin_manager
+    from corvidae.hooks import create_plugin_manager, install_plugin_hookspecs
     from corvidae.llm_plugin import LLMPlugin
     from corvidae.metrics import UsageLogPlugin
     from corvidae.persistence import PersistencePlugin, init_db
@@ -205,6 +205,7 @@ async def run_live_evaluation(args) -> None:
     pm.register(memory_plugin, name="memory")
     await memory_plugin.on_init(pm=pm, config=config)
 
+    install_plugin_hookspecs(pm)
     await llm.on_start(config=config)
 
     usage = UsageLogPlugin()
@@ -723,7 +724,7 @@ async def run_snapshot_evaluation(
     import aiosqlite
     from corvidae_cognition.memory import MemoryPlugin
 
-    from corvidae.hooks import create_plugin_manager
+    from corvidae.hooks import create_plugin_manager, install_plugin_hookspecs
     from corvidae.llm_plugin import LLMPlugin
     from corvidae.persistence import PersistencePlugin
     from corvidae.runtime import Runtime
@@ -774,6 +775,7 @@ async def run_snapshot_evaluation(
             llm = LLMPlugin()
             pm.register(llm, name="llm")
             await llm.on_init(pm=pm, config=config)
+            install_plugin_hookspecs(pm)
             llm_start_reached = True
             await llm.on_start(config=config)
         except ValueError as exc:

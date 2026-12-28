@@ -162,13 +162,13 @@ async def _say(env, text):
 
 
 class PersistedTraceIds:
-    """Records every originating trace id, in order (on_message_persisted)."""
+    """Records every originating trace id, in order (on_trace_started)."""
 
     def __init__(self):
         self.trace_ids: list[str] = []
 
     @hookimpl
-    async def on_message_persisted(self, channel, trace_id, rowid, text, annotations):
+    async def on_trace_started(self, channel, trace_id, rowid, text, annotations):
         self.trace_ids.append(trace_id)
 
 
@@ -426,7 +426,7 @@ class TestOrigin:
             # only for channels it holds, so the registry holds this one.
             add_kernel_registry(pm).channels[channel.id] = channel
             # A real outcome_log on a file DB admits "old"; gates never saw it.
-            persistence = PersistencePlugin()
+            persistence = PersistencePlugin(pm)
             persistence.db = db
             pm.register(persistence, name="persistence")
             outcome = OutcomeLogPlugin()
@@ -454,11 +454,11 @@ def _quiet_config(**send):
 
 
 async def _gate_with_tools(config):
-    """A gate on stubs after on_init, plus the tools register_tools offers."""
+    """A gate on stubs after on_init, plus the tools on_register_tools offers."""
     gate, log, channel = await _gate(config)
     await gate.on_init(pm=gate.pm, config=config)
     registry: list = []
-    gate.register_tools(tool_registry=registry)
+    await gate.on_register_tools(tool_registry=registry)
     return gate, log, channel, {tool.name: tool for tool in registry}
 
 
@@ -578,7 +578,7 @@ class TestQuietOrigins:
         """A quiet origin added by hot reload is vetoed at once, and the tool
         registered at startup lifts that veto with no restart (#925)."""
         gate, _log, channel, tools = await _gate_with_tools({})
-        await gate.on_config_reload(config=_QUIET)
+        await gate.on_config_watcher_reloaded(config=_QUIET)
         assert await _final(gate, channel, _GITHUB, trace_id="t1") is False
         await _speak_up(tools, channel, trace_id="t2")
         assert await _final(gate, channel, _GITHUB, trace_id="t2") is None
@@ -719,7 +719,7 @@ class TestRemovedGateKeys:
         }
     }
 
-    @pytest.mark.parametrize("hook", ["on_init", "on_config_reload"])
+    @pytest.mark.parametrize("hook", ["on_init", "on_config_watcher_reloaded"])
     async def test_each_removed_key_is_warned_by_name(self, hook, caplog):
         from corvidae_cognition.gates import GatePlugin
 
@@ -728,7 +728,7 @@ class TestRemovedGateKeys:
             if hook == "on_init":
                 await gate.on_init(pm=gate.pm, config=self._REMOVED)
             else:
-                await gate.on_config_reload(config=self._REMOVED)
+                await gate.on_config_watcher_reloaded(config=self._REMOVED)
         messages = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
         for key in ("gate.engagement.enforce", "gate.engagement.threshold",
                     "gate.send.enforce", "gate.send.min_salience"):
