@@ -1985,7 +1985,7 @@ class Agent(CorvidaePlugin):
         reply: _GatedReply,
     ) -> None:
         """Steps 8 to 9: put the reply in the window and the log, send its
-        reasoning, and mark what the gates withheld."""
+        reasoning, and mark what the gates vetoed."""
         # 8. Append assistant message and log it, attaching the resolved
         # rowid to the window copy (same rule as step 4). A vetoed final
         # persists as UNSENT: in the window, never sent.
