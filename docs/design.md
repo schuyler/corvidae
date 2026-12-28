@@ -3232,8 +3232,11 @@ the map doesn't name uses its kind's default profile (`LLMConfig.profile_for`).
 There are no fallback chains. Main turns are not a stage: they use the
 default chat profile, unless their channel names one (`channels.<id>.profile`).
 
-`LLMPlugin.get_client()` returns the default chat profile's client (main
-turns). `get_client(stage)` returns the client for a registered stage, or
+`LLMPlugin.get_client()` returns the default chat profile's client, which
+runs the main turns of every channel that names no profile.
+`client_for_profile(name)` returns the running chat client of a profile named
+directly, or `None`; the agent uses it for a channel that names one.
+`get_client(stage)` returns the client for a registered stage, or
 `None` when the stage has no profile (the kind has no default and the map
 doesn't name the stage: with no embedding profile the `embedding` stage gets
 no client and memory degrades to keyword search). An unregistered name

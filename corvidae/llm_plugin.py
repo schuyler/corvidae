@@ -771,7 +771,8 @@ class LLMPlugin(CorvidaePlugin):
         a profile directly, so the caller needs the profile-keyed surface.
         Clients are built at startup, so a reload can name a profile that was
         added since, or that was an embedding profile then. Both return None,
-        and the turn path warns and falls back to the main client.
+        and the turn path warns and falls back to the default chat
+        profile.
         """
         client = self._clients.get(profile)
         if client is None or self._config.profiles[profile]["kind"] != "chat":

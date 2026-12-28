@@ -211,14 +211,10 @@ Base PRD text, added as §3.1 item 20 when this was built (#1050):
 
 ### K2. A channel's main turn can name its profile (§3.2.7, §3.8.1)
 
-`Agent` takes one client for every channel's main turn
-(`llm.get_client()` in `corvidae/agent.py`), and `ChannelConfig`
-(`corvidae/channel.py`) has no profile field.
-
-`ChannelConfig` gains `profile: str | None`, added to
-`CHANNEL_ENTRY_KEYS`. When it is set, the main turn uses that profile's
-client; `get_client` takes a stage today (`corvidae/llm_plugin.py`), so
-it gains a lookup by profile.
+`ChannelConfig` (`corvidae/channel.py`) has `profile: str | None`. When
+it is set, `Agent` runs the channel's main turns on that profile's client,
+from `LLMPlugin.client_for_profile` (`corvidae/llm_plugin.py`). The rest of
+K2, below, is not built.
 
 A fork of a channel's window takes its client from
 `llm.get_client(stage)` today (`corvidae/agent.py`), which resolves a

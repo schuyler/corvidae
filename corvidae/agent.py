@@ -37,7 +37,7 @@ from enum import Enum
 from pathlib import Path
 
 from corvidae.clock import Clock, Timer
-from corvidae.llm import LLMHTTPError, is_backend_unreachable
+from corvidae.llm import LLMClient, LLMHTTPError, is_backend_unreachable
 
 if TYPE_CHECKING:
     from corvidae.tool_collection import ToolCollectionPlugin
@@ -991,7 +991,8 @@ class Agent(CorvidaePlugin):
         tool_schemas: list[dict],
         llm_overrides: dict | None,
         item: QueueItem | None = None,
-        client: "LLMClient | None" = None,
+        *,
+        client: LLMClient,
     ) -> AgentTurnResult | None:
         """Call run_agent_turn and handle LLM errors.
 
@@ -999,20 +1000,19 @@ class Agent(CorvidaePlugin):
         already sent to the channel via the send hook, unless a
         should_send_response gate vetoed the "error" emission). ``item``
         supplies the trace id and annotations for that gate. ``client``
-        overrides the agent-wide client for this turn (a channel-scoped
-        profile); None keeps the main client.
+        runs the turn: the channel's own profile's, or the default chat
+        profile's.
         """
-        turn_client = client if client is not None else self._client
         try:
-            result = await run_agent_turn(turn_client, messages, tool_schemas, extra_body=llm_overrides)
+            result = await run_agent_turn(client, messages, tool_schemas, extra_body=llm_overrides)
             # A final reply that reopened reasoning after its answer is
-            # discarded and re-run once when the turn client's reasoning_reopened is
+            # discarded and re-run once when the client's reasoning_reopened is
             # "rerun"; the client already cut and logged it, and a second
             # reopen is simply the cut text (#348).
             if (
                 result.reasoning_reopened
                 and not result.tool_calls
-                and getattr(turn_client, "reasoning_reopened", "truncate") == "rerun"
+                and getattr(client, "reasoning_reopened", "truncate") == "rerun"
             ):
                 logger.warning(
                     "reply on channel %s reopened reasoning after its answer; "
@@ -1021,7 +1021,7 @@ class Agent(CorvidaePlugin):
                     extra={"channel": channel.id},
                 )
                 messages.pop()
-                result = await run_agent_turn(turn_client, messages, tool_schemas, extra_body=llm_overrides)
+                result = await run_agent_turn(client, messages, tool_schemas, extra_body=llm_overrides)
             # A reply cut off mid-reasoning (no tool calls) is re-run once with
             # the same messages; run_agent_turn appended the failed message, so
             # drop it first. A second cut-off raises into the LLM-error path.
@@ -1035,7 +1035,7 @@ class Agent(CorvidaePlugin):
                     extra={"channel": channel.id},
                 )
                 messages.pop()
-                result = await run_agent_turn(turn_client, messages, tool_schemas, extra_body=llm_overrides)
+                result = await run_agent_turn(client, messages, tool_schemas, extra_body=llm_overrides)
                 if result.reasoning_unfinished and not result.tool_calls:
                     raise GenerationCutOff(channel.id)
         except Exception as exc:
@@ -1823,7 +1823,7 @@ class Agent(CorvidaePlugin):
 
             # Channel-scoped profile override: a channel config can name an
             # llm.profiles entry; that profile's client runs this channel's
-            # turns instead of the agent-wide main one.
+            # turns instead of the default chat profile's.
             turn_client = self._client
             profile = resolved.get("profile")
             if profile:

@@ -184,7 +184,7 @@ class ChannelConfig:
     # Parallel tool calls allowed per turn; None = no limit (#285).
     max_tool_calls_per_turn: int | None = None
     # An llm.profiles entry (kind chat) whose client runs this channel's
-    # turns instead of the agent-wide main profile; None = main.
+    # turns; None = the default chat profile (llm.defaults.chat).
     # Channel-scoped: one channel can run a fast profile alone without
     # moving the agent-wide default.
     profile: str | None = None
@@ -754,8 +754,7 @@ def parse_channel_config(config: dict) -> ParsedChannels:
     # the agent-wide profile (#1516). A value here is refused at load —
     # null reads as unset, the repo-wide idiom. The resolve() fallback
     # line stays: transport-wide entries arrive through the same dict.
-    _agent = config.get("agent")
-    if isinstance(_agent, dict) and _agent.get("profile") is not None:
+    if config.get("agent", {}).get("profile") is not None:
         raise ValueError(
             "agent.profile is not a config key; llm.defaults.chat sets the "
             "agent-wide profile"
