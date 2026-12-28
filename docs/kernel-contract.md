@@ -122,6 +122,9 @@ tool result; a notification; context a plugin injected; a marker the loop
 adds; or a summary, which stands in the window for the messages it replaced. A
 conversation is every message a channel has had, in order.
 
+Guarantees 9 and 10 hold while the persistence plugin is loaded. Without it
+nothing is logged and a restart begins every window empty.
+
 1. A turn makes one model call. The tool calls the model asks for run outside
    the turn.
 2. A channel keeps taking inbound messages while its tools run: one that
