@@ -1045,7 +1045,8 @@ sends that profile's requests, conversation content included, to the
 provider. A stage sends to whatever profile
 `llm.stages` maps it to, and to its kind's default profile when the map
 doesn't name it (no fallback chains). Main turns go to the default chat
-profile. With no `llm.stages` entries that is two endpoints, the default chat
+profile unless their channel names another (`channels.<id>.profile`).
+With no `llm.stages` entries and no channel profiles that is two endpoints, the default chat
 profile's and the default embedding profile's; each mapping adds the stage's traffic to the mapped profile's
 endpoint and takes it off the default's. Two profiles on one provider share its endpoint, so
 mapping a stage to a profile on another provider is what moves its traffic.
@@ -1053,7 +1054,7 @@ Weigh the endpoint per stage:
 
 | Stage | What it sends |
 |---|---|
-| main turns (not a stage) | The agent's turns: system prompt, window, tool calls and results. Default chat profile. |
+| main turns (not a stage) | The agent's turns: system prompt, window, tool calls and results. The profile the channel names (`channels.<id>.profile`), else the default chat profile. |
 | `compaction` | The dropped prefix, in a fork or, on a miss or with forks off, as a plain view call. On a miss it is the uncapped prefix at the cut, since the window is over budget when compaction runs. |
 | `consolidation` | The same window as a fork, and for a range that has left the window the rebuilt view (PRD §3.8), one segment at a time, trimmed to the channel's `max_context_tokens` (an oversized row or tool cycle can still exceed it). |
 | `appraisal`, `critique` | The window at run time (the provenance check, the prefix ending at the exchange's reply), with the stage's instruction. These are forks, and a fork is a rendered view like any other: mapping the stage off the default chat profile sends the whole window, system prompt and tool schemas to the other endpoint. |
@@ -1064,12 +1065,15 @@ Weigh the endpoint per stage:
 The view is the whole window the agent held: the system prompt (identity and
 register), CONTEXT blocks, tool calls and their results, and earlier
 summaries. A remote provider is a disclosure decision for every stage mapped
-to it, and for main turns if it is the default chat profile.
+to it, for the main turns of every channel that names its profile, and for
+all other main turns if it is the default chat profile.
 
 The provider also sees whatever untrusted text those stages carry. Treat a
 remote profile as a disclosure decision per stage, not only a cost one. All
 of `llm:` is read at startup, so a repointed provider, profile or stage takes effect at
-the next restart, not when `agent.yaml` is saved.
+the next restart, not when `agent.yaml` is saved. A transport-wide
+`channels` entry's `profile` is not under `llm:`: a reload moves its
+channels' next turns to the named profile's endpoint.
 
 The key can live in the daemon's environment (`api_key: "${VAR}"`), which
 keeps it out of a tracked `agent.yaml`. As with MCP tokens (finding 6), that

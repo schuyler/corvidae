@@ -1828,16 +1828,16 @@ class Agent(CorvidaePlugin):
             profile = resolved.get("profile")
             if profile:
                 # The agent plugin hard-depends on llm (depends_on), so the
-                # plugin is loaded whenever a turn runs; parse-time validation
-                # guarantees the name. The None branch stays live: a reload can
-                # add a profile and a wide entry naming it before the restart
-                # that creates its client.
+                # plugin is loaded whenever a turn runs. The name was checked
+                # against the config file, but clients are built at startup: a
+                # reload can name a profile whose chat client needs a restart.
                 llm = self.pm.get_plugin("llm")
                 profiled = llm.client_for_profile(profile)
                 if profiled is None:
                     logger.warning(
-                        "channel %s: profile %r has no client; using main; "
-                        "a profile added after startup needs a restart",
+                        "channel %s: profile %r has no running chat client; using "
+                        "the default chat profile; a profile added or made a "
+                        "chat profile after startup needs a restart",
                         channel.id, profile,
                         extra={"channel": channel.id},
                     )

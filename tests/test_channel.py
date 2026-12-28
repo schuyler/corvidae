@@ -728,9 +728,8 @@ class TestChannelProfileOverride:
         assert "snap" in msg
 
     def test_non_string_profile_key_rejected_with_value_error(self):
-        # The rendering pin moved: parse_llm_config rejects non-string
-        # profile names (#471) before channel validation builds any list,
-        # so the accepted-list message can no longer carry an int key.
+        # parse_llm_config rejects non-string profile names (#471), so the
+        # channel check never builds its accepted list from an int key.
         config = {
             "llm": {"profiles": {123: {}, "snap": {}}},
             "channels": {"phone:call-1": {"profile": "turbo"}},
@@ -769,7 +768,7 @@ class TestChannelProfileOverride:
         }
         with pytest.raises(ValueError) as excinfo:
             parse_channel_config(config)
-        assert "embedding profile" in str(excinfo.value)
+        assert "a profile of kind embedding" in str(excinfo.value)
         config["channels"] = {"phone:call-1": {"profile": "main"}}
         assert parse_channel_config(config).exact[0][3].profile == "main"
 

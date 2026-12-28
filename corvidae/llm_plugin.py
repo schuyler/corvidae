@@ -765,14 +765,18 @@ class LLMPlugin(CorvidaePlugin):
         return self._clients[profile] if profile is not None else None
 
     def client_for_profile(self, profile: str) -> LLMClient | None:
-        """The client for a profile named directly, or None when it has none.
+        """The running chat client for a profile named directly, or None.
 
         Stage-based lookup maps through llm.stages; a channel config names
         a profile directly, so the caller needs the profile-keyed surface.
-        Unknown names return None — the turn path warns and falls back to
-        the main client.
+        Clients are built at startup, so a reload can name a profile that was
+        added since, or that was an embedding profile then. Both return None,
+        and the turn path warns and falls back to the main client.
         """
-        return self._clients.get(profile)
+        client = self._clients.get(profile)
+        if client is None or self._config.profiles[profile]["kind"] != "chat":
+            return None
+        return client
 
     def profile_config(self, stage: str | None = None) -> dict:
         """The resolved settings of ``stage``'s profile, or {} when it has

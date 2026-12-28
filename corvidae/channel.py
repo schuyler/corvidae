@@ -527,12 +527,17 @@ def _short_repr(value: object) -> str:
     return text
 
 
-def _check_profile_name(value, chat_profiles, parsed_profiles, where):
+def _check_profile_name(
+    value: object,
+    chat_profiles: frozenset[str],
+    parsed_profiles: dict[str, dict],
+    where: str,
+) -> None:
     """Raise unless value is None or names a chat-kind llm.profiles entry.
 
     Checked against the PARSED profiles: parse_llm_config has absorbed null
-    blocks and resolved extends, so the accepted set is what a turn can
-    actually run on. parsed_profiles empty means the config carries no llm
+    blocks and resolved extends, so the accepted set is the config's
+    chat-kind profiles. parsed_profiles empty means the config carries no llm
     section — the minimal case, where any unadorned string is accepted and
     the turn path warns and falls back when the name has no client. Messages
     follow llm_plugin's _profile_name and defaults-kind patterns.
@@ -552,10 +557,10 @@ def _check_profile_name(value, chat_profiles, parsed_profiles, where):
             f"profiles: {', '.join(sorted(chat_profiles))}"
         )
     if value not in chat_profiles:
-        kind = parsed_profiles[value].get("kind", "chat")
+        kind = parsed_profiles[value]["kind"]
         raise ValueError(
-            f"{where} names {value!r}, a {kind} profile; name a profile "
-            f"of kind chat"
+            f"{where} names {value!r}, a profile of kind {kind}; name a "
+            f"profile of kind chat"
         )
 
 
@@ -645,18 +650,18 @@ def parse_channel_config(config: dict) -> ParsedChannels:
     parsed: list[tuple[str, str, str, ChannelConfig]] = []
     # Profile names for entry validation come from the PARSED llm section:
     # parse_llm_config absorbs null blocks, resolves extends, and fills
-    # kind, so the accepted set is exactly the chat-kind profiles a turn can
-    # run on. Startup and reload parse llm before channels (runtime.py,
+    # kind, so the accepted set is exactly the config's chat-kind
+    # profiles. Startup and reload parse llm before channels (runtime.py,
     # config_watcher.py), so a config reaching here with an llm section is
     # already valid. No llm section is the minimal case: any unadorned string
     # is accepted, and the turn path warns and falls back when the name has
     # no client.
-    _llm_section = config.get("llm") if isinstance(config, dict) else None
+    _llm_section = config.get("llm")
     _llm_cfg = parse_llm_config(_llm_section) if _llm_section is not None else None
     parsed_profiles = _llm_cfg.profiles if _llm_cfg is not None else {}
     chat_profiles = frozenset(
         name for name, block in parsed_profiles.items()
-        if block.get("kind", "chat") == "chat"
+        if block["kind"] == "chat"
     )
 
     wide: list[WideEntry] = []
