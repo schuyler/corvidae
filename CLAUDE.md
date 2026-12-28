@@ -74,9 +74,9 @@ Things that are easy to get wrong and won't fail loudly:
   `packages/corvidae-cognition/pyproject.toml` for cognition plugins).
   Without it the plugin is simply never loaded — no error.
 - **Transports subclass `TransportPlugin`** (`corvidae/hooks.py`), which
-  filters outbound `send` events for them. Inbound hooks
-  (`should_process_message`, `on_message_admitted`/`rejected`/`persisted`)
-  still reach every transport, so a transport's inbound hookimpls must open
+  filters outbound `on_send` events for them. Inbound hooks
+  (`should_process_message`, `on_message_admitted`, `on_message_rejected`,
+  `on_trace_started`) still reach every transport, so a transport's inbound hookimpls must open
   with `if not self.owns(channel): return`. Omitting it makes one transport
   act on another's messages.
 - **Declare dependencies** with `depends_on = frozenset({"registry"})` and

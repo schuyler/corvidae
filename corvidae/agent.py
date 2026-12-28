@@ -516,6 +516,20 @@ class AgentPluginSpec:
         """
 
 
+@dataclass(frozen=True)
+class _GatedReply:
+    """A turn's result after the send gate: what enters the window and
+    whether it may be sent."""
+
+    # The model's result, its text moved into reasoning when the channel
+    # shows tool-turn text as reasoning.
+    result: AgentTurnResult
+    assistant_message: dict[str, Any]
+    display_text: str | None
+    unsent: bool
+    will_dispatch: bool
+
+
 class Agent(CorvidaePlugin):
     hookspecs = AgentPluginSpec
 
@@ -1772,6 +1786,268 @@ class Agent(CorvidaePlugin):
             )
         return persist_seconds
 
+    def _retry_superseded(self, item: QueueItem, channel: Channel) -> bool:
+        """True when ``item`` is a retry the channel no longer has pending."""
+        # A retry only runs while it is still the channel's pending one; a
+        # newer successful turn may have dropped it after its timer fired.
+        state = self._turn_retries.get(channel.id)
+        if state is None or state.item is not item:
+            logger.debug(
+                "retry superseded on channel %s (trace_id %s)",
+                channel.id, item.trace_id,
+                extra={"channel": channel.id, "trace_id": item.trace_id},
+            )
+            return True
+        return False
+
+    async def _open_window(self, channel: Channel) -> ContextWindow:
+        """Step 1: the channel's window, built on first use."""
+        # 1. Lazy-initialize conversation on the channel
+        if channel.conversation is None:
+            conv = ContextWindow(channel.id, chars_per_token=self._chars_per_token)
+            # Identity first, then the channel's register (#316).
+            conv.system_prompt = await self.channel_system_prompt(channel)
+            # The tool set is fixed for the conversation, like the system
+            # prompt it sits beside at the head of the prompt (principle 2).
+            conv.tool_view = self._build_tool_view(channel)
+            conv.fence_key = self._fence_key
+            history = await self.pm.ahook.resolve_conversation(channel=channel)
+            if history:
+                conv.messages = history
+            channel.conversation = conv
+        return channel.conversation
+
+    async def _admit_to_window(
+        self,
+        item: QueueItem,
+        channel: Channel,
+        conv: ContextWindow,
+        absorbed: list[QueueItem],
+        conversation_message: dict[str, Any],
+        request_text: str,
+    ) -> float:
+        """Step 4: append and log the item's message, behind its burst.
+
+        Returns the seconds spent persisting, for the turn's phase timing.
+        """
+        # 4 + 4c. Absorbed burst messages first, in arrival order, each
+        # under its own trace (they are USER items, so each one fires
+        # on_trace_started); then the owner's message.
+        # Persist time covers every row the turn writes, burst included.
+        persist_seconds = 0.0
+        for absorbed_item in absorbed:
+            absorbed_result = self._build_conversation_message(absorbed_item)
+            if absorbed_result is None:
+                continue
+            persist_seconds += await self._append_and_persist_message(
+                channel, conv, absorbed_item, *absorbed_result,
+            )
+        persist_seconds += await self._append_and_persist_message(
+            channel, conv, item, conversation_message, request_text,
+        )
+        return persist_seconds
+
+    async def _compact(
+        self, channel: Channel, conv: ContextWindow, max_tokens: int
+    ) -> None:
+        """Step 5: offer the window to the compaction hook."""
+        # 5. Compact if approaching context limit
+        try:
+            await self.pm.ahook.resolve_agent_compaction(
+                channel=channel, conversation=conv,
+                max_tokens=max_tokens,
+            )
+        except Exception as exc:
+            self._warn_compaction_failed(channel, exc)
+
+    def _cut_to_budget(
+        self, channel: Channel, conv: ContextWindow, max_ctx: int
+    ) -> None:
+        """Step 5b: cut the window toward ``max_ctx`` and warn about what was
+        cut, or that it still does not fit."""
+        # 5b. Hard ceiling (#308, PRD §3.3.2): whatever compaction did or
+        # skipped, a window over max_context_tokens loses its oldest rows from
+        # memory (message_log keeps them). Not wrapped: fit_to_budget cannot
+        # raise on any row the window can hold (§3.1.18.1, #392), so a wrapper
+        # here would only hide a defect in that guarantee.
+        dropped, truncated = conv.fit_to_budget(max_ctx)
+        still_over = conv.token_estimate() > max_ctx
+        if dropped or truncated or still_over:
+            self._warn_over_budget(channel, conv, max_ctx, dropped, truncated)
+
+    async def _inject_context(
+        self, item: QueueItem, channel: Channel, conv: ContextWindow
+    ) -> None:
+        """Step 6: fire ``before_agent_turn`` and log the rows it added."""
+        # 6. Let plugins inject context before the LLM call
+        msg_count_before = len(conv.messages)
+        # Observe hook, as above (#1094, #1097).
+        await self.pm.ahook.before_agent_turn(
+            channel=channel, trace_id=item.trace_id, annotations=item.annotations,
+        )
+        # Log any messages injected by before_agent_turn. Messages
+        # already carrying a _db_id were persisted by their producer —
+        # logging again would double-store them.
+        for msg in conv.messages[msg_count_before:]:
+            if isinstance(msg.get("_db_id"), int):
+                continue
+            mt = msg.get("_message_type", MessageType.MESSAGE)
+            await self._log_message(channel, msg, msg, mt)
+
+    async def _call_model(
+        self, item: QueueItem, channel: Channel, conv: ContextWindow
+    ) -> AgentTurnResult | None:
+        """Step 7: build the prompt and make the turn's model call."""
+        # 7. Build prompt and call run_agent_turn (single LLM invocation)
+        messages = conv.build_prompt(
+            frozenset(channel.pending_tool_call_ids),
+            mid_conversation_system_role=self._mid_conversation_system_role,
+        )
+        llm_overrides = self._llm_overrides(channel)
+        if self._request_logprobs:
+            llm_overrides["logprobs"] = True
+
+        return await self._run_turn(
+            channel, messages, self._tool_view(channel).schemas, llm_overrides or None,
+            item,
+        )
+
+    async def _gate_reply(
+        self,
+        item: QueueItem,
+        channel: Channel,
+        result: AgentTurnResult,
+        resolved: dict,
+        max_turns_limit: int,
+    ) -> _GatedReply:
+        """Step 7b: decide what enters the window and whether it may be sent."""
+        # 7b. The persistence-controlling send gate (trap #6). It fires only
+        # when this result's tool calls will NOT dispatch — a text result,
+        # or the max-turns branch — because hiding an assistant message
+        # whose calls dispatch would orphan its tool rows on reload. The
+        # dispatch condition is computed once here and _handle_response
+        # takes the same branch (turn_counter does not move in between).
+        # The gate checks exactly what would be sent: the display text, or
+        # the max-turns fallback on that branch.
+        will_dispatch = bool(result.tool_calls) and channel.turn_counter < max_turns_limit
+        assistant_message = result.message
+        display_text: str | None = None
+        unsent = False
+        if (
+            will_dispatch
+            and result.text
+            and resolved["tool_turn_text"] == ToolTurnText.REASONING
+        ):
+            # The text becomes reasoning in the row, the window and the
+            # thinking emission; _handle_response then sees no text (#1447).
+            reasoning = result.message.get("reasoning_content")
+            assistant_message = {
+                **result.message,
+                "content": "",
+                "reasoning_content": (
+                    f"{reasoning}\n\n{result.text}" if reasoning else result.text
+                ),
+            }
+            result = replace(result, message=assistant_message, text="")
+        if not will_dispatch:
+            if result.tool_calls:
+                # Max-turns: these calls never dispatch, so a row that kept
+                # them would dangle on reload. Strip them from the row AND
+                # the window copy (one dict feeds both), whatever the verdict.
+                assistant_message = {
+                    k: v for k, v in result.message.items() if k != "tool_calls"
+                }
+                if assistant_message.get("content") is None:
+                    assistant_message["content"] = ""
+            display_text = await self._resolve_display_text(
+                channel, result,
+                fallback=MAX_TURNS_FALLBACK_MESSAGE if result.tool_calls else None,
+            )
+            if not result.tool_calls and not (display_text or "").strip():
+                # An empty final is a decline (PRD §3.7 output gate items 5
+                # and 6): withhold it without consulting the gate.
+                unsent = True
+            else:
+                unsent = not await self._gate_send(channel, display_text, "final", item)
+        return _GatedReply(
+            result=result,
+            assistant_message=assistant_message,
+            display_text=display_text,
+            unsent=unsent,
+            will_dispatch=will_dispatch,
+        )
+
+    async def _record_reply(
+        self,
+        item: QueueItem,
+        channel: Channel,
+        conv: ContextWindow,
+        reply: _GatedReply,
+    ) -> None:
+        """Steps 8 to 9: put the reply in the window and the log, send its
+        reasoning, and mark what the gates vetoed."""
+        # 8. Append assistant message and log it, attaching the resolved
+        # rowid to the window copy (same rule as step 4). A vetoed final
+        # persists as UNSENT: in the window, never sent.
+        # The response hooks release a transport's typing slot on a final,
+        # so an item that replied or dispatched never reports "nothing"
+        # (#424).
+        item.outcome = "continues" if reply.will_dispatch else "replied"
+        message_type = MessageType.UNSENT if reply.unsent else MessageType.MESSAGE
+        conv.append(reply.assistant_message, message_type)
+        assistant_in_window = conv.messages[-1]
+        await self._log_message(
+            channel, assistant_in_window, reply.assistant_message, message_type
+        )
+
+        # 8b. Send an OutboundThinking event if the LLM produced
+        # reasoning_content, unless the thinking gate vetoes it.
+        unsent_markers: list[tuple[str, str]] = []
+        if reply.unsent:
+            unsent_markers.append(("final", reply.display_text or ""))
+        reasoning_text = reply.result.message.get("reasoning_content")
+        # A vetoed final withholds its reasoning with it: the reasoning
+        # often carries the answer, and the final marker already covers
+        # the whole response, so the thinking gate is not consulted.
+        if reasoning_text and not reply.unsent:
+            if await self._gate_send(channel, reasoning_text, "thinking", item):
+                await self.pm.ahook.on_send(
+                    channel=channel, event=OutboundThinking(text=reasoning_text)
+                )
+            else:
+                unsent_markers.append(("thinking", reasoning_text))
+
+        # 9. Mark each vetoed emission in the window (persisted, so the
+        # marker reloads beside the row it describes).
+        for emission, text in unsent_markers:
+            await self._append_unsent_marker(channel, emission, text)
+
+    @staticmethod
+    def _log_item_timing(
+        item: QueueItem,
+        conv: ContextWindow | None,
+        total_seconds: float,
+        phases: dict[str, float],
+        outcome: str,
+        prompt_tokens: int | None,
+    ) -> None:
+        """Log the ``queue item timing`` record that closes an item's stage."""
+        logger.info(
+            "queue item timing",
+            extra={
+                "channel": item.channel.id,
+                "trace_id": item.trace_id,
+                "role": item.role.value,
+                "total_ms": round(total_seconds * 1000),
+                # One key set whatever the outcome, so one reader handles
+                # every record (#469).
+                **{f"{k}_ms": round(v * 1000) for k, v in phases.items()},
+                "outcome": outcome,
+                "prompt_tokens": prompt_tokens,
+                "message_count": len(conv.messages) if conv else 0,
+            },
+        )
+
     async def _process_queue_item_attributed(
         self, item: QueueItem, channel: Channel, absorbed: list[QueueItem]
     ) -> None:
@@ -1781,17 +2057,8 @@ class Agent(CorvidaePlugin):
         ``item`` is the burst's last message and owns the turn. Empty for
         every other item.
         """
-        # A retry only runs while it is still the channel's pending one; a
-        # newer successful turn may have dropped it after its timer fired.
-        if item.retry:
-            state = self._turn_retries.get(channel.id)
-            if state is None or state.item is not item:
-                logger.debug(
-                    "retry superseded on channel %s (trace_id %s)",
-                    channel.id, item.trace_id,
-                    extra={"channel": channel.id, "trace_id": item.trace_id},
-                )
-                return
+        if item.retry and self._retry_superseded(item, channel):
+            return
         _t0 = time.monotonic()
         _phases: dict[str, float] = {}
         # One INFO line per item that does real work, at the moment the item
@@ -1848,21 +2115,7 @@ class Agent(CorvidaePlugin):
             self._refresh_tools_if_changed()
 
             _t_conv_init_start = time.monotonic()
-
-            # 1. Lazy-initialize conversation on the channel
-            if channel.conversation is None:
-                conv = ContextWindow(channel.id, chars_per_token=self._chars_per_token)
-                # Identity first, then the channel's register (#316).
-                conv.system_prompt = await self.channel_system_prompt(channel)
-                # The tool set is fixed for the conversation, like the system
-                # prompt it sits beside at the head of the prompt (principle 2).
-                conv.tool_view = self._build_tool_view(channel)
-                conv.fence_key = self._fence_key
-                history = await self.pm.ahook.resolve_conversation(channel=channel)
-                if history:
-                    conv.messages = history
-                channel.conversation = conv
-            conv = channel.conversation
+            conv = await self._open_window(channel)
             _phases["conv_init"] = time.monotonic() - _t_conv_init_start
 
             # 2. Reset turn_counter when this item originates a new trace
@@ -1884,22 +2137,9 @@ class Agent(CorvidaePlugin):
             # Steps 4-6 already ran on the first attempt of a retried turn (its
             # output is in the window), so a retry goes straight to the LLM call.
             if not item.retry:
-                # 4 + 4c. Absorbed burst messages first, in arrival order, each
-                # under its own trace (they are USER items, so each one fires
-                # on_trace_started); then the owner's message.
-                # Persist time covers every row the turn writes, burst included.
-                persist_seconds = 0.0
-                for absorbed_item in absorbed:
-                    absorbed_result = self._build_conversation_message(absorbed_item)
-                    if absorbed_result is None:
-                        continue
-                    persist_seconds += await self._append_and_persist_message(
-                        channel, conv, absorbed_item, *absorbed_result,
-                    )
-                persist_seconds += await self._append_and_persist_message(
-                    channel, conv, item, conversation_message, request_text,
+                _phases["persist"] = await self._admit_to_window(
+                    item, channel, conv, absorbed, conversation_message, request_text,
                 )
-                _phases["persist"] = persist_seconds
 
                 # 4b. Batch tool results: if this is a tool-result notification and
                 # there are still pending tool calls, skip the LLM call.
@@ -1925,184 +2165,52 @@ class Agent(CorvidaePlugin):
                             len(channel.pending_tool_call_ids),
                             extra={"channel": channel.id, "tool_call_id": item.tool_call_id},
                         )
-                        # No outcome to record: an absorbed item opened no
-                        # stage, so the finally logs nothing for it. Setting
-                        # `_outcome` here was dead (#469).
+                        # An absorbed item opened no stage, so the finally
+                        # logs nothing for it and there is no outcome to set.
                         return
 
-
-                # 5. Compact if approaching context limit
                 _t_compact_start = time.monotonic()
-                try:
-                    await self.pm.ahook.resolve_agent_compaction(
-                        channel=channel, conversation=conv,
-                        max_tokens=resolved["max_context_tokens"],
-                    )
-                except Exception as exc:
-                    self._warn_compaction_failed(channel, exc)
+                await self._compact(channel, conv, resolved["max_context_tokens"])
                 _phases["compact"] = time.monotonic() - _t_compact_start
 
-            # 5b. Hard ceiling (#308, PRD §3.3.2): whatever compaction did or
-            # skipped, a window over max_context_tokens loses its oldest rows from
-            # memory (message_log keeps them). Not wrapped: fit_to_budget cannot
-            # raise on any row the window can hold (§3.1.18.1, #392), so a wrapper
-            # here would only hide a defect in that guarantee.
             # Outside the retry guard: a retried turn (#281) is a main-turn call
             # too, and tool results may have joined its window since.
-            max_ctx = resolved["max_context_tokens"]
-            dropped, truncated = conv.fit_to_budget(max_ctx)
-            still_over = conv.token_estimate() > max_ctx
-            if dropped or truncated or still_over:
-                self._warn_over_budget(channel, conv, max_ctx, dropped, truncated)
+            self._cut_to_budget(channel, conv, resolved["max_context_tokens"])
 
             if not item.retry:
-                # 6. Let plugins inject context before the LLM call
                 _t_before_turn_start = time.monotonic()
-                msg_count_before = len(conv.messages)
-                # Observe hook, as above (#1094, #1097).
-                await self.pm.ahook.before_agent_turn(
-                    channel=channel, trace_id=item.trace_id, annotations=item.annotations,
-                )
-                # Log any messages injected by before_agent_turn. Messages
-                # already carrying a _db_id were persisted by their producer —
-                # logging again would double-store them.
-                for msg in conv.messages[msg_count_before:]:
-                    if isinstance(msg.get("_db_id"), int):
-                        continue
-                    mt = msg.get("_message_type", MessageType.MESSAGE)
-                    await self._log_message(channel, msg, msg, mt)
+                await self._inject_context(item, channel, conv)
                 _phases["before_turn"] = time.monotonic() - _t_before_turn_start
 
-            # 7. Build prompt and call run_agent_turn (single LLM invocation)
             _t_llm_start = time.monotonic()
-            messages = conv.build_prompt(
-                frozenset(channel.pending_tool_call_ids),
-                mid_conversation_system_role=self._mid_conversation_system_role,
-            )
-            llm_overrides = self._llm_overrides(channel)
-            if self._request_logprobs:
-                llm_overrides["logprobs"] = True
-
-            result = await self._run_turn(
-                channel, messages, self._tool_view(channel).schemas, llm_overrides or None,
-                item,
-            )
+            result = await self._call_model(item, channel, conv)
             if result is None:
                 _outcome = "no_result"
                 return
-
-            # 7b. The persistence-controlling send gate (trap #6). It fires only
-            # when this result's tool calls will NOT dispatch — a text result,
-            # or the max-turns branch — because hiding an assistant message
-            # whose calls dispatch would orphan its tool rows on reload. The
-            # dispatch condition is computed once here and _handle_response
-            # takes the same branch (turn_counter does not move in between).
-            # The gate checks exactly what would be sent: the display text, or
-            # the max-turns fallback on that branch.
-            will_dispatch = bool(result.tool_calls) and channel.turn_counter < max_turns_limit
-            assistant_message = result.message
-            display_text: str | None = None
-            unsent = False
-            if (
-                will_dispatch
-                and result.text
-                and resolved["tool_turn_text"] == ToolTurnText.REASONING
-            ):
-                # The text becomes reasoning in the row, the window and the
-                # thinking emission; _handle_response then sees no text (#1447).
-                reasoning = result.message.get("reasoning_content")
-                assistant_message = {
-                    **result.message,
-                    "content": "",
-                    "reasoning_content": (
-                        f"{reasoning}\n\n{result.text}" if reasoning else result.text
-                    ),
-                }
-                result = replace(result, message=assistant_message, text="")
-            if not will_dispatch:
-                if result.tool_calls:
-                    # Max-turns: these calls never dispatch, so a row that kept
-                    # them would dangle on reload. Strip them from the row AND
-                    # the window copy (one dict feeds both), whatever the verdict.
-                    assistant_message = {
-                        k: v for k, v in result.message.items() if k != "tool_calls"
-                    }
-                    if assistant_message.get("content") is None:
-                        assistant_message["content"] = ""
-                display_text = await self._resolve_display_text(
-                    channel, result,
-                    fallback=MAX_TURNS_FALLBACK_MESSAGE if result.tool_calls else None,
-                )
-                if not result.tool_calls and not (display_text or "").strip():
-                    # An empty final is a decline (PRD §3.7 output gate items 5
-                    # and 6): withhold it without consulting the gate.
-                    unsent = True
-                else:
-                    unsent = not await self._gate_send(channel, display_text, "final", item)
-
-            # 8. Append assistant message and log it, attaching the resolved
-            # rowid to the window copy (same rule as step 4). A vetoed final
-            # persists as UNSENT: in the window, never sent.
-            # The response hooks release a transport's typing slot on a final,
-            # so an item that replied or dispatched never reports "nothing"
-            # (#424).
-            item.outcome = "continues" if will_dispatch else "replied"
-            message_type = MessageType.UNSENT if unsent else MessageType.MESSAGE
-            conv.append(assistant_message, message_type)
-            assistant_in_window = conv.messages[-1]
-            await self._log_message(
-                channel, assistant_in_window, assistant_message, message_type
-            )
-
-            # 8b. Send an OutboundThinking event if the LLM produced
-            # reasoning_content, unless the thinking gate vetoes it.
-            unsent_markers: list[tuple[str, str]] = []
-            if unsent:
-                unsent_markers.append(("final", display_text or ""))
-            reasoning_text = result.message.get("reasoning_content")
-            # A vetoed final withholds its reasoning with it: the reasoning
-            # often carries the answer, and the final marker already covers
-            # the whole response, so the thinking gate is not consulted.
-            if reasoning_text and not unsent:
-                if await self._gate_send(channel, reasoning_text, "thinking", item):
-                    await self.pm.ahook.on_send(
-                        channel=channel, event=OutboundThinking(text=reasoning_text)
-                    )
-                else:
-                    unsent_markers.append(("thinking", reasoning_text))
-
-            # 9. Mark each vetoed emission in the window (persisted, so the
-            # marker reloads beside the row it describes).
-            for emission, text in unsent_markers:
-                await self._append_unsent_marker(channel, emission, text)
+            reply = await self._gate_reply(item, channel, result, resolved, max_turns_limit)
+            await self._record_reply(item, channel, conv, reply)
             _phases["llm"] = time.monotonic() - _t_llm_start
 
-            # 10. Dispatch tool calls or send text response
+            # 10. Dispatch tool calls or send text response. The gate may have
+            # moved the result's text into reasoning, so its result is the one
+            # to act on.
             await self._handle_response(
-                result, channel, max_turns_limit, request_text, item,
-                display_text=display_text, unsent=unsent,
+                reply.result, channel, max_turns_limit, request_text, item,
+                display_text=reply.display_text, unsent=reply.unsent,
                 max_tool_calls_per_turn=max_tool_calls_per_turn,
             )
 
             # 11. Log phase timing breakdown
             _total = time.monotonic() - _t0
             _phases["other"] = max(0, _total - sum(_phases.values()))
-            # Set before the log: a raise while building `extra` would otherwise
-            # reach the finally with the flag still false and close a second
-            # time (#469).
+            # Set before the log: a raise while building the record would
+            # otherwise reach the finally with the flag still false and close
+            # a second time (#469).
             _closed = True
-            logger.info(
-                "queue item timing",
-                extra={
-                    "channel": item.channel.id,
-                    "trace_id": item.trace_id,
-                    "role": item.role.value,
-                    "total_ms": round(_total * 1000),
-                    **{f"{k}_ms": round(v * 1000) for k, v in _phases.items()},
-                    "outcome": "ok",
-                    "prompt_tokens": result.usage.get("prompt_tokens") if result.usage else None,
-                    "message_count": len(conv.messages) if conv else 0,
-                },
+            usage = reply.result.usage
+            self._log_item_timing(
+                item, conv, _total, _phases, "ok",
+                usage.get("prompt_tokens") if usage else None,
             )
         finally:
             # Every item that starts closes: an early return (an absorbed
@@ -2111,20 +2219,8 @@ class Agent(CorvidaePlugin):
             # record unpaired, which is exactly what makes duration
             # unmeasurable (#469).
             if _started and not _closed:
-                logger.info(
-                    "queue item timing",
-                    extra={
-                        "channel": item.channel.id,
-                        "trace_id": item.trace_id,
-                        "role": item.role.value,
-                        "total_ms": round((time.monotonic() - _t0) * 1000),
-                        # The same keys the success record carries, so one
-                        # reader handles both shapes (#469).
-                        **{f"{k}_ms": round(v * 1000) for k, v in _phases.items()},
-                        "outcome": _outcome,
-                        "prompt_tokens": None,
-                        "message_count": len(conv.messages) if conv else 0,
-                    },
+                self._log_item_timing(
+                    item, conv, time.monotonic() - _t0, _phases, _outcome, None,
                 )
 
     @staticmethod
