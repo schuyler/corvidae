@@ -457,7 +457,7 @@ the daemon user can, creating parent directories, including over
 lets the model clear `immutable_settings` immediately. It can also repoint
 any provider's `base_url`, add an MCP server whose `command` is anything,
 disable plugins, or re-enable globally disabled tools; those keys are not
-hot-reloaded (nothing under `llm:` is), so they wait for the next restart,
+hot-reloaded (under `llm:` only `latency_classes` is), so they wait for the next restart,
 which makes the attack persistent and quiet rather than immediate. A channel's own
 `channels.<id>.tools.disabled` *is* hot-reloaded. Removing an entry from it
 widens that channel's tools at its next compaction, with no restart, so on
@@ -796,9 +796,10 @@ reminders, which `add_job` does (#814): a recurring job set because of
 injected text fires a main-model turn on its own channel every slot until
 someone cancels it, which is persistence for that text with no end date.
 PRD §3.9.7 lets the operator apply a floor on how often an agent-set
-reminder recurs; none is built, so the bound is the channel's pending cap. Latency classes (PRD
-§3.13.5), once built, keep its firings from holding a head past another
-queue's bound, but nothing bounds their total (finding 14).
+reminder recurs; none is built, so the bound is the channel's pending cap. A
+holder already gives up its head at its next call boundary when another queue
+waits, and a latency class (PRD §3.13.5) only moves an overdue channel up that
+queue; nothing bounds the firings' total (finding 14).
 
 ### 8. Forks put background instructions after untrusted text
 
@@ -1070,8 +1071,9 @@ to it, for the main turns of every channel that names its profile, and for
 all other main turns if it is the default chat profile.
 
 The provider also sees whatever untrusted text those stages carry. Treat a
-remote profile as a disclosure decision per stage, not only a cost one. All
-of `llm:` is read at startup, so a repointed provider, profile or stage takes effect at
+remote profile as a disclosure decision per stage, not only a cost one.
+Providers, profiles, `llm.defaults` and `llm.stages` are read at startup
+(`llm.latency_classes` reloads live), so a repointed provider, profile or stage takes effect at
 the next restart, not when `agent.yaml` is saved. A transport-wide
 `channels` entry's `profile` is not under `llm:`: a reload moves its
 channels' next turns to the named profile's endpoint.
@@ -1114,11 +1116,20 @@ instructions for that scope. Lock the files read-only to the daemon. The
 the `restart` extra; see [Restart plugin](#restart-plugin)); without it, the
 agent can restart only by way of `shell` or a tool an MCP server provides.
 None of these can be unlocked yet (#292). Context leases are built
-(#364) with the kernel's default order only; latency classes and a
-replaceable scheduling policy (PRD §3.13) aren't (#296). No tool, command or
-setting reaches the lease controls: `stop`, `resume` and `yield_key` are a
-plugin-only API on `LLMPlugin.leases`, and `heads` is operator config like
-the rest of `llm.providers`. On a
+(#364) with the kernel's default order, and latency classes (#365) let an
+overdue channel go ahead of it; deferral and a replaceable scheduling policy
+(PRD §3.13) aren't built (#296). No tool, command or setting reaches the lease
+controls: `stop`, `resume` and `yield_key` are a plugin-only API on
+`LLMPlugin.leases`, and `heads` and the latency classes are operator config.
+A channel's class comes from a `channels` entry, its transport or
+`agent.latency_class`, and `llm.latency_classes` gives it a bound:
+`set_settings` cannot set it, and the lookup reads no runtime override. A channel with a tight class goes ahead of other channels'
+waiting work once it is overdue, so on a channel with untrusted participants
+whoever can flood it can delay the others; leave such a channel on a loose
+class or `none`. A transport declares a class for its channels, which takes
+effect as soon as the operator defines that name, so defining
+`conversational` bounds every IRC, Signal, Discord, Zulip and WhatsApp channel
+that no entry overrides. On a
 channel that still has `write_file` or `shell`, the agent can already get
 around all of them by rewriting `agent.yaml` or a system-prompt file
 (finding 4), unless the files are read-only to the daemon.
@@ -1254,7 +1265,8 @@ What each kind of unlock costs:
   than the server keeps warm brings the thrashing back.
 - **Scheduling policy** (latency classes, deferring or pausing a channel,
   stopping and resuming a lease holder, the order leases are granted in,
-  PRD §3.13). An injection that tightens
+  PRD §3.13; of these, latency classes and the kernel's `stop` and `resume`
+  are built, and the agent reaches neither). An injection that tightens
   its own channel's latency class makes that channel preempt others at
   every call boundary, and each preemption is a context switch someone
   pays prefill for; loosening the operator's channel's class makes the
@@ -1371,10 +1383,10 @@ Where the tree stands: nothing bounds use over time, and under PRD
 principle 16 nothing in corvidae will for now. It schedules a provider's warm
 heads but doesn't cap tokens or spend; rate limits on hosted APIs are a
 future improvement (#296). `usage_log` records every call, and rate limits
-are met only by retrying (PRD §3.6.2). Once built, latency classes (PRD
-§3.13.5) bound how long a flooded channel can hold a head a queue with a
-bound is waiting for, at the price of a context switch each time it yields; they
-don't bound its total.
+are met only by retrying (PRD §3.6.2). Latency classes (PRD §3.13.5) put a
+queue past its bound ahead of a flooded channel's waiting work when a head
+comes free, at a call boundary; upkeep and other work that is no channel has
+no bound, and they don't bound the flooded channel's total.
 
 On a metered endpoint, set a spend limit with the provider, and keep
 inbound allowlists tight on any channel with untrusted participants:

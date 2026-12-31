@@ -77,7 +77,7 @@ The decision of 2026-11-17 on #1031 adds one more.
 | Write-ahead log of accepted work (base §3.4.8) | #318 | open | the stored hop count, the ceiling on waiting work, forks replaying after a restart (TRD §9, §11) |
 | Speaking on any channel (base §3.5.9) | #234 | open | exact wording, core-initiated contact, a fork working a channel (TRD §5.4, §7.6) |
 | Reading another channel (base §3.5.11) | #235 | open | tail import (TRD §5.5) |
-| Latency bounds on leases (base §3.13.5) | #365 | open, on hold | the core queue's bound and every "overdue" report (TRD §5.5) |
+| Latency bounds on leases (base §3.13.5) | #365 | open; channel bounds order grants, no overdue report, no bounds for non-channel keys | the core queue's bound and every "overdue" report (TRD §5.5) |
 | Pluggable lease order (base §3.13.7) | #366 | open | the slot manager's ordering (TRD §8) |
 | Origin never taken from a tool argument | #814 | closed (2026-11-17) | every origin in TRD §5.2 |
 | Trust plugin | #138 | open | trust stamping (TRD §9.4) |
@@ -89,12 +89,14 @@ Evidence, each read at `23490ae`:
   `corvidae/persistence.py` have no replay path for queued items.
 - **No send or read across channels.** The cross-channel-send package
   registers `notify_other_channel` and `list_channels` only.
-- **No latency bound.** `corvidae/lease.py` has no bound and no overdue
-  state.
 - **No order hook.** The grant order is fixed in
   `ProviderLeases._grant` (`corvidae/lease.py`).
 - **Origin is a tool argument today.** #981 records that `add_job` and
   `update_job` pass a model-chosen `origin` into the notification.
+
+Latency bounds (#365) are partly built: a channel's bound orders grants in
+`corvidae/lease.py`, but nothing reports a queue past its bound, and a lease
+key that is no channel has no bound.
 
 Critique judges every main-loop turn whatever its origin (#1031), so
 the origins of TRD §5.2 need no registration.

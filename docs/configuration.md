@@ -74,12 +74,13 @@ A misspelled `disabled` entry is not an error: it disables nothing, the daemon s
 
 ## `llm` — LLM backend
 
-`llm:` has exactly four sections, and any other key directly under `llm:` is a startup error:
+`llm:` has exactly five sections, and any other key directly under `llm:` is a startup error:
 
 - `llm.providers.<name>` is a **provider**: one endpoint plus its credentials and capacity. It holds `base_url`, `api_key`, `timeout`, the retry settings and `heads`.
 - `llm.profiles.<name>` is a **profile**: what to ask a provider for. It holds the `model`, the `kind`, `extra_body` and the other request parameters, and is built into its own client. A profile uses the provider named by its `provider:` key, else `llm.defaults.provider`, else the provider named `main`.
 - `llm.defaults` names the default profile of each kind, and the default provider.
 - `llm.stages` maps a stage to a profile.
+- `llm.latency_classes` names latency bounds for channels. See [Latency classes](#latency-classes).
 
 Each model-calling stage is registered by the plugin that owns it, with a kind (`chat` or `embedding`). A stage sends to the profile `llm.stages` maps it to; a stage the map doesn't name uses its kind's default profile, `llm.profiles.main` for chat and `llm.profiles.embedding` for embedding unless `llm.defaults` says otherwise. Main turns use the default chat profile unless their channel names one (`channels.<id>.profile`). There are no fallback chains. Only a default chat profile is required.
 
@@ -110,9 +111,9 @@ llm:
     consolidation: forks
 ```
 
-**All of `llm:` is read at startup. A change to any of it, `llm.providers.main` included, applies on restart.** A reload that changes it logs the usual per-key restart-only warning for each changed key, plus one summary, `llm config changed; LLM providers, profiles, llm.stages and llm.defaults apply on restart`, and keeps the running clients. A reload whose `llm:` section is malformed is refused whole, like any other bad section.
+**All of `llm:` except `llm.latency_classes` is read at startup. A change to any other part of it, `llm.providers.main` included, applies on restart; `llm.latency_classes` [reloads live](#latency-classes).** A reload that changes a restart-only part logs the usual per-key restart-only warning for each changed key, plus one summary, `llm config changed; LLM providers, profiles, llm.stages and llm.defaults apply on restart`, and keeps the running clients. A reload whose `llm:` section is malformed is refused whole, like any other bad section.
 
-A provider key written on a profile, a profile key written on a provider, a key directly under `llm:` outside the four sections, an unknown provider name and a bad `heads` all fail startup, and a reload is refused. Each message names the key and the block it belongs in, and an unknown provider lists the defined ones.
+A provider key written on a profile, a profile key written on a provider, a key directly under `llm:` outside the five sections, an unknown provider name and a bad `heads` all fail startup, and a reload is refused. Each message names the key and the block it belongs in, and an unknown provider lists the defined ones.
 
 ### Provider keys (`llm.providers.<name>`)
 
@@ -120,7 +121,7 @@ A provider key written on a profile, a profile key written on a provider, a key 
 |-----|------|---------|-------------|
 | `llm.providers.<name>.base_url` | string | — | Base URL for an OpenAI-compatible endpoint (Chat Completions, or `/embeddings` for an embedding profile). Required in every provider. The `main` provider is required only when a profile resolves to it. |
 | `llm.providers.<name>.api_key` | string | `null` | API key for authentication, sent as `Authorization: Bearer <key>`. Omit if the backend does not require one. Either a literal key or a quoted `"${VAR}"` reference to an environment variable (see below). Give the bare key: a value such as `Bearer ${X}` would send "Bearer Bearer ...". |
-| `llm.providers.<name>.heads` | integer | unbounded | The warm context heads the operator declares for this server: on llama-server, its slots plus the prefixes `--cache-ram` holds (PRD §3.13.2). A positive integer; zero, a negative number, a float, a boolean or a string fails startup. Omitted means unbounded: every call goes out at once and the server's own queue orders them, as before. With `heads` set, each keyed chat call (one inside a `lease_scope`, which every built-in caller opens) waits until its queue (a channel, a subagent run, a plugin's upkeep) holds one of the provider's heads; a queue keeps its head across calls while no other queue waits and gives it up at its next call boundary when one does, first come, first served (PRD §3.13.3–5). Set `timeout` on a provider with `heads`: a call that never returns holds its head, and every other queue waits behind it. A `heads` on a provider used only by embedding profiles logs a warning at startup, because embedding calls take no lease. |
+| `llm.providers.<name>.heads` | integer | unbounded | The warm context heads the operator declares for this server: on llama-server, its slots plus the prefixes `--cache-ram` holds (PRD §3.13.2). A positive integer; zero, a negative number, a float, a boolean or a string fails startup. Omitted means unbounded: every call goes out at once and the server's own queue orders them, as before. With `heads` set, each keyed chat call (one inside a `lease_scope`, which every built-in caller opens) waits until its queue (a channel, a subagent run, a plugin's upkeep) holds one of the provider's heads; a queue keeps its head across calls while no other queue waits and gives it up at its next call boundary when one does, first come, first served except for a channel past its [latency bound](#latency-classes) (PRD §3.13.3–5). Set `timeout` on a provider with `heads`: a call that never returns holds its head, and every other queue waits behind it. A `heads` on a provider used only by embedding profiles logs a warning at startup, because embedding calls take no lease. |
 | `llm.providers.<name>.max_retries` | integer | `3` | Maximum retry attempts on transient HTTP errors (429, 500, 502, 503, 504) and connection failures. Set to 0 to disable retries. After they run out, the turn sends the error reply and then retries itself (5 s doubling to 60 s) until the backend answers. |
 | `llm.providers.<name>.retry_base_delay` | float | `2.0` | Base delay in seconds for exponential backoff between retry attempts. |
 | `llm.providers.<name>.retry_max_delay` | float | `60.0` | Maximum delay cap in seconds for exponential backoff. |
@@ -194,6 +195,54 @@ An `llm.stages` entry naming a profile that doesn't exist, or one of the wrong k
 
 Keeping a fork's cached prefix is the operator's job. A stage mapped to another endpoint or model sends a cold prefill, and a profile that sets a template-visible key (such as `reasoning_effort`) differently from main's also misses. Derive the stage's profile from `main` with `extends` and set only sampler-side keys to keep it. #440 reports misses.
 
+### Latency classes
+
+A latency class is a named bound, in seconds, on how long a channel's call may wait for a context head before it goes ahead of the queue (#365):
+
+```yaml
+llm:
+  latency_classes:            # class name -> bound in seconds
+    interactive: 10
+    conversational: 60
+agent:
+  latency_class: conversational
+channels:
+  irc:#lex:
+    latency_class: none       # no bound for this channel
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `llm.latency_classes` | mapping of class name to number (seconds) | `{}` | The classes a channel can be assigned to. Each name is a string other than `none`; each bound is a number above zero. Anything else fails startup as `Config error` and refuses a reload; the message names the key, with the rejected name or bound, or the type given when `latency_classes` is not a mapping. |
+| `channels.<id>.latency_class` | string | the transport's class, else `agent.latency_class` | This channel's class, or `none`. A YAML `null` means unset and falls through to the next source; only the string `none` opts out. Works on exact and [transport-wide entries](#transport-wide-entries). |
+| `agent.latency_class` | string | unset | The class of every channel that gets none from a `channels` entry or its transport, or `none`. It also applies to channels no transport owns, such as the heartbeat's `internal:heartbeat`; `channels.internal:heartbeat.latency_class: none` opts that channel out. |
+
+A bound matters only on a provider that declares [`heads`](#provider-keys-llmprovidersname). When a head comes free, a waiting channel that has waited at least its bound is granted it ahead of the FIFO; among several, the one furthest past its bound goes first. With none past its bound, heads go first come, first served, and a waiting channel with a bound it has not yet passed keeps its FIFO place. A fork runs under its channel's lease key, so it has the channel's bound. Work whose lease key is no channel (a subagent run, memory consolidation) has no bound.
+
+A bound is not a maximum wait. A call in flight is never cut, so an overdue channel gets a head at a call boundary, and it may wait there behind channels further past their own bounds.
+
+A channel's class is the first of these that is set:
+
+1. its exact entry's `latency_class`;
+2. the matching transport-wide entries', most specific first;
+3. the class its transport declares;
+4. `agent.latency_class`.
+
+`none` at any of these means no bound and stops the search: it is how to opt a channel out of a transport's class or the agent default. `none` cannot be a class name.
+
+| Transport | Declared class |
+|---|---|
+| Web, ACP, CLI | `interactive` |
+| IRC, Signal, Discord, Zulip, WhatsApp | `conversational` |
+
+A transport declares a name only, and corvidae ships no classes. A declared name that `llm.latency_classes` does not define gives the channel no bound; it does not fall through to `agent.latency_class`. When at least one class is defined, that case is logged at INFO, naming the transport, the class and the key to add, once per transport and class: the first time a waiting call from one of that transport's channels is considered for a head, on a provider with `heads`. With no classes defined, no channel has a bound and heads are granted first come, first served.
+
+A `latency_class` in a `channels` entry or in `agent` that names an undefined class (with no classes defined, anything but `none`) fails startup and refuses a reload. The message names the key, the value and the defined classes.
+
+A reload applies a changed bound, a changed `latency_class` on an exact or transport-wide entry, and a changed `agent.latency_class` at the next grant, with no restart. A change to `llm.latency_classes` or `agent.latency_class` logs no restart-only warning; for a changed `latency_class` under `channels`, the config watcher still logs its restart-only line although the class applies at the next grant (#1534). Removing a whole exact entry is the exception: a registered channel keeps the class it had until restart, and has no bound if that class was removed too. The class is set by config only: `set_settings` cannot change it.
+
+Keep channels with untrusted participants on a loose class or `none`: a channel with a tight bound goes ahead of other channels' waiting work, so whoever can flood it can delay them. See [threat-model.md](threat-model.md).
+
 ---
 
 ## `daemon` — daemon-level settings
@@ -234,6 +283,7 @@ These values apply to all channels. Per-channel overrides in the `channels` sect
 | `agent.max_context_tokens` | integer | `24000` | Token budget for conversation history; also bounds each catch-up consolidation view. `CompactionPlugin` compacts when the estimated token count exceeds `compaction_threshold` × this value. A hard ceiling: a window still over it after compaction loses its oldest rows from memory (the log keeps them). |
 | `agent.max_turns` | integer | `10` | Maximum consecutive tool-calling turns per exchange before tool dispatch is suppressed. The counter resets when an item starts a new exchange with no tool cycle in flight: a user message, or a notification that originates its own trace (a scheduler reminder or heartbeat). |
 | `agent.check_allowance_min` | number (seconds) | `5` | The least time a veto check on a reply (`should_send_response`'s `final` firing) or on a tool call (`should_execute_tool`) may take before the reply goes out or the call runs unchecked, on every channel; also what a channel gets when neither the operator nor its transport sets an allowance. See [Check allowance](#check-allowance). Must be a number above zero; anything else is rejected at startup or reload, naming the key and the value. Read at every reply and tool call, so a reload takes effect at the next one. |
+| `agent.latency_class` | string | unset | The latency class of every channel that gets none from a `channels` entry or its transport: a name from `llm.latency_classes`, or `none`. See [Latency classes](#latency-classes). An undefined name fails startup and refuses a reload. A reload applies at the next grant. |
 | `agent.held_entry_max_chars` | positive integer (characters) | `8000` | The most characters one held entry may carry into the window (#1176). Text a plugin holds for a channel's next turn (a late check's refusal, a before-compose contribution, a background reviewer's verdict) is one entry per item. An entry over the limit keeps its first this-many characters, the rest goes to the notification spill, and a line after it says where, so a long entry is cut, never dropped. This is the only size limit `held` applies to held text: token budgets, dedupe and expiry belong to the admission policy (the `funnel` plugin, below). Must be a positive whole number: `0`, a negative, a float, a string or a boolean is rejected at startup or reload, naming the key and the value. Read each time an entry is held, so a reload applies to the next one. |
 | `agent.tool_turn_text` | `progress` \| `reasoning` | `reasoning` | What happens to the text the model writes on a turn whose tool calls dispatch. `reasoning` appends it to that turn's `reasoning_content` (after a blank line when there is reasoning) and leaves `content` empty, in the stored row and in the window; it reaches transports inside the turn's one `thinking` emission and no `progress` emission fires. Chat transports (Signal, Discord, IRC, Zulip, WhatsApp) don't display thinking, so they show nothing; web, CLI and ACP show it as thinking. `gate.send.allow_thinking` governs this text; the progress gate is not consulted. `outbound_cap` never counts it. `progress` sends the text as a `progress` emission and stores it as `content`. A turn whose tool calls don't dispatch because `max_turns` is reached, and a text-only reply, are unchanged in both modes. Later requests carry the moved text as that turn's reasoning. The agent can change it per channel with `set_settings`; `agent.immutable_settings` pins it. Any other value fails at startup and on reload. |
 | `agent.compaction_threshold` | float | `0.8` | Compaction triggers when `token_estimate / max_context_tokens` exceeds this value. |
@@ -1072,6 +1122,7 @@ Keys are `transport:scope` identifiers (e.g., `irc:#general`, `cli:local`), or t
 | `tool_turn_text` | `progress` \| `reasoning` | `agent.tool_turn_text` | What happens to the text of a turn whose tool calls dispatch on this channel: `reasoning` stores and emits it as thinking, `progress` sends it as a `progress` emission. See `agent.tool_turn_text`. |
 | `check_allowance` | number (seconds) | the transport's default, else `agent.check_allowance_min` | How long a veto check may delay a reply or a tool call on this channel. See [Check allowance](#check-allowance). Must be a number above zero, rejected when the file is parsed otherwise; a value below `agent.check_allowance_min` acts as the minimum. |
 | `profile` | string | the agent-wide default chat profile (`llm.defaults.chat`) | The `llm.profiles` entry (kind chat) whose client runs this channel's turns instead of the agent-wide one: a latency-sensitive channel can run a fast profile alone. The name is checked against the parsed llm profiles — an unknown name, a name whose block is null, an embedding profile, or a non-string value fails startup as `Config error` and refuses the whole reload. There is no `agent.profile` key: the agent-wide profile is `llm.defaults.chat` (#1516). Clients are built at startup, so a reload can name any chat profile that was defined then. A profile added to `llm.profiles`, or changed from embedding to chat, after startup needs a restart: until then the turn warns and uses the default chat profile. An exact entry's value is fixed once the channel is registered; a transport-wide entry's applies at the next turn. |
+| `latency_class` | string | the transport's class, else `agent.latency_class` | The [latency class](#latency-classes) that bounds how long this channel's calls wait for a context head before going ahead of the queue, or `none` for no bound. Must be a name in `llm.latency_classes` or `none`; anything else fails startup and refuses a reload. A reload applies a changed value on an exact or transport-wide entry at the next grant; removing a whole exact entry leaves a registered channel's class as it was until restart, and the channel has no bound if that class was removed too. |
 | `tools.disabled` | list of strings | `[]` | Tools this channel cannot use, on top of the global `tools.disabled`. The channel can only narrow; it can't re-enable a globally disabled tool, and `set_settings` can't change the list. `shell` and `task_pipeline` disable together. See [Per-channel tool sets](#per-channel-tool-sets). |
 
 Any other key in an entry, exact or transport-wide, is rejected: at startup as `Config error: ... — check <path>`, on reload by refusing the whole reload (see [Error handling](#error-handling)). The message names `channels.<id>.<key>`, the rejected value and the accepted keys above. In particular `max_tokens` is not a channel key; it exists only as a `set_settings` runtime override. `system_prompt` is the one exception to this rule: it is no longer a channel key, because the identity is agent-wide, but a stale one is skipped with a WARNING pointing at `agent.system_prompt` and `channels.<id>.register_prompt`, and the rest of the entry still loads. An operator `agent.yaml` that carries a stray key will fail to start after upgrading until the key is removed.
@@ -1116,7 +1167,7 @@ A transport-wide entry accepts the same keys as an exact one. Each setting resol
 
 The accepted key forms are `transport:*` and `transport:<scope-prefix>*`. A `*` anywhere else in a key ending in `*`, or a key with no `transport:` before the `*`, is rejected at startup, and on reload, naming the key. Only a trailing `*` is special, so an exact key like `irc:#c*t` still works; the one casualty is an IRC channel whose name itself ends in `*`, which now reads as a transport-wide key. Matching is on channel ids, so `signal:+1*` would match only phone-number alias entries, never a conversation (Signal conversations are keyed on ACIs). A transport-wide key is never a channel itself. This is a prefix match, not a glob: `*` means "the rest of the id" and only at the end, and `?` has no meaning.
 
-Transport-wide entries reload like `agent:` does: a running channel sees the new values at its next use. `max_turns`, `max_context_tokens`, `tool_turn_text`, `check_allowance` and `profile` apply from the next turn, and `tools.disabled` follows the rules under [Per-channel tool sets](#per-channel-tool-sets). A conversation's system prompt (identity and register) is fixed when it starts and survives compaction, so a register edit reaches only channels created after the reload, or everything after a restart. Removing a transport-wide entry also takes effect live. Each running channel whose matching entries change is logged at INFO.
+Transport-wide entries reload like `agent:` does: a running channel sees the new values at its next use. `max_turns`, `max_context_tokens`, `tool_turn_text`, `check_allowance` and `profile` apply from the next turn, `latency_class` at the next grant, and `tools.disabled` follows the rules under [Per-channel tool sets](#per-channel-tool-sets). A conversation's system prompt (identity and register) is fixed when it starts and survives compaction, so a register edit reaches only channels created after the reload, or everything after a restart. Removing a transport-wide entry also takes effect live. Each running channel whose matching entries change is logged at INFO.
 
 ### Check allowance
 
@@ -1283,6 +1334,9 @@ No restart is required for the changes listed below. Changes that require restar
 | `critique.max_tool_calls`, `critique.fork_timeout` | Read from the reloaded config on the next critique fork. A bad value logs a warning and the fork uses the default (`3`, `120`). |
 | `scheduler.*` | `SchedulerPlugin` re-reads its settings and re-syncs `jobs` by name (insert, update, disable removed), then wakes its timer so the change takes effect immediately. |
 | Dotted plugin tunables (`appraisal.*`, `critique.*`) | Resolved per-decision via `corvidae.tuning.resolve_tunable`; a reloaded value applies on the next appraisal/critique decision. Per-channel `set_settings` overrides still take precedence. |
+| `llm.latency_classes` | `LLMPlugin` replaces its classes; the next grant uses them. |
+| `agent.latency_class` | Used from the next grant. |
+| `channels.<id>.latency_class` on a registered channel | Updated in place; used from the next grant. See [Latency classes](#latency-classes). |
 | `agent.immutable_settings` | `RuntimeSettingsPlugin` resets its blocklist and re-applies the new list. Constructor-supplied immutable keys are always retained. |
 | New channel entries in `channels:` | `load_channel_config` registers newly added channels. |
 | `channels.<id>.tools.disabled` on a registered channel | Updated in place. Dispatch refuses a newly disabled tool at once; the schemas follow at the next compaction or conversation start, never mid-conversation. See [Per-channel tool sets](#per-channel-tool-sets). A reload with a malformed entry changes no channel. |
@@ -1310,8 +1364,8 @@ again.
 | `irc.allow` | The allowlist is parsed once in `on_init`; a reload keeps the old one. |
 | `webhook.*` | `WebhookPlugin` reads its block in `on_init` and binds in `on_start`; it has no reload hook, so a change takes a restart. |
 | `web.host`, `web.port`, `web.allowed_origins`, adding or removing the `web` block | The listener is bound at startup. A reload logs `restart to apply` and keeps serving with the old values. |
-| Existing exact entries in `channels:` | Channels already registered retain their original `ChannelConfig` until restart, except `tools.disabled` (above). Transport-wide entries are live (above). |
-| `llm.*` (every provider and profile, including `llm.providers.main`, plus `llm.defaults` and `llm.stages`) | Read at startup. A reload that changes any of it logs a restart-only warning per changed key and `llm config changed; LLM providers, profiles, llm.stages and llm.defaults apply on restart` and keeps the running clients. A malformed `llm:` section still refuses the whole reload. A reload is not checked against the registered stages, so a `llm.stages` entry of the wrong kind passes the reload and fails the next startup. |
+| Existing exact entries in `channels:` | Channels already registered retain their original `ChannelConfig` until restart, except `tools.disabled` and `latency_class` (above). Transport-wide entries are live (above). |
+| `llm.*` except `llm.latency_classes` (every provider and profile, including `llm.providers.main`, plus `llm.defaults` and `llm.stages`) | Read at startup. A reload that changes any of it logs a restart-only warning per changed key and `llm config changed; LLM providers, profiles, llm.stages and llm.defaults apply on restart` and keeps the running clients. A malformed `llm:` section still refuses the whole reload. A reload is not checked against the registered stages, so a `llm.stages` entry of the wrong kind passes the reload and fails the next startup. |
 | `memory.*` (including `memory.consolidation_fork_prompt`) | `MemoryPlugin` reads its section at init only. That includes `memory.idle_consolidate_after`, `memory.consolidate_after_tokens`, `memory.entry_target_tokens` and `memory.retention.*`: they and the retention timer are read when the plugin starts, and the token threshold is read once then. |
 | `heartbeat.after` | `HeartbeatPlugin` reads it at init. Putting the heartbeat to sleep or waking it takes a restart. |
 | `cache_warm.after` | The warm watch's period is fixed when the watch arms at startup; changing the period — enabling or disabling the warm included — takes a restart. The attempt cap reloads (above). |

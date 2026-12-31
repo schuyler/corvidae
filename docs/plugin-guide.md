@@ -722,8 +722,9 @@ tag on `on_metrics` events, the synthetic one included.
 On a provider that declares `heads`, a keyed chat call is sent only while
 its key holds a lease on one of those heads (PRD §3.13). The default order:
 a key keeps its head across calls while no other key waits, gives it up at
-its next call boundary (no call in flight) when one does, and waiting keys
-are served first come, first served. A plugin needs nothing beyond its
+its next call boundary (no call in flight) when one does. A waiting key past
+its latency bound is granted a free head first (the furthest past first);
+otherwise waiting keys are served first come, first served. A plugin needs nothing beyond its
 `lease_scope` for this; the wait happens inside `LLMClient.chat`.
 `on_llm_response` fires while its call still counts as in flight, so an
 implementation must not make a chat call on the same bounded provider from
@@ -1271,7 +1272,7 @@ use in a plugin. Walking `pm.get_plugins()` to find one, such as the
 `TransportPlugin` that owns a channel, is the same reach with no name: ask the
 kernel instead (`owning_transport(pm, channel)` from `corvidae.hooks` returns
 the owner's `TransportFacts` — `transport`, `conversational`,
-`check_allowance` — or None; #1193). The two cases differ for a reason. A call such as
+`check_allowance`, `latency_class` — or None; #1193). The two cases differ for a reason. A call such as
 `clock.now()` needs a typed answer at once from a layer that is always
 loaded, and a hook would add broadcast semantics to something with one
 provider. A peer plugin may be absent, and which way a dependency between
@@ -1987,6 +1988,8 @@ class MyTransport(TransportPlugin):
 
 `conversational` is a plain fact about the transport, default `False`. Plugins that tailor the system prompt to chats read it: with the `silence` plugin loaded, a conversational transport's channels get the silence instruction, and a transport left at `False`, third-party ones included, never does. IRC, Discord, Signal, WhatsApp and Zulip set it; ACP, web and the CLI don't.
 
+`latency_class`, default `None`, names the latency class your channels get when no `channels` entry sets one (#365). The bundled transports declare `interactive` where a person waits for each reply (ACP, web and the CLI) and `conversational` for a chat (IRC, Signal, Discord, Zulip, WhatsApp). It is a name only; the operator gives it a bound in `llm.latency_classes`, and until then your channels have no bound. See [configuration.md](configuration.md#latency-classes).
+
 The filter is `owns(channel)`, which by default is `channel.matches_transport(self.transport)`. Override it to narrow it: `WebPlugin` also requires that it is enabled. Widening is reserved for one case, the CLI's `attach()` (#1059), which claims a channel no other transport owns and refuses one that another does — anything else that widens gives one channel two owners, and the extras that read this filter (`silence`'s conversational test, `outbound-cap`'s transport check) then treat it as whichever owner they happen to see first. Inbound hooks are not filtered for you; open each inbound hookimpl with `if not self.owns(channel): return`.
 
 The WhatsApp transport carries two delivery limits that are deliberate rather than incidental, and worth knowing before copying its shape. Inbound delivery is at-most-once: a message id is remembered only once the message has been handed to the agent, and the id is recorded even when the hand-over raised — corvidae's hook guard swallows the raise, so a message whose handler failed is marked seen and its replay is suppressed (a 512-id window covers the replay a reconnect carries). The direction is deliberate: a duplicate turn is worse than a lost one, and an implementation that raised has usually seen the message. Notifications are queued and handled by one worker for every chat, so arrival order holds and the read loop stays free for the replies handlers wait for; the known cost is head-of-line blocking — a handler stuck on a slow sidecar call holds every other chat behind it for up to the client's call timeout (30 s by default), accepted rather than paying for a worker per chat.
@@ -2617,9 +2620,9 @@ Implements these lifecycle hooks:
   heads <N|unbounded>, profiles ...`), and logs where each stage resolves
   (`llm stages resolved: ...`).
 - `on_stop` — closes all aiohttp sessions.
-- `on_config_watcher_reloaded` — swaps no client. A reload that changes `llm:` logs a
-  warning, and the change applies on restart; nothing under `llm:` is
-  hot-reloaded, `llm.providers.main` included.
+- `on_config_watcher_reloaded` — applies `llm.latency_classes` and swaps no
+  client. A reload that changes anything else under `llm:` logs a warning, and
+  the change applies on restart, `llm.providers.main` included.
 
 Each created client gets a hook observer injected that fires
 `on_llm_request`/`on_llm_response` (with the client's profile and the current
@@ -2629,7 +2632,8 @@ with async `request`/`response` methods, defined in `llm_plugin.py`.
 
 `llm:` holds **providers** (an endpoint plus its credentials and capacity),
 **profiles** (a model and request parameters on one provider, each built into
-its own client), `defaults` and `stages`. A plugin that calls a model owns one
+its own client), `defaults`, `stages` and `latency_classes` (bounds for
+channels' waiting calls). A plugin that calls a model owns one
 or more **stages** and names them in `register_llm_stages`:
 
 ```python

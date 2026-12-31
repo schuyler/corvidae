@@ -36,7 +36,12 @@ from llm_response_fixtures import (
 from test_lease_scopes import STAGES, _Response, install_spawn_tools
 
 from corvidae.attribution import get_attribution, reset_attribution, set_attribution
-from corvidae.channel import Channel, ChannelConfig
+from corvidae.channel import (
+    Channel,
+    ChannelConfig,
+    apply_channel_config,
+    parse_channel_config,
+)
 from corvidae.hooks import hookimpl
 from corvidae.metrics import MetricsPlugin, UsageLogPlugin
 from corvidae.outbound import OutboundMessage
@@ -189,9 +194,12 @@ class IStack:
     clock: FakeClock | None
 
 
-async def build(monkeypatch: pytest.MonkeyPatch, heads: int | None, *, with_clock: bool = False) -> IStack:
-    """Assemble the stack; ``heads`` goes in ``llm.providers.main.heads``
-    (None leaves it undeclared)."""
+async def build(
+    monkeypatch: pytest.MonkeyPatch, heads: int | None, *, with_clock: bool = False,
+    latency_classes: dict[str, float] | None = None,
+) -> IStack:
+    """Assemble the stack; ``heads`` goes in ``llm.providers.main.heads`` and
+    ``latency_classes`` in ``llm.latency_classes`` (None leaves either undeclared)."""
     plugin, a, db = await build_plugin_and_channel(mock_on_agent_response=False)
     pm = plugin.pm
     await plugin.on_init(pm, {"agent": {"forks": {"enabled": True}}})
@@ -204,6 +212,8 @@ async def build(monkeypatch: pytest.MonkeyPatch, heads: int | None, *, with_cloc
     if heads is not None:
         provider["heads"] = heads
     section = {"providers": {"main": provider}, "profiles": {"main": {"model": "main-m"}}}
+    if latency_classes is not None:
+        section["latency_classes"] = latency_classes
     llm, _posts = await start_llm_plugin(monkeypatch, section, STAGES, pm=pm)
     # No network: every client posts through the gated session.
     session = GatedSession()
@@ -628,3 +638,40 @@ async def test_r13_usage_log_created_before_this_change_gains_lease_wait_ms_in_p
         ) as cursor:
             rows = await cursor.fetchall()
         assert rows == [("old", None), ("new", 12.5)]
+
+
+# ---------------------------------------------------------------------------
+# Latency classes (#365)
+# ---------------------------------------------------------------------------
+
+
+async def test_channel_past_its_latency_bound_is_sent_before_an_earlier_waiter(make_stack) -> None:
+    """Heads 1: B (no class) queues behind A's call, then C (class bound 5 s);
+    once C is past its bound its call goes out before B's."""
+    classes = {"interactive": 5.0}
+    stack = await make_stack(1, with_clock=True, latency_classes=classes)
+    apply_channel_config(
+        parse_channel_config({
+            "llm": {
+                "providers": {"main": {"base_url": "http://main.test/v1"}},
+                "profiles": {"main": {"model": "main-m"}},
+                "latency_classes": classes,
+            },
+            "channels": {"test:scope3": {"latency_class": "interactive"}},
+        }),
+        stack.plugin._registry,
+    )
+    c = stack.plugin._registry.get_or_create("test", "scope3")
+    script(stack, {}, parked={"A1", "B1", "C1"})
+
+    await send(stack, stack.a, "A1")
+    a1 = await stack.session.started(lambda call: call.text == "A1", "A1")
+    await send(stack, stack.b, "B1")
+    await queued(stack, stack.b.id)
+    await send(stack, c, "C1")
+    await queued(stack, stack.b.id, c.id)
+    await stack.clock.advance(6.0)
+    a1.release.set()
+    second = await stack.session.started(lambda call: call.seq == 1, "the second call")
+
+    assert second.text == "C1"

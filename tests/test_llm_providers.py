@@ -492,3 +492,45 @@ def test_a_mixed_type_key_is_rejected_without_a_typeerror():
         message = str(excinfo.value)
         assert wanted in message, message
         assert "must be a string" in message, message
+
+
+# ---------------------------------------------------------------------------
+# llm.latency_classes (#365)
+# ---------------------------------------------------------------------------
+
+
+def test_latency_classes_are_returned_on_the_config():
+    """A mapping of class name to seconds is parsed."""
+    classes = {"interactive": 5, "conversational": 30.5}
+
+    config = parse_llm_config(_cfg(latency_classes=classes))
+
+    assert config.latency_classes == classes
+
+
+def test_absent_latency_classes_is_an_empty_mapping():
+    """No key means no classes."""
+    assert parse_llm_config(_cfg()).latency_classes == {}
+
+
+@pytest.mark.parametrize(
+    ("bound", "shown"),
+    [(0, "got 0"), (-7, "-7"), ("soon", "soon"), (True, "True")],
+)
+def test_bad_latency_bound_names_key_value_and_accepted_form(bound, shown):
+    """A bound that is not a positive number is refused."""
+    with pytest.raises(ValueError) as exc:
+        parse_llm_config(_cfg(latency_classes={"interactive": bound}))
+
+    message = str(exc.value)
+    assert "llm.latency_classes.interactive" in message
+    assert shown in message
+    assert "seconds greater than 0" in message
+
+
+def test_latency_class_named_none_is_refused():
+    """'none' is how a channel opts out, so it cannot name a class."""
+    with pytest.raises(ValueError) as exc:
+        parse_llm_config(_cfg(latency_classes={"none": 5}))
+
+    assert "llm.latency_classes.none" in str(exc.value)

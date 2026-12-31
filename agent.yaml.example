@@ -1,5 +1,5 @@
 # LLM backend — OpenAI-compatible Chat Completions API (required)
-# llm: has four sections. providers: are the servers (endpoint, key, timeout,
+# llm: has five sections. providers: are the servers (endpoint, key, timeout,
 # retries, heads); profiles: are what to ask a server for (model, kind,
 # extra_body), each built into its own client; defaults: and stages: pick
 # profiles. A profile uses the provider it names, else llm.defaults.provider,
@@ -10,8 +10,9 @@
 # (compaction, consolidation, rubric, appraisal, critique, subagent) to the
 # default chat profile, the embedding stage to the default embedding profile
 # (llm.profiles.embedding unless llm.defaults.embedding names another), if
-# there is one. Only a default chat profile is required. All of llm: is read
-# at startup; a change needs a restart.
+# there is one. latency_classes: names latency bounds for channels. Only a
+# default chat profile is required. llm: is read at startup and a change needs
+# a restart, except latency_classes, which reloads live.
 llm:
   providers:
     main:
@@ -56,6 +57,9 @@ llm:
   # stages:                            # optional: stage -> profile (default: the kind's default)
   #   compaction: forks                # stages: compaction, subagent, fork_self, consolidation,
   #   consolidation: forks             # rubric, appraisal, critique (chat); embedding (embedding)
+  # latency_classes:                  # optional: class -> seconds a channel's call may wait for a head before it
+  #   interactive: 10                 # goes ahead of the queue; matters only with heads set; none ship
+  #   conversational: 60              # web, acp, cli declare interactive; chat transports conversational
 
 # Daemon settings (optional)
 daemon:
@@ -82,6 +86,8 @@ agent:
   # max_turns: 10                   # max consecutive tool-calling turns per exchange (message or scheduled firing)
   # check_allowance_min: 5          # seconds: the least a veto check may delay a reply or tool call on any channel,
   #                                 # and what a channel gets when its transport declares no allowance
+  # latency_class: conversational   # llm.latency_classes name for channels that neither their channels entry
+  #                                 # nor their transport gives one; none = no bound
   # held_entry_max_chars: 8000      # characters: one held entry (a late check, a contribution for the next
   #                                 # turn) over this is cut and the rest spilled to a file, never dropped
   # max_tool_result_chars: 100000   # deprecated: use tools.max_result_chars (longer results are cut and spilled)
@@ -536,6 +542,8 @@ channels:
   #                               # entry (kind chat); unset uses the default chat
   #                               # profile (llm.defaults.chat). A profile added to llm:
   #                               # after startup needs a restart first.
+  #   latency_class: none         # an llm.latency_classes name, or none for no bound; keep channels with
+  #                               # untrusted participants loose or none
   #   tools:
   #     disabled: [shell, web_fetch]  # on top of tools.disabled; task_pipeline goes with
   #                                   # shell; refused at dispatch, not just hidden.

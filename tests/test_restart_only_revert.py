@@ -13,6 +13,7 @@ import yaml
 from corvidae.compaction import CompactionPlugin
 from corvidae.config_watcher import ConfigWatcherPlugin
 from corvidae.hooks import create_plugin_manager
+from corvidae.llm_plugin import LLMPlugin
 
 RUNNING = {
     "llm": {
@@ -321,3 +322,20 @@ def test_a_nested_key_under_a_live_prefix_is_still_filtered(tmp_path, caplog):
     watcher.pm.register(_LiveAgentStub(), name="live_agent_stub")
     config = _reload(agent={"compaction_threshold": 0.5})
     assert not _warned(watcher, caplog, config, "compaction_threshold")
+
+
+def test_latency_keys_are_not_reported_as_restart_only(tmp_path, caplog):
+    """`llm.latency_classes` and `agent.latency_class` apply live; other llm keys don't."""
+    watcher = _watcher(tmp_path, RUNNING)
+    watcher.pm.register(LLMPlugin(watcher.pm), name="llm")
+    config = _new(model="changed")
+    config["llm"]["latency_classes"] = {"interactive": 5}
+    config["agent"] = {"latency_class": "interactive"}
+
+    with caplog.at_level(logging.WARNING):
+        watcher._warn_restart_only_changes(config)
+    warnings = _warnings(caplog)
+
+    assert any("llm.profiles.main.model" in m for m in warnings), warnings
+    assert not [m for m in warnings if "llm.latency_classes.interactive" in m], warnings
+    assert not [m for m in warnings if "agent.latency_class" in m], warnings
