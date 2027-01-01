@@ -141,7 +141,7 @@ class ForkPlugin(CorvidaePlugin):
         the agent loop uses (the window's tool schemas, pending ids,
         mid-conversation role, override filter, reasoning effort untouched), so
         the server reuses the cached prefix when the stage's profile shares the
-        main turn's. ``cut`` None forks from the whole window. With ``snapshot``
+        foreground turn's. ``cut`` None forks from the whole window. With ``snapshot``
         (#628) the prompt is rendered from that copy of the window, as it stood
         when it was taken, instead of the live window (compaction's
         consolidation forks after the turn), and carries the tool schemas that

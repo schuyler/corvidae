@@ -212,7 +212,7 @@ def build_fork_prompt(
 
     Pure: renders a throwaway window holding the first ``cut`` messages, so
     the channel's window is never touched. ``cut`` None means the whole
-    window. The render is a prefix of the main turn's render only when no
+    window. The render is a prefix of the foreground turn's render only when no
     tool cycle straddles ``cut`` (see :func:`snap_cut_to_tool_boundary`).
 
     The pending set is as of the cut: ``pending_ids`` plus the id of every
@@ -236,7 +236,7 @@ def build_fork_prompt(
     prefix.fence_key = conv.fence_key
     prefix.messages = conv.messages[:cut]
     # Calls before the cut whose first result lands at or after it were
-    # pending as of the cut; render them that way, as the main turn did.
+    # pending as of the cut; render them that way, as the foreground turn did.
     result_at = _first_result_index(conv.messages)
     pending_at_cut = {
         c["id"]

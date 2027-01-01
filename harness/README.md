@@ -477,7 +477,7 @@ in a heterogeneous range and attributes facts to the right one.
 `harness/cache_swap.py` measures what it costs llama-server to swap prompts
 through its host-RAM prompt cache (`--cache-ram`) on a one-slot server: the
 case where a background call or a different reasoning effort takes the slot
-between main turns, and the main window has to come back from RAM (#231).
+between foreground turns, and the main window has to come back from RAM (#231).
 It talks to llama-server directly, with synthetic filler prompts, so the
 numbers belong to the server, the model and the hardware, not to corvidae.
 
@@ -572,7 +572,7 @@ harness/window_replay.py --db SNAP.db --channel irc:#s-compact \
   exactly as sent, `meta.json` the replay point (channel, message_id, cut,
   window_len, pending_ids, prompt_path, prompt sha256 of the instruction
   file, model, base_url), `trials.jsonl` per-trial latency and raw output.
-- The client is the main-turn profile (`stage=None` → the chat default, as
+- The client is the foreground-turn profile (`stage=None` → the chat default, as
   agent.py's `get_client()` resolves); `--base-url`/`--model` override it
   with the live-server convention cache_swap.py takes.
 - Fidelity caveat (plans/forks.md 2.1, verbatim in the module docstring):

@@ -142,9 +142,9 @@ def _build_main_client(
     base_url: str | None = None,
     model: str | None = None,
 ) -> LLMClient:
-    """The client for the profile the daemon's main turn resolves to —
+    """The client for the profile the daemon's foreground turn resolves to —
     ``stage=None`` (agent.py:2863's get_client()), i.e. the chat default —
-    because fork prompts ride main turns. Mirrors consolidate_replay's
+    because fork prompts ride foreground turns. Mirrors consolidate_replay's
     _build_client parse with that stage.
 
     ``base_url``/``model`` override the profile's values when given: the
@@ -160,7 +160,7 @@ def _build_main_client(
     if profile is None:
         raise ValueError(
             f"{config_path}: no chat-profile default; fork replay needs the "
-            "main-turn client (llm.defaults)"
+            "foreground-turn client (llm.defaults)"
         )
     cfg = dict(llm_config.profiles[profile])
     if base_url is not None:

@@ -102,13 +102,13 @@ one is a bug even if its tests pass.
    rebuilding it. This is principle 16 applied to prefill: a reused prefix
    is a context switch avoided.
 
-3. **Background cognition avoids blocking the main turn.** The point is
+3. **Background cognition avoids blocking the foreground turn.** The point is
    interactivity. The agent loop is single-turn dispatch: one LLM call per
    queue item, tool calls running outside the turn, results re-entering as notifications.
    Appraisal and critique after the exchange, consolidation, and retention
    run opportunistically as silent tasks or plugin-owned tasks, and shape
    the *next* turn.
-   Background work runs in the gaps between main turns. Deferral is bounded
+   Background work runs in the gaps between foreground turns. Deferral is bounded
    so interactivity can't starve it: an exchange's own background work
    (appraisal, critique) forks the exchange's prefix and runs under
    its channel's lease (§3.13.4), so that lease never orders it behind
@@ -117,7 +117,7 @@ one is a bug even if its tests pass.
    (§3.13.3, 5). A fork has its channel's latency bound, so on a channel
    the operator leaves without one (§3.13.5) that guarantee does not
    hold. Background work does not hold back
-   its own channel's next main turn, and its results shape a later turn.
+   its own channel's next foreground turn, and its results shape a later turn.
    There are two exceptions (§3.1.21). What plugins contribute to a turn
    before it is composed may delay composing it, and a check that runs
    before a reply is sent or before a tool call runs (§3.7 Output gate 7;
@@ -129,9 +129,9 @@ one is a bug even if its tests pass.
    takes the next free head ahead of work within its bound, so traffic
    can't starve it (principle 13; §3.13.5). Where the provider has a free
    head,
-   background work runs beside the main turn rather than yielding to it
+   background work runs beside the foreground turn rather than yielding to it
    (§3.13.6). A free head is not a free slot: on a server with one slot,
-   a background call already decoding delays the main turn whatever the
+   a background call already decoding delays the foreground turn whatever the
    lease, so the requirement is to keep background work's share of the
    provider small (bounded output, §3.8) and out of the way; it is not a
    guarantee of zero delay. How a provider's
@@ -342,7 +342,7 @@ one is a bug even if its tests pass.
     backend's cache is a scheduler plugin's job (§3.13.7). Principles 2,
     3, 7 and 11 and the fork
     requirements (§3.8) follow from this one: reuse the prefix, keep
-    background work out of the main turn's way, let cheap work gate
+    background work out of the foreground turn's way, let cheap work gate
     expensive work, meter every call.
 
 ## 3. Requirements
@@ -868,7 +868,7 @@ Discord transports are in the README of each one's package under
    as a notification like any other tool.
    Nested background agents are allowed — a subagent may launch
    fork_self and fork_self a subagent — and their depth is bounded by
-   an operator-set limit (the default allows a main turn to spawn one
+   an operator-set limit (the default allows a foreground turn to spawn one
    level, and that level one more; a third is refused), so recursion
    cannot exhaust the daemon. Past the bound
    the spawn is refused with an error naming the setting and saying to do the
@@ -997,7 +997,7 @@ Discord transports are in the README of each one's package under
    profile, used on every path the stage takes (§3.8.4). A plugin declares no
    default profile: it can't know which profiles a deployment defines. A
    stage the operator hasn't mapped uses the deployment's default profile
-   for its kind; main turns use the default chat profile. A kind with no
+   for its kind; foreground turns use the default chat profile. A kind with no
    default leaves its stages to degrade as their own requirements say (§3.7
    Memory 5), reported at startup and on a reload that removes the default
    (principle 5). There are no fallback chains.
@@ -1393,7 +1393,7 @@ trimmed oldest-first to the channel's budget as the live window is; a range
 too long for one budget is written as several views. A fork is the view of the live window sent with
 the agent's tools under the stage's profile, which is what lets it
 reuse the cache, as long as that profile renders the prompt as the
-profile of the window's main turns does. A compaction's consolidation may
+profile of the window's foreground turns does. A compaction's consolidation may
 instead fork the window as it stood when that compaction fired, a copy
 taken then, so the fork runs after the turn rather than on it. The view call is the same view
 sent under the same profile with no tools, and it is
@@ -1403,7 +1403,7 @@ never uses it (item 2). How the deployed backend uses forks
 (prefix parity, which stages fork, the cost model, the rollout gate) is
 design, not requirement. The requirements are outcomes:
 
-1. A fork can't act, so the window and the log change only through main
+1. A fork can't act, so the window and the log change only through foreground
    turns (principles 2 and 4). It changes no stored state and fires
    no hooks of its own. The only calls made on its behalf are to tools their
    plugin declares read-only: tools that change no stored state,
@@ -1421,7 +1421,7 @@ design, not requirement. The requirements are outcomes:
    support the agent had (principle 2). When that window is gone (a
    compaction since the reply), the judgment is a miss, not a
    reconstruction.
-3. Background work doesn't degrade the next main turn: it reuses the
+3. Background work doesn't degrade the next foreground turn: it reuses the
    window rather than rebuilding it, leaves the main window's cached prefix
    intact, and keeps its share of the provider small (principles 2, 3 and
    16).
@@ -1454,7 +1454,7 @@ design, not requirement. The requirements are outcomes:
    agent, bounded by the operator-set agent depth limit (§3.5.7), not a fork.
 6. How much of each fork's prompt came from cache is recorded per stage and
    profile (§3.13.10). A stage whose forks keep missing the cached prefix
-   the window's main turns keep reusing is reported, naming the stage and
+   the window's foreground turns keep reusing is reported, naming the stage and
    the profiles, and stating only what was measured, never a cause
    (principle 5). Where the backend doesn't report cache figures, or the
    agent can't tell a fork's miss from an eviction it didn't cause (another
@@ -1713,7 +1713,7 @@ requirements until decided.
    and one not yet started when its queue gives up the head waits as the
    last sentence of this item says. The lease orders
    other queues behind its holder; it does not hold back the holder's own
-   next main turn. What a fork costs on a given backend is measured
+   next foreground turn. What a fork costs on a given backend is measured
    (item 10; §3.8.6), not assumed. A fork whose
    prefix no longer holds a head waits for a lease like any queue.
 5. A latency bound is how long a queue's waiting work may wait for a
@@ -1751,7 +1751,7 @@ requirements until decided.
    holder that has given up its head queues for one again when it next
    has a call to send.
 6. While a provider has a free head, a queue with work takes it without
-   waiting, background work included: background work runs beside a main
+   waiting, background work included: background work runs beside a foreground
    turn rather than yielding to it. Principle 3's yield applies only when
    every head is leased.
 7. The `llm` plugin provides the mechanism (leases, stop and resume, and the
@@ -1800,7 +1800,7 @@ requirements until decided.
     latency bounds and the server's host-RAM prefix cache are tuned
     against.
 11. Lease grants, yields, waits and deferrals emit metrics events
-    attributed like the calls they affect (§3.10), so the wait a main turn
+    attributed like the calls they affect (§3.10), so the wait a foreground turn
     spends behind other work, and the prefill a switch costs, are
     measurable.
 
@@ -1835,7 +1835,7 @@ record that holds the reasoning.
 | Persona may tune its own gates; `immutable_settings` is the valve | operator directive 2, 2026-07-06 |
 | Self-modification is a design goal: every restriction on it is a lock the framework supports and the operator can lift, never architecture; the principle 9 floors and the append-only log stay fixed | principle 15; operator directive, 2026-10-31 |
 | Every provider keeps warm context heads, and the operator declares how many; queues lease heads and switch at call boundaries (drain or yield, latency classes); no spend or rate caps for now; single-slot is a deployment choice, not architecture; the lease order is pluggable (release on drain superseded 2026-11-15, row below) | principle 16; §3.13; #296; operator, 2026-11-02 |
-| Leases are a mechanism of the `llm` plugin (a lease per provider and queue, stop and resume at a call boundary, the policy view) under a replaceable default order: FIFO grants, a holder keeps its head across calls while no other queue waits and gives it up at its next call boundary when one does (sticky until contention). That keeps prefixes warm on a best-effort basis and cannot deadlock, since a head is held against a waiter only until the calls already in flight end; backend-aware optimisation is a scheduler plugin's job. It replaces an earlier default that kept a lease until the queue drained and its exchange's forks had run, which needed the mechanism to infer when a queue still had work coming and kept finding ways to hold a head its own work was waiting for. Nothing orders forks ahead of their own channel's next main turn, because what that order would save depends on how a provider manages its cache; a pool is a provider, not a separate concept | principle 3; §3.13.3–5, 7; #364; #362; operator, 2026-11-15 |
+| Leases are a mechanism of the `llm` plugin (a lease per provider and queue, stop and resume at a call boundary, the policy view) under a replaceable default order: FIFO grants, a holder keeps its head across calls while no other queue waits and gives it up at its next call boundary when one does (sticky until contention). That keeps prefixes warm on a best-effort basis and cannot deadlock, since a head is held against a waiter only until the calls already in flight end; backend-aware optimisation is a scheduler plugin's job. It replaces an earlier default that kept a lease until the queue drained and its exchange's forks had run, which needed the mechanism to infer when a queue still had work coming and kept finding ways to hold a head its own work was waiting for. Nothing orders forks ahead of their own channel's next foreground turn, because what that order would save depends on how a provider manages its cache; a pool is a provider, not a separate concept | principle 3; §3.13.3–5, 7; #364; #362; operator, 2026-11-15 |
 | Core/periphery: one deliberative core context and a peripheral per channel, as a plugin strategy beside the base topology. Whether a fork blocks names only whether its parent's next turn waits for its result; every fork shares its parent's lease, and leases are the scheduler's handle for paging context heads. The strategy's pauses are the base's stop and its ordering a replacement lease order, so it amends nothing in §3.13. Trust passes through the core. Accepted as the target; its TRD was accepted on 2026-11-17, and conformance is checked from then | supplement; TRD; #16, #296, #527; operator, 2026-11-07, 2026-11-15 and 2026-11-17 |
 | A latency bound is optional for any queue: work with none never preempts and is never overdue, and a replacement order may delay it indefinitely. Where a bound matters, the requirement says so (§3.1.16's idle-work bounds, the heartbeat's, and any plugin whose documented behaviour must hold under traffic, principle 13), and on a channel with no class its exchange's forks lose principle 3's starvation guarantee. Supersedes "every queue has a latency bound" | principle 3; §3.13.5, 7; #989; operator, 2026-11-15 |
 | Best-guess defaults first; thresholds fit from experience; closed-loop fitting is a capability the operator can permit | principle 7; operator directives 1, 3; operator directive, 2026-10-31 |

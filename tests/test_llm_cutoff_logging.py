@@ -1,7 +1,7 @@
 """Every cut-off reply is logged where it happens (#381, PRD §3.10).
 
 `LLMClient.chat` flags a cut-off with ``reasoning_unfinished``, but only the
-main turn ever logged it. A cut-off on a fork, a subagent, compaction or a
+foreground turn ever logged it. A cut-off on a fork, a subagent, compaction or a
 cognition stage was flagged and silently discarded, so the one record of what
 the model actually produced never reached the log.
 

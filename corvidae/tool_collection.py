@@ -53,7 +53,7 @@ def _parse_seconds(key: str, value: object) -> float | None:
 # Share of a channel's context budget one read_file page may take.
 DEFAULT_READ_FILE_WINDOW_FRACTION = 0.08
 
-# How deep background agents may nest: a main turn may spawn one level, and
+# How deep background agents may nest: a foreground turn may spawn one level, and
 # that level may spawn one more (#816). Depth 1 allows a single level.
 DEFAULT_MAX_AGENT_DEPTH = 2
 
@@ -72,7 +72,7 @@ def parse_max_agent_depth(tools_config: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ValueError(
             "tools.max_agent_depth must be an integer of at least 1 (how deep "
-            "background agents may nest: 1 allows a main turn to spawn one "
+            "background agents may nest: 1 allows a foreground turn to spawn one "
             "level and no more); got "
             f"{value!r} ({type(value).__name__})"
         )

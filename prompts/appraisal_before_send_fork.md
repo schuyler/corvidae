@@ -5,7 +5,7 @@ The documented copy of `DEFAULT_BEFORE_SEND_FORK_PROMPT` in
 `agent.forks.enabled` (and `appraisal` in `agent.forks.stages`), appraisal's
 `should_send_response` forks the live window once on each final draft that is
 not a decline, before it is sent, and asks the agent to score the lenses that
-peers offer for `before_send` (#1169). The prompt is the main turn's render of
+peers offer for `before_send` (#1169). The prompt is the foreground turn's render of
 the whole window, followed by this text as a `user` turn. It runs on the
 `appraisal` stage's profile with the stage's `response_format` and
 `tool_choice: "none"`.

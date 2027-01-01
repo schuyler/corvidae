@@ -430,7 +430,7 @@ async def test_a6_heads_on_a_provider_no_profile_uses_does_not_warn(caplog):
 
 
 async def test_a7_resolve_provider_follows_the_stage_profile():
-    """A7: resolve_provider(None) is the main turn's provider; a stage mapped
+    """A7: resolve_provider(None) is the foreground turn's provider; a stage mapped
     to a profile resolves to that profile's provider."""
     llm = {
         "providers": {

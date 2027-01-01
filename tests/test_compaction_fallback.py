@@ -2,7 +2,7 @@
 
 A real Agent, persistence and CompactionPlugin; only the LLM turn is stubbed.
 The window is measured inside the stubbed run_agent_turn (the moment of the
-main-turn LLM call), via ``conv.token_estimate()``: that is R1's acceptance
+foreground-turn LLM call), via ``conv.token_estimate()``: that is R1's acceptance
 criterion, and summing the built prompt would add wrapper tokens the estimate
 does not count. Tests 8-16 of the approved design.
 """
@@ -41,7 +41,7 @@ def words(n: int) -> str:
 @dataclass
 class Rig:
     """A real Agent on a stubbed turn, with a snapshot of the window taken
-    at the moment of the main-turn LLM call."""
+    at the moment of the foreground-turn LLM call."""
 
     plugin: object
     channel: object
@@ -69,7 +69,7 @@ class Rig:
 
     async def send(self, text: str = "next question") -> None:
         """Send one user message through the Agent and drain; the stub
-        snapshots the window at the main-turn call."""
+        snapshots the window at the foreground-turn call."""
         async def fake_turn(client, messages, tool_schemas, **kwargs):
             """Record the window at the LLM call, then answer."""
             conv = self.channel.conversation
@@ -153,7 +153,7 @@ async def rig_factory():
 
 
 # ---------------------------------------------------------------------------
-# R1: each skip path ends within budget at the main-turn call (tests 8-13)
+# R1: each skip path ends within budget at the foreground-turn call (tests 8-13)
 # ---------------------------------------------------------------------------
 
 

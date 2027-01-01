@@ -128,7 +128,7 @@ class TestConfigKey:
 
 
 class TestDepthHelper:
-    def test_a_main_turn_is_depth_zero_and_may_spawn(self):
+    def test_a_foreground_turn_is_depth_zero_and_may_spawn(self):
         assert agent_depth() == 0
         assert next_agent_depth(2) == 1
 
@@ -195,7 +195,7 @@ class TestSpawningToolsRefuse:
         "cls,module", [(SubagentPlugin, subagent), (ForkToolPlugin, fork_tool)],
         ids=["subagent", "fork_self"],
     )
-    async def test_a_main_turn_may_spawn_and_the_spawned_loop_is_one_deep(
+    async def test_a_foreground_turn_may_spawn_and_the_spawned_loop_is_one_deep(
         self, cls, module, monkeypatch
     ):
         """The spawned work() attributes the depth the helper handed it, so a
@@ -222,7 +222,7 @@ class TestSpawningToolsRefuse:
         await task.work()
 
         assert seen == [1], "the spawned loop must run at depth 1"
-        assert agent_depth() == 0, "the main turn's depth is untouched"
+        assert agent_depth() == 0, "the foreground turn's depth is untouched"
 
     async def test_a_task_carries_the_depth_it_was_created_in(self):
         """A Task made inside a spawned loop carries its depth, so a spawn from
@@ -305,7 +305,7 @@ async def test_chain_spawns_two_levels_and_refuses_the_third(first, second, monk
         # Run work() in the Task's captured context so propagation is real.
         await task.ctx.run(asyncio.create_task, task.work())
 
-    # Main turn (depth 0) spawns the first agent, then run each task in turn.
+    # Foreground turn (depth 0) spawns the first agent, then run each task in turn.
     assert "enqueued" in await launch(first)
     await run_task(enqueued[0])
     assert len(enqueued) == 2, "the first loop's spawn must have enqueued the second"

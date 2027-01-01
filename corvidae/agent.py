@@ -2201,7 +2201,7 @@ class Agent(CorvidaePlugin):
                 await self._compact(channel, conv, resolved["max_context_tokens"])
                 _phases["compact"] = time.monotonic() - _t_compact_start
 
-            # Outside the retry guard: a retried turn (#281) is a main-turn call
+            # Outside the retry guard: a retried turn (#281) is a foreground-turn call
             # too, and tool results may have joined its window since.
             self._cut_to_budget(channel, conv, resolved["max_context_tokens"])
 
