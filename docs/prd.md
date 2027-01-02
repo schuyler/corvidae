@@ -1426,7 +1426,8 @@ design, not requirement. The requirements are outcomes:
 4. Each background stage has one profile, which applies on every path the
    stage takes (fork, view call, windowless, subagent); its reasoning and
    reply caps come from that profile, and its fork instructions are set in
-   operator config; the
+   operator config; operator config also decides whether the agent's
+   settings tool can change the caps (principle 15); the
    threat model records the cost (principle 9). The window at the
    compaction threshold, plus a stage's instruction and both caps, fits
    the context whichever layer set them, so a stage just short of
@@ -1566,7 +1567,7 @@ design, not requirement. The requirements are outcomes:
    need a restart; a malformed reload changes nothing.
 4. Dotted tunables resolve at decision time through override, then live
    config, then default; they never reach the request body. Static keys
-   (fork prompts, stage profiles and their caps, the logprobs request,
+   (stage profiles and their caps, the logprobs request,
    the mid-conversation system role) are set by the operator, and operator
    config decides whether the agent can change them (principle 15).
 5. Prompt files ship as examples that the operator's
