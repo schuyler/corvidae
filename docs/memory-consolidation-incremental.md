@@ -229,7 +229,7 @@ must be a positive integer, and is rejected naming the key otherwise.
 
 The fork renders the whole live window with the instruction appended, so
 its prefix is the main window's: prefill is about the instruction's
-length, and the main turn's next request rolls back to a checkpoint near
+length, and the foreground turn's next request rolls back to a checkpoint near
 the window's end. The cost that grows is decode.
 
 On a remote API the fork re-sends the whole window, but that window is

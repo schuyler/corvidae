@@ -334,7 +334,7 @@ class CompactionPlugin(CorvidaePlugin):
 
         # Move the cut so no tool cycle straddles it: dropping a call while
         # keeping its results orphans them, and a fork of the prefix would
-        # render the call differently from the main turn (#51).
+        # render the call differently from the foreground turn (#51).
         cut = self._clean_cut(
             conversation, len(conversation.messages) - retain_count, max_tokens
         )

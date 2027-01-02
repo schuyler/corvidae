@@ -4,7 +4,7 @@ Parses the llm: section (parse_llm_config), creates one LLMClient per
 profile, and manages their aiohttp session lifecycle. Other plugins access
 clients via get_dependency(pm, "llm", LLMPlugin).get_client(stage), where
 stage is a model-calling stage the plugin registered through
-register_llm_stages (None for main turns).
+register_llm_stages (None for foreground turns).
 
 Config:
     llm:
@@ -208,7 +208,7 @@ class LLMConfig:
 
     def profile_for(self, stage: str | None, kind: str) -> str | None:
         """The profile ``stage`` uses: the stage map's entry, else ``kind``'s
-        default, else None. ``stage=None`` is a main turn."""
+        default, else None. ``stage=None`` is a foreground turn."""
         if stage is not None and stage in self.stages:
             return self.stages[stage]
         return self.defaults.get(kind)
@@ -839,7 +839,7 @@ class LLMPlugin(CorvidaePlugin):
     def resolve_profile(self, stage: str | None = None) -> str | None:
         """The profile ``stage`` resolves to, or None when it has no client.
 
-        ``stage=None`` is a main turn. A registered stage resolves to the
+        ``stage=None`` is a foreground turn. A registered stage resolves to the
         profile llm.stages maps it to, else to its kind's default profile;
         any other name raises ValueError.
         """
@@ -859,9 +859,9 @@ class LLMPlugin(CorvidaePlugin):
         return profile if profile in self._clients else None
 
     def get_client(self, stage: str | None = None) -> LLMClient | None:
-        """Return the client for ``stage`` (None for main turns).
+        """Return the client for ``stage`` (None for foreground turns).
 
-        None when the stage has no profile (including main turns before
+        None when the stage has no profile (including foreground turns before
         on_start). An unregistered stage raises ValueError.
         """
         profile = self.resolve_profile(stage)

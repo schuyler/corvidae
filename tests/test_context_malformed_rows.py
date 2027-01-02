@@ -321,7 +321,7 @@ def test_warn_over_budget_accepts_a_non_mapping_dropped_row() -> None:
 
 
 def test_build_fork_prompt_accepts_a_tool_call_with_no_id() -> None:
-    """A fork renders the same prefix the main turn does, so it needs the
+    """A fork renders the same prefix the foreground turn does, so it needs the
     same tolerance: a compaction fork and the background view both go
     through it (#392 review)."""
     from corvidae.fork import build_fork_prompt

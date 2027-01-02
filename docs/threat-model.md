@@ -839,7 +839,7 @@ never declared, and markdown_recall's search is reached through
 
 - *What changes:* the window, which participants wrote, can now steer which
   searches the run makes and what it searches for. Those searches reach
-  every channel's stored memory and transcripts, which a main turn's
+  every channel's stored memory and transcripts, which a foreground turn's
   `search_memory` already reaches, so this opens no new store. It does open
   a new path to them that **no refusal plugin sees**. Fork calls are not
   offered to the pre-tool-use check (`should_execute_tool` once it is built, PRD §3.5.12),
@@ -1045,7 +1045,7 @@ provider moves every profile on it. Pointing a profile at a hosted provider
 sends that profile's requests, conversation content included, to the
 provider. A stage sends to whatever profile
 `llm.stages` maps it to, and to its kind's default profile when the map
-doesn't name it (no fallback chains). Main turns go to the default chat
+doesn't name it (no fallback chains). Foreground turns go to the default chat
 profile unless their channel names another (`channels.<id>.profile`).
 With no `llm.stages` entries and no channel profiles that is two endpoints, the default chat
 profile's and the default embedding profile's; each mapping adds the stage's traffic to the mapped profile's
@@ -1055,7 +1055,7 @@ Weigh the endpoint per stage:
 
 | Stage | What it sends |
 |---|---|
-| main turns (not a stage) | The agent's turns: system prompt, window, tool calls and results. The profile the channel names (`channels.<id>.profile`), else the default chat profile. |
+| foreground turns (not a stage) | The agent's turns: system prompt, window, tool calls and results. The profile the channel names (`channels.<id>.profile`), else the default chat profile. |
 | `compaction` | The dropped prefix, in a fork or, on a miss or with forks off, as a plain view call. On a miss it is the uncapped prefix at the cut, since the window is over budget when compaction runs. |
 | `consolidation` | The same window as a fork, and for a range that has left the window the rebuilt view (PRD §3.8), one segment at a time, trimmed to the channel's `max_context_tokens` (an oversized row or tool cycle can still exceed it). |
 | `appraisal`, `critique` | The window at run time (the provenance check, the prefix ending at the exchange's reply), with the stage's instruction. These are forks, and a fork is a rendered view like any other: mapping the stage off the default chat profile sends the whole window, system prompt and tool schemas to the other endpoint. |
@@ -1066,8 +1066,8 @@ Weigh the endpoint per stage:
 The view is the whole window the agent held: the system prompt (identity and
 register), CONTEXT blocks, tool calls and their results, and earlier
 summaries. A remote provider is a disclosure decision for every stage mapped
-to it, for the main turns of every channel that names its profile, and for
-all other main turns if it is the default chat profile.
+to it, for the foreground turns of every channel that names its profile, and for
+all other foreground turns if it is the default chat profile.
 
 The provider also sees whatever untrusted text those stages carry. Treat a
 remote profile as a disclosure decision per stage, not only a cost one. All
@@ -1245,7 +1245,7 @@ What each kind of unlock costs:
   not named in this ledger falls under this entry or under the gate
   entry, by what it controls.
 - **Caps** (background-stage output caps). The agent can lengthen a
-  stage's slot time on every exchange, which starves main turns on a
+  stage's slot time on every exchange, which starves foreground turns on a
   single-slot server (PRD principle 3) and spends tokens on every exchange
   on a metered one. Stage output caps still have to fit the context (PRD
   §3.8.4). Declared heads (PRD §3.13.2) belong to the provider,
@@ -1320,7 +1320,7 @@ every channel sharing the server's slot, so those costs apply even there.
 
 ### 14. Untrusted traffic spends the operator's compute
 
-Every admitted message costs at least one main turn (or a share of one: see
+Every admitted message costs at least one foreground turn (or a share of one: see
 the next paragraph), and with cognition
 loaded, background calls on top, among them: stage-2 appraisal per exchange,
 the critique lenses when appraisal selects them, and consolidation as the
@@ -1353,7 +1353,7 @@ to them, whose content an outsider may control. A chatty group, one
 sender pasting long messages, or one large fetched page buys a fork at
 the next turn end. Each fork is the cached window prefix plus the
 instruction prefill and the consolidation profile's decode, which on a
-local server is slot time the main turn waits behind and on a metered
+local server is slot time the foreground turn waits behind and on a metered
 endpoint is cached-input and output tokens. What bounds it: the trigger
 fires only at a turn boundary (a final reply with no tool calls pending),
 at most one turn-or-idle consolidation is in flight per channel (a turn
@@ -2240,7 +2240,7 @@ new reach for code, because the code was already installed and trusted
 ### 29. `should_execute_tool`: plugins see and can refuse every tool call (#148)
 
 The kernel now offers every dispatched tool call to a veto hook before it
-runs: the main turn's, a subagent's and `fork_self`'s. This is a new place
+runs: the foreground turn's, a subagent's and `fork_self`'s. This is a new place
 where untrusted text arrives, and a new way to stop a tool. It is not a new
 trust boundary. Plugin code was already trusted (principle 9), and the hook
 lets a plugin narrow what a call can do, never widen it.

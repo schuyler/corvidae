@@ -13,7 +13,7 @@ and metadata):
     trace_id: str — the trace this call belongs to.
     annotations: dict — the opaque, plugin-owned annotations of the turn.
     agent_depth: int — how many background agents deep this operation is
-        (absent or 0 for a main turn); see next_agent_depth (#816).
+        (absent or 0 for a foreground turn); see next_agent_depth (#816).
     lease_key: str — the queue this work would lease a head for (#363); see
         lease_scope. Absent on a chat call, LLMClient.chat runs it under the
         synthetic key 'unleased:<stage>' (#986); an embedding call needs none.
@@ -62,7 +62,7 @@ AGENT_DEPTH_FIELD = "agent_depth"
 
 
 def agent_depth() -> int:
-    """How many background agents deep the current code is (0 in a main turn)."""
+    """How many background agents deep the current code is (0 in a foreground turn)."""
     value = get_attribution().get(AGENT_DEPTH_FIELD, 0)
     # Attribution is a plain dict that plugins may write; a bad value is read
     # as 0 rather than crashing a spawn.

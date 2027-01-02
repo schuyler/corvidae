@@ -285,7 +285,7 @@ owner's plugin name after the prefix.
 | `on_trace_started` | broadcast | dequeue, after the write of the trace-originating row; fires once per originating item whether or not the row was written (`rowid` is None if not). Each message of a coalesced burst fires it under its own trace, in arrival order, before the turn's model call |
 | `resolve_agent_turn_error` | firstresult=True; declared by `agent` | `_run_turn`, after LLM exception; return error string or None for default |
 | `resolve_agent_compaction` | firstresult=True; declared by `agent` | `_process_queue_item`, step 6; the first non-None return stops the chain (`CompactionPlugin` is `trylast`, so a default-priority replacement runs first); the caller ignores the value |
-| `should_execute_tool` | broadcast / resolve_reject_wins, under the [check allowance](#the-check-allowance) | `dispatch_tool_call`, once a call's arguments parse and validate and before it runs, on every dispatch path (main turn, subagent, `fork_self`), with the calling channel, the tool name, the validated arguments and the trace id; any `False` or `Refusal` refuses and the [refusal text](#the-tool-veto) is the call's result; a raising implementation is no refusal; no kernel implementation, so with none registered nothing is refused (#148) |
+| `should_execute_tool` | broadcast / resolve_reject_wins, under the [check allowance](#the-check-allowance) | `dispatch_tool_call`, once a call's arguments parse and validate and before it runs, on every dispatch path (foreground turn, subagent, `fork_self`), with the calling channel, the tool name, the validated arguments and the trace id; any `False` or `Refusal` refuses and the [refusal text](#the-tool-veto) is the call's result; a raising implementation is no refusal; no kernel implementation, so with none registered nothing is refused (#148) |
 | `transform_tool_result` | firstresult=True wrapper chain | `dispatch_tool_call` (both subagent and main agent paths), after tool execution; return replacement string or None for default |
 | `before_agent_turn` | broadcast | `_process_queue_item`, before LLM call; plugins inject context into conversation log |
 | `before_held_compose` | gathered under the [check allowance](#the-check-allowance) by `corvidae.checks.gather` (`phase="before_compose"`), never through `pm.ahook`; declared by `held` | `HeldContext.before_agent_turn`, on every turn but a retry; each implementation returns a `corvidae.held.Contribution` or `None` and runs concurrently. An answer in time is admitted into this turn's prompt (or held for the next turn that can append, when a tool call is outstanding); a late one is held and wakes nothing. Anything else non-`None` is logged at WARNING and dropped. `MemoryPlugin` and `RecallSourceMixin` sources implement it. See [Held text](#held-text-and-before_held_compose) |
@@ -488,8 +488,8 @@ can't be switched by an override.
 winning: `model`, `messages` and `tools`; the client's own `extra_body`
 (the instance body, which for a profile's client is that profile's
 `extra_body`); the `extra_body` passed to the call. So a call-level key
-beats the profile's. The main turn relies on that: the channel's runtime
-overrides (`set_settings`) are call-level, so on a main turn an override
+beats the profile's. The foreground turn relies on that: the channel's runtime
+overrides (`set_settings`) are call-level, so on a foreground turn an override
 beats the profile. A fork inverts it for the keys its stage profile sets,
 by not sending the shadowed override at all (see Forks, "Prefix parity").
 `LLMClient` itself never knows which kind of call it is serving.
@@ -535,7 +535,7 @@ tail is in neither `content` nor `reasoning_content`, so it reaches no
 transport, no row and no memory; the log is its only copy (PRD §3.3.9,
 §3.10). This runs on every profile's client. `AgentTurnResult.reasoning_reopened`
 carries the flag. `Agent._run_turn` checks it before the cut-off check:
-with `reasoning_reopened: rerun` on the main turn's profile (`llm.profiles.main` by
+with `reasoning_reopened: rerun` on the foreground turn's profile (`llm.profiles.main` by
 default), a final (no tool calls) that
 reopened is popped from the messages and regenerated once, and that result
 is used whatever it holds (a second reopen is already cut); then the
@@ -549,11 +549,11 @@ payload carries `response_format` (e.g. the forked and standalone appraisal,
 critique and memory stages) drops `reasoning_format` from that
 request, runs in the server's parsed mode, and is not split: its JSON
 `content` is returned as-is, with no cut-off detection. Calls without
-`response_format` (main turns, the compaction summary fork) are unchanged.
+`response_format` (foreground turns, the compaction summary fork) are unchanged.
 shortcut: this relies on the server's own default being a parsed mode; a
 server started with `--reasoning-format none` still rejects schema calls.
 Upgrade to an explicit per-call override if such a deployment appears.
-Forks with a schema now send a different `reasoning_format` from main turns;
+Forks with a schema now send a different `reasoning_format` from foreground turns;
 whether that changes the cached prefix on a given template is unverified.
 
 Retry parameters: `max_retries` (default 3, set to 0 to disable), `retry_base_delay`
@@ -704,7 +704,7 @@ lease), recorded in `usage_log.lease_wait_ms` and as
 contention the head is held for the time `on_llm_response` takes.
 
 **Nested agents.** `agent_depth` is the kernel's bound on recursion (#816).
-A main turn runs at depth 0; `next_agent_depth(tools.max_agent_depth)` in
+A foreground turn runs at depth 0; `next_agent_depth(tools.max_agent_depth)` in
 `attribution.py` returns `depth + 1` for a spawn, or `None` at the limit, and
 `agent_depth_refusal()` is the refusal both tools return
 (`Error: nested agent depth 2 reached (tools.max_agent_depth); do this work in
@@ -1731,7 +1731,7 @@ scope, so time spent checking never counts against `tools.call_timeout`.
   `[late check: <plugin>]` row saying the call ran unchecked, quoting the
   arguments as JSON cut to 40 characters, framed as CONTEXT. It is admitted
   like a reply's late row (above). A row for a call from a subagent or a `fork_self` run goes to
-  the calling channel's next main turn. A late bare `False` gets the reason
+  the calling channel's next foreground turn. A late bare `False` gets the reason
   `no reason given`, as in time, and so does a reply's.
 
 **An unsent final releases transport state.** An unsent final never
@@ -2314,7 +2314,7 @@ minified json 1.7; hex 1.8; base64 1.4; escape-heavy json 1.4; CJK 0.29; emoji
 0.14. The estimate is right for prose and up to four times too generous for
 the rest, which is why counting is what decides. One page at 8% of the window
 fits inside the headroom to the compaction trigger observed at the 90th
-percentile of main turns (0.085 to 0.18 of the window).
+percentile of foreground turns (0.085 to 0.18 of the window).
 
 **Configuration** (`daemon`, applied at restart):
 
@@ -2684,7 +2684,7 @@ default priority) returned non-None first. The caller does not use the return va
 4. If `retain_count >= len(conversation.messages)`, return `None` (all messages fit — no-op).
 5. The summary is written from the window prefix at the cut (`messages[:cut]`),
    not from a filtered copy: the prefix already holds any prior summary at its
-   head, and CONTEXT rows render as they do in a main turn.
+   head, and CONTEXT rows render as they do in a foreground turn.
 6. With forks on for `compaction` (`agent.forks`, see [Forks](#forks)),
    fork the window at the cut with `agent.compaction_fork_prompt` (default
    `CompactionPlugin.DEFAULT_FORK_PROMPT`, `prompts/compaction_fork.md`)
@@ -2739,7 +2739,7 @@ issue #51; plan of record `plans/forks.md`). On by default (#320):
 `fork`, so `plugins.disabled` cannot name it while any of them loads
 ([configuration.md](configuration.md#plugins--enabling-and-disabling-plugins)).
 
-A **fork** renders the channel's window exactly as the main turn does, up
+A **fork** renders the channel's window exactly as the foreground turn does, up
 to a cut, and appends one `user` instruction. The prompt is then a prefix of
 what the server already holds, so it reuses the cached KV, and it carries
 the agent's own system prompt, so first-person records and summaries are
@@ -2787,7 +2787,7 @@ that answers tool calls does — gives each call its own pair), and — on the d
 and `ok`. They are the fork plugin's records (logger `corvidae.fork_plugin`), not
 stage plugin ones, so a stage that later refuses (`ForkRefused`) still has a start; the pair is what makes a
 stage's duration derivable from the log without a clock. A stage run
-beside the main turn also has `queue item start` / `queue item timing`, whose
+beside the foreground turn also has `queue item start` / `queue item timing`, whose
 close carries an `outcome`: `ok` on the step-11 completion record,
 `no_message` or `no_result` on the early returns, and `failed` when the item
 raised — so every start is paired whatever way the item ended, and a crash is
@@ -2809,7 +2809,7 @@ the template breaks the prefix and the cache with it. Only where the request
 goes differs: `stage` is a required keyword, and the call goes to
 `LLMPlugin.get_client(stage)`, the client of the profile `llm.stages` maps
 that stage to (else the default chat profile). Its endpoint, model and
-`extra_body` are the stage profile's, not the main turn's.
+`extra_body` are the stage profile's, not the foreground turn's.
 With no client for the stage, `ForkPlugin.fork` raises `ForkUnavailable`.
 `snapshot` (a `WindowSnapshot` from `corvidae.fork.snapshot_window`, #628)
 renders that copy of the window and its pending ids instead of the live
@@ -2860,7 +2860,7 @@ llama-server none of them changes the rendered prompt, and a dropped
 override changes only the fork's sampling. A fork whose stage is unmapped
 resolves to the default chat profile, so an override of a key in that
 profile's `extra_body` is dropped for its forks while still applying to the
-channel's main turns.
+channel's foreground turns.
 
 **Invariants.** A fork mutates nothing, persists nothing and fires no
 hooks. (A cognition stage that runs a fork may record it afterwards — the fork
@@ -3083,11 +3083,11 @@ described the conversation to a model are gone; what still makes a
 standalone call of a rebuilt prompt (the importance prior's rubric call
 and evals) pays the same cold prefill. Neither kind
 evicts the main window when the server keeps `cache-ram`: on Lex (one slot,
-`cache-ram = 32768`) #73's K1 measured the main turn after background
+`cache-ram = 32768`) #73's K1 measured the foreground turn after background
 calls fully cached, restored from host RAM. Without `cache-ram`, a
-view or standalone call on a single slot evicts the main window and the next main
+view or standalone call on a single slot evicts the main window and the next foreground
 turn re-prefills it. Either way only one call runs on the slot at a time,
-so a background call delays a waiting main turn by its own slot time;
+so a background call delays a waiting foreground turn by its own slot time;
 today only what the operator puts in a stage's profile's `extra_body` (a
 `reasoning_budget_tokens`, a `max_tokens`) bounds a fork's share of that; an
 unmapped fork is bounded by the default chat profile's. #181's target adds the
@@ -3095,7 +3095,7 @@ rest: an exchange-scoped fork runs under its channel's lease and keeps
 that head while no other queue waits for one (PRD principle 3; §3.13.3–5), and headroom (the window at the compaction threshold plus a
 fork's instruction and its profile's caps fits the slot's
 context, so a fork just short of compaction still runs). #182 measures
-how long main turns wait today.
+how long foreground turns wait today.
 
 **Provenance is fork-only (#164).** The standalone provenance critic
 judged a rebuilt context: a search of earlier messages plus a CONTEXT
@@ -3106,7 +3106,7 @@ is what the agent had, so provenance runs only as that fork and skips on
 a miss.
 
 **Cache probes (#73).** #73's probes measured what forking costs
-on a backend: the fork row and the main turn after it reuse the cached prefix
+on a backend: the fork row and the foreground turn after it reuse the cached prefix
 (K1), the fork prompt begins with the main prompt (K2), and
 `response_format` holds under `tool_choice: "none"` with tools present
 (K3). On Lex at 913f7ab (appraisal and critique forking) all three
@@ -3234,11 +3234,11 @@ hook (`stages[name] = kind`, kind `"chat"` or `"embedding"`), which
 `embedding`, `appraisal` and `critique`. A plugin names stages, never
 profiles. A stage resolves to the profile `llm.stages` maps it to; a stage
 the map doesn't name uses its kind's default profile (`LLMConfig.profile_for`).
-There are no fallback chains. Main turns are not a stage: they use the
+There are no fallback chains. Foreground turns are not a stage: they use the
 default chat profile, unless their channel names one (`channels.<id>.profile`).
 
 `LLMPlugin.get_client()` returns the default chat profile's client, which
-runs the main turns of every channel that names no profile.
+runs the foreground turns of every channel that names no profile.
 `client_for_profile(name)` returns the running chat client of a profile named
 directly, or `None`; the agent uses it for a channel that names one.
 `get_client(stage)` returns the client for a registered stage, or
@@ -3319,7 +3319,7 @@ provider must have a `base_url`.
 **Defaults.** `llm.defaults.<kind>` names each kind's default profile. When
 it is absent, chat defaults to `main` and embedding to `embedding`, if those
 exist. Only a default chat profile is required: `defaults.chat: foo` with no
-`main` boots and sends main turns to `foo`. A default, configured or by
+`main` boots and sends foreground turns to `foo`. A default, configured or by
 name, that names a profile of another kind is an error, which is how an
 `llm.profiles.embedding` block without `kind: embedding` fails startup
 instead of becoming a chat profile and silently dropping memory to keyword

@@ -135,7 +135,7 @@ channel turns have different track records.
 
 ### E7. The writer is an idle lens
 
-A lens runs after an exchange, off the main turn, and submits the claims
+A lens runs after an exchange, off the foreground turn, and submits the claims
 the reply made, with receipts drawn from the exchange's own rows. It never
 delays a reply. Other writers may be added without changing the store,
 because E2 to E4 apply to every submission. (D2.)
@@ -242,7 +242,7 @@ with this document as their provenance. Two items need the owner.
 | PRD | Reading |
 |---|---|
 | Principle 1 (plugins; no undeclared dependency) | Optional plugin. E13 is a hook, per #1178. |
-| Principle 3 (background work off the main turn) | The lens (E7) and re-runs (E9) are idle work. |
+| Principle 3 (background work off the foreground turn) | The lens (E7) and re-runs (E9) are idle work. |
 | Principle 4 (append-only log) | Receipts point at `message_log`; nothing rewrites it. |
 | Principle 7 (epistemic checks never rest on generator confidence) | Agrees. Basis is computed from receipts. |
 | Principle 8 (one SQLite file) | Two tables in `sessions.db`. |

@@ -997,7 +997,7 @@ supplement amends them:
   amending base §3.5.7's full inherited set (§3.2.8);
 - base §3.8 governs one-shot forks; long-lived forks follow §3.5;
 - base principle 3's "background work does not hold back its own
-  channel's next main turn" is a default: the operator MAY set a
+  channel's next foreground turn" is a default: the operator MAY set a
   background stage's forks to block, and then the channel's next turn
   waits for that stage's result (§3.5.7);
 - an escalation or an instruction starts an exchange of its own, with

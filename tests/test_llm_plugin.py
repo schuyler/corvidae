@@ -56,17 +56,17 @@ def test_llm_plugin_init_stores_pm_and_initializes_clients_as_none():
     plugin = LLMPlugin(pm=mock_pm)
 
     assert plugin.pm is mock_pm, "LLMPlugin must store pm as self.pm"
-    assert plugin.get_client() is None, "the main-turn client must be None before on_start"
+    assert plugin.get_client() is None, "the foreground-turn client must be None before on_start"
     assert plugin._clients == {}, "no client may exist before on_start"
 
 
 # ---------------------------------------------------------------------------
-# 4. LLMPlugin.get_client() with no stage returns the default chat client (main turns)
+# 4. LLMPlugin.get_client() with no stage returns the default chat client (foreground turns)
 # ---------------------------------------------------------------------------
 
 
 def test_llm_plugin_get_client_without_stage_returns_main_client():
-    """R2: get_client() is the main-turn client."""
+    """R2: get_client() is the foreground-turn client."""
     from corvidae.llm_plugin import LLMPlugin
 
     plugin = LLMPlugin(pm=None)

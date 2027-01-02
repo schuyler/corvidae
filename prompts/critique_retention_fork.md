@@ -3,7 +3,7 @@
 The documented copy of `DEFAULT_FORK_PROMPTS["retention"]` in
 `packages/corvidae-cognition/corvidae_cognition/critique.py`. With `agent.forks.enabled` (and `critique` in
 `agent.forks.stages`), the lens runs as a fork of the live window instead
-of a separate critic call: the main turn's render of the whole window,
+of a separate critic call: the foreground turn's render of the whole window,
 followed by this text as a `user` turn, and then — appended by the plugin,
 not part of this text — the knowledge base root: `critique.retention.root`,
 or markdown_recall's root when that key is unset (#742). It runs on the `critique` stage's profile

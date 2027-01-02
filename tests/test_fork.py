@@ -1,6 +1,6 @@
 """The fork primitive (GitHub issue #51, plans/forks.md Part 1 §1).
 
-A fork's prompt must equal the main turn's render up to the cut, plus one
+A fork's prompt must equal the foreground turn's render up to the cut, plus one
 user instruction, so llama-server reuses the cached prefix. It mutates,
 persists, fires and dispatches nothing.
 """
@@ -104,7 +104,7 @@ def test_fork_cut_renders_call_pending_at_cut():
     conv = _straddle_window()
     prompt = build_fork_prompt(conv, 3, INSTRUCTION, frozenset(), "system")
     assert _tool_content(prompt, "c1") == TOOL_RESULT_PENDING
-    # Equal to what the main turn rendered at reply time.
+    # Equal to what the foreground turn rendered at reply time.
     main = conv.build_prompt(frozenset({"c1"}))
     reply_render = ContextWindow("test:chan")
     reply_render.system_prompt = "system"
@@ -398,7 +398,7 @@ def mapped_plugin(mapped_agent):
     return agent.pm.get_plugin("fork"), channel, posts, recorder
 
 
-async def test_fork_request_matches_main_turn(forking_plugin):
+async def test_fork_request_matches_foreground_turn(forking_plugin):
     plugin, channel, client = forking_plugin
     channel.runtime_overrides = {"temperature": 0.3, "memory.k": 4, "tool_choice": "required"}
     channel.pending_tool_call_ids = {"zz"}
@@ -619,7 +619,7 @@ async def test_fork_survives_client_cleared_mid_call(forking_plugin):
 async def test_mapped_stage_fork_goes_to_the_mapped_profile(mapped_plugin):
     """R7: a mapped stage's fork is sent to its profile's endpoint and model;
     an unmapped stage's fork goes to the default chat profile. The render is
-    the main turn's: same messages and tools."""
+    the foreground turn's: same messages and tools."""
     plugin, channel, posts, _ = mapped_plugin
 
     await plugin.fork(channel, INSTRUCTION, stage="consolidation", cut=2)

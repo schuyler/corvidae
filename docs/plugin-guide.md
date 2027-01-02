@@ -1653,7 +1653,7 @@ Compaction summarizes only `MESSAGE` entries, but a `MessageType.CONTEXT` row in
 A background process that wants the agent's own context and voice, and on
 a single-slot llama-server wants to reuse the cached prompt instead of
 evicting it, can run as a **fork** of the channel's window (GitHub issue
-#51, [design.md](design.md#forks)). A fork is one LLM call: the main
+#51, [design.md](design.md#forks)). A fork is one LLM call: the foreground
 turn's render of the window, up to a cut, plus one `user` instruction.
 
 ```python
@@ -1717,8 +1717,8 @@ class MyPlugin(CorvidaePlugin):
   refreshes or writes the window's tool view, so after a registry change it
   keeps the old list until the channel's next turn), with `tool_choice: "none"` (`"auto"`
   when you pass `offer_tools`) and the
-  channel's runtime overrides, so the render matches the main turn; the
-  prefix is cached only if the stage's profile is the main turn's, or
+  channel's runtime overrides, so the render matches the foreground turn; the
+  prefix is cached only if the stage's profile is the foreground turn's, or
   differs from it in sampler-side keys. Don't pass `reasoning_effort` or
   anything else the chat template renders into the prompt in your own
   `extra_body`: that breaks the cached prefix. There is no fork budget key:
@@ -2196,7 +2196,7 @@ If you write a transport with history replay, skip `message_type == "unsent"` ro
 
 ## Refusing a tool call
 
-`should_execute_tool(channel, tool_name, arguments, trace_id)` (#148) is offered every tool call before it runs: the main turn's, a subagent's and `fork_self`'s. `arguments` has already validated against the tool's schema, so a call with bad arguments never reaches you. `channel` is the calling channel; a subagent's calls carry the channel that started it. Return `corvidae.hooks.Refusal(reason)` to refuse, None for no opinion. A bare `False` refuses too, but the model is told no reason was given.
+`should_execute_tool(channel, tool_name, arguments, trace_id)` (#148) is offered every tool call before it runs: the foreground turn's, a subagent's and `fork_self`'s. `arguments` has already validated against the tool's schema, so a call with bad arguments never reaches you. `channel` is the calling channel; a subagent's calls carry the channel that started it. Return `corvidae.hooks.Refusal(reason)` to refuse, None for no opinion. A bare `False` refuses too, but the model is told no reason was given.
 
 Any refusal wins. The call does not run, and the model gets `Error: tool '<name>' was refused before it ran: <your reason>. It did not run. Don't retry it unchanged; use another approach, or ask the user.` as its result, so the turn goes on. Write `reason` for the model: say what you found and what would be allowed instead.
 

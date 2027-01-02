@@ -210,10 +210,10 @@ Base PRD text, added as §3.1 item 20 when this was built (#1050):
 > kernel gives no verdict of its own, and lets plugins read how much
 > accepted work is waiting.
 
-### K2. A channel's main turn can name its profile (§3.2.7, §3.8.1)
+### K2. A channel's foreground turn can name its profile (§3.2.7, §3.8.1)
 
 `ChannelConfig` (`corvidae/channel.py`) has `profile: str | None`. When
-it is set, `Agent` runs the channel's main turns on that profile's client,
+it is set, `Agent` runs the channel's foreground turns on that profile's client,
 from `LLMPlugin.client_for_profile` (`corvidae/llm_plugin.py`). The rest of
 K2, below, is not built.
 
@@ -502,7 +502,7 @@ from `core_periphery.periphery`:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `profile` | unset | the peripheral's main-turn profile (K2); unset means the core's |
+| `profile` | unset | the peripheral's foreground-turn profile (K2); unset means the core's |
 | `tools.disabled` | `shell`, `write_file` | §3.2.8; the operator extends or replaces the list (K3) |
 | `max_context_tokens` | unset | the existing per-channel key (open question 5) |
 

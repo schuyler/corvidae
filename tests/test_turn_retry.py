@@ -1,4 +1,4 @@
-"""Tests for retrying a main turn when the LLM backend is unreachable (#281).
+"""Tests for retrying a foreground turn when the LLM backend is unreachable (#281).
 
 A connection-class failure (or the router's "model is not loaded" after the
 client's own wait) leaves the user's message unanswered. The Agent sends the
