@@ -570,8 +570,9 @@ harness/window_replay.py --db SNAP.db --channel irc:#s-compact \
   window, which the fork helper's own computation misses.
 - Output per run, under `--out/<UTC stamp>/`: `input.txt` the request
   exactly as sent, `meta.json` the replay point (channel, message_id, cut,
-  window_len, pending_ids, prompt_path, prompt sha256 of the instruction
-  file, model, base_url), `trials.jsonl` per-trial latency and raw output.
+  window_len, pending_ids, prompt_path, instruction_sha256 over the
+  instruction text, prompt_sha256 over the input.txt bytes, model,
+  base_url), `trials.jsonl` per-trial latency and raw output.
 - The client is the foreground-turn profile (`stage=None` → the chat default, as
   agent.py's `get_client()` resolves); `--base-url`/`--model` override it
   with the live-server convention cache_swap.py takes.
