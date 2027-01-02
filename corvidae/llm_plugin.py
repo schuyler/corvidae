@@ -845,6 +845,9 @@ class LLMPlugin(CorvidaePlugin):
 
     def _report_undefined_class(self, transport: str, name: str) -> None:
         """Log, once, a transport's declared class that the operator lacks."""
+        # Informational and removable: nothing reads this line, and the bound
+        # resolves the same without it. It is logged at first use, not at
+        # startup, because only the kernel walks the loaded transports.
         if (transport, name) in self._undefined_classes:
             return
         self._undefined_classes.add((transport, name))
