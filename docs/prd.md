@@ -564,7 +564,7 @@ Discord transports are in the README of each one's package under
 ### 3.3 Context window, compaction, prompt construction
 
 1. Each channel has an operator-set token budget, estimated with a tokenizer
-   over the JSON-serialized visible fields of every message (tool-call
+   over the visible fields of every message (tool-call
    arguments and reasoning included), with a character-based fallback. A
    row whose provenance record renders into a metadata header and a payload
    fence is estimated as it renders, not by the record. A person row is the
@@ -642,8 +642,7 @@ Discord transports are in the README of each one's package under
    appended after it. No channel setting replaces the identity
    (principle 14). It
    is resolved against the config directory once per
-   conversation and on restart, and again at a compaction boundary when an
-   unlocked runtime override changed it (principle 15). It is the head of
+   conversation and on restart, and again at a compaction boundary. It is the head of
    the window, so principle 2 governs it: nothing mutates it per turn.
    Plugin-contributed sections (the skills index, the self-model) are
    re-resolved only at a compaction boundary or when a conversation
@@ -967,7 +966,7 @@ Discord transports are in the README of each one's package under
    or embedding; another kind comes with its first consumer). A profile
    prescribes no purpose; what a call is for is its stage's business. A
    profile may extend another and change only what differs, and a change to
-   a base, on reload too, reaches every profile built on it. The client
+   a base reaches every profile built on it. The client
    passes a profile's request parameters through without interpreting them,
    except the keys the agent loop builds itself, which nothing overrides
    (principle 9). Which of them change the rendered prompt, and so the
@@ -1221,9 +1220,8 @@ deciding only what to newly append and in what order.
    (Grice's maxims). The channel's register (§3.3.10) sets the norm:
    where the register is a task, a request addressed to the agent is
    always answered; in conversational registers, a conversation that has
-   concluded gets silence. A declined turn sends nothing, is withheld as a
-   vetoed final is (item 2) so the agent knows it stayed silent, and is
-   recorded in the outcome log. In conversational registers it errs toward
+   concluded gets silence. A declined turn sends nothing and is withheld as a
+   vetoed final is (item 2) so the agent knows it stayed silent. In conversational registers it errs toward
    silence: a missed reply costs the user one re-prompt. How the agent
    signals a decline is the plugin's choice (a token in the final text, a
    tool call, or both). The veto that enforces it acts on the agent's own
@@ -1428,8 +1426,7 @@ design, not requirement. The requirements are outcomes:
 4. Each background stage has one profile, which applies on every path the
    stage takes (fork, view call, windowless, subagent); its reasoning and
    reply caps come from that profile, and its fork instructions are set in
-   operator config; operator config also decides whether the agent's
-   settings tool can change the caps or rewrite the instructions (principle 15); the
+   operator config; the
    threat model records the cost (principle 9). The window at the
    compaction threshold, plus a stage's instruction and both caps, fits
    the context whichever layer set them, so a stage just short of
