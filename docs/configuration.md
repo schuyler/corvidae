@@ -80,7 +80,7 @@ A misspelled `disabled` entry is not an error: it disables nothing, the daemon s
 - `llm.profiles.<name>` is a **profile**: what to ask a provider for. It holds the `model`, the `kind`, `extra_body` and the other request parameters, and is built into its own client. A profile uses the provider named by its `provider:` key, else `llm.defaults.provider`, else the provider named `main`.
 - `llm.defaults` names the default profile of each kind, and the default provider.
 - `llm.stages` maps a stage to a profile.
-- `llm.latency_classes` names latency bounds for channels. See [Latency classes](#latency-classes).
+- `llm.latency_classes` names latency bounds for channels and for plugins' own queues. See [Latency classes](#latency-classes).
 
 Each model-calling stage is registered by the plugin that owns it, with a kind (`chat` or `embedding`). A stage sends to the profile `llm.stages` maps it to; a stage the map doesn't name uses its kind's default profile, `llm.profiles.main` for chat and `llm.profiles.embedding` for embedding unless `llm.defaults` says otherwise. Foreground turns use the default chat profile unless their channel names one (`channels.<id>.profile`). There are no fallback chains. Only a default chat profile is required.
 
@@ -203,7 +203,7 @@ A latency class is a named bound, in seconds, on how long a queue's call may wai
 llm:
   latency_classes:            # class name -> bound in seconds
     interactive: 10           # replaces the shipped 5
-    slow: 300                 # added beside the shipped interactive and conversational
+    slow: 300                 # added beside the three shipped classes
 agent:
   latency_class: conversational
 channels:

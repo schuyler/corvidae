@@ -2640,7 +2640,7 @@ with async `request`/`response` methods, defined in `llm_plugin.py`.
 `llm:` holds **providers** (an endpoint plus its credentials and capacity),
 **profiles** (a model and request parameters on one provider, each built into
 its own client), `defaults`, `stages` and `latency_classes` (bounds for
-channels' waiting calls). A plugin that calls a model owns one
+waiting calls). A plugin that calls a model owns one
 or more **stages** and names them in `register_llm_stages`:
 
 ```python
