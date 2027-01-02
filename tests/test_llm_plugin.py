@@ -9,11 +9,16 @@ See plans/agent-decomposition-parts-3-4.md for the full specification.
 """
 
 import asyncio
+import contextlib
+import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from helpers import stub_llm_config
+from corvidae.channel import ChannelRegistry, apply_channel_config, parse_channel_config
+from corvidae.hooks import TransportPlugin, create_plugin_manager
+from helpers import start_llm_plugin, stub_llm_config
 
 
 # ---------------------------------------------------------------------------
@@ -778,3 +783,147 @@ async def test_client_for_profile_returns_only_running_chat_clients():
         assert plugin.client_for_profile("turbo") is None
     finally:
         await plugin.on_stop()
+
+
+# ---------------------------------------------------------------------------
+# LLMPlugin.latency_bound (#365)
+# ---------------------------------------------------------------------------
+
+
+class _DeclaringTransport(TransportPlugin):
+    """Declares a class the operator defines."""
+
+    transport = "chat"
+    latency_class = "from_transport"
+
+
+class _SilentTransport(TransportPlugin):
+    """Declares no class."""
+
+    transport = "plain"
+
+
+class _UndefinedClassTransport(TransportPlugin):
+    """Declares a class the operator has not defined."""
+
+    transport = "pigeon"
+    latency_class = "leisurely"
+
+
+def _latency_config(classes: dict[str, float]) -> dict:
+    """agent.yaml sections assigning classes at every precedence level."""
+    return {
+        "llm": {
+            "providers": {"main": {"base_url": "http://stub.test/v1"}},
+            "profiles": {"main": {"model": "stub"}},
+            "latency_classes": classes,
+        },
+        "agent": {"latency_class": "from_agent"},
+        "channels": {
+            "chat:room:exact": {"latency_class": "from_exact"},
+            "chat:room:*": {"latency_class": "from_wide"},
+            "chat:optout": {"latency_class": "none"},
+        },
+    }
+
+
+LATENCY_CLASSES = {
+    "from_exact": 1.0, "from_wide": 2.0, "from_transport": 3.0, "from_agent": 4.0,
+}
+
+
+@contextlib.asynccontextmanager
+async def _latency_env(monkeypatch):
+    """A started LLMPlugin beside a real registry and three transports."""
+    config = _latency_config(dict(LATENCY_CLASSES))
+    pm = create_plugin_manager()
+    registry = ChannelRegistry(config["agent"])
+    pm.register(registry, name="registry")
+    pm.register(_DeclaringTransport(), name="chat")
+    pm.register(_SilentTransport(), name="plain")
+    pm.register(_UndefinedClassTransport(), name="pigeon")
+    plugin, _posts = await start_llm_plugin(monkeypatch, config["llm"], {}, pm=pm)
+    apply_channel_config(parse_channel_config(config), registry)
+    for transport, scope in (
+        ("chat", "room:other"), ("chat", "lobby"), ("plain", "x"), ("pigeon", "x"),
+    ):
+        registry.get_or_create(transport, scope)
+    try:
+        yield SimpleNamespace(plugin=plugin, registry=registry)
+    finally:
+        await plugin.on_stop()
+
+
+@pytest.mark.parametrize(("key", "bound"), [
+    ("chat:room:exact", 1.0),  # exact entry over transport-wide entry
+    ("chat:room:other", 2.0),  # transport-wide entry over the transport's class
+    ("chat:lobby", 3.0),       # transport's class over agent.latency_class
+    ("plain:x", 4.0),          # agent.latency_class
+    ("chat:optout", None),     # 'none' over the transport and agent defaults
+    ("chat:unregistered", None),
+])
+async def test_latency_bound_takes_the_most_specific_class(monkeypatch, key, bound):
+    async with _latency_env(monkeypatch) as env:
+        assert env.plugin.latency_bound(key, {}) == bound
+
+
+@pytest.mark.parametrize(("key", "attribution", "bound"), [
+    # A key that is no channel's: the class its lease scope named.
+    ("memory:consolidation:chat:lobby:r1", {"latency_class": "from_agent"}, 4.0),
+    ("memory:consolidation:chat:lobby:r1", {"latency_class": "undefined"}, None),
+    ("memory:consolidation:chat:lobby:r1", {}, None),
+    # A channel keeps its own class whatever a scope named.
+    ("chat:lobby", {"latency_class": "from_agent"}, 3.0),
+])
+async def test_latency_bound_of_a_key_that_is_no_channel_is_its_scopes_class(
+    monkeypatch, key, attribution, bound,
+):
+    async with _latency_env(monkeypatch) as env:
+        assert env.plugin.latency_bound(key, attribution) == bound
+
+
+async def test_undefined_transport_class_falls_through_and_is_logged(monkeypatch, caplog):
+    async with _latency_env(monkeypatch) as env:
+        with caplog.at_level(logging.INFO, logger="corvidae.llm_plugin"):
+            assert env.plugin.latency_bound("pigeon:x", {}) == 4.0
+
+    assert any(
+        r.levelno == logging.INFO
+        and "pigeon" in r.getMessage() and "leisurely" in r.getMessage()
+        for r in caplog.records
+    ), [r.getMessage() for r in caplog.records]
+
+
+async def test_undefined_transport_class_is_logged_once_and_only_with_classes(
+    monkeypatch, caplog,
+):
+    def reports():
+        return [
+            r for r in caplog.records
+            if r.levelno == logging.INFO and "leisurely" in r.getMessage()
+        ]
+
+    async with _latency_env(monkeypatch) as env:
+        with caplog.at_level(logging.INFO, logger="corvidae.llm_plugin"):
+            await env.plugin.on_config_watcher_reloaded(_latency_config({}))
+            assert env.plugin.latency_bound("pigeon:x", {}) is None
+            assert not reports()
+
+            await env.plugin.on_config_watcher_reloaded(
+                _latency_config({"from_agent": 4.0}))
+            env.plugin.latency_bound("pigeon:x", {})
+            env.plugin.latency_bound("pigeon:x", {})
+            assert len(reports()) == 1
+
+
+async def test_reload_changes_latency_bounds_without_a_restart_warning(monkeypatch, caplog):
+    async with _latency_env(monkeypatch) as env:
+        changed = _latency_config({**LATENCY_CLASSES, "from_exact": 9.0})
+        with caplog.at_level(logging.WARNING, logger="corvidae.llm_plugin"):
+            await env.plugin.on_config_watcher_reloaded(changed)
+            assert env.plugin.latency_bound("chat:room:exact", {}) == 9.0
+            assert not [r for r in caplog.records if "apply on restart" in r.getMessage()]
+
+            changed["llm"]["profiles"] = {"main": {"model": "other"}}
+            await env.plugin.on_config_watcher_reloaded(changed)
+            assert "apply on restart" in caplog.text

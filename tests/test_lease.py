@@ -3,9 +3,9 @@
 Unit tests on ``corvidae.lease.LeaseManager`` / ``ProviderLeases`` with a
 hand-moved monotonic clock and a list-collecting emitter, one test per
 acceptance criterion of #364's "sticky until contention" ruling: R2, R3m, R3p,
-S1, S2, R8, R9m, R10, R11 and R12, plus the paths the design adds. The path
-through the real Agent, TaskQueue and LLMPlugin (R1, R5, R6, R7, R13) is
-tests/test_lease_integration.py.
+S1, S2, R8, R9m, R10, R11 and R12, plus the paths the design adds and the
+grant order under latency bounds (#365). The path through the real Agent,
+TaskQueue and LLMPlugin (R1, R5, R6, R7, R13) is tests/test_lease_integration.py.
 
 Ordering is asserted from recorded events (``Env.log``) and snapshots, never
 from sleeps. ``spin`` yields to the loop a fixed number of times; no wall time
@@ -54,20 +54,28 @@ async def spin(times: int = 30) -> None:
 def make(heads: dict[str, int] | None = None) -> SimpleNamespace:
     """A LeaseManager over ``heads`` (default one provider "main", 1 head)
     with a Ticker clock and an emitter appending (name, value, tags) to
-    ``events``. ``log`` collects the order calls entered, for assertions."""
+    ``events``. ``log`` collects the order calls entered, for assertions.
+    ``bounds`` maps a key, or the ``latency_class`` a waiter's attribution
+    names, to a latency bound in seconds; the manager reads it at each grant,
+    so a test may change it while keys wait."""
     from corvidae.lease import LeaseManager
 
     heads = heads or {"main": 1}
     clock = Ticker()
     events: list[tuple[str, float, dict]] = []
+    bounds: dict[str, float] = {}
     mgr = LeaseManager(
         heads,
         monotonic=clock.monotonic,
         emit=lambda name, value, tags: events.append((name, value, dict(tags))),
+        bound_for=lambda key, attribution: bounds.get(
+            key, bounds.get(attribution.get("latency_class"))
+        ),
     )
     first = next(iter(heads))
     return SimpleNamespace(
-        mgr=mgr, prov=mgr.provider(first), clock=clock, events=events, log=[]
+        mgr=mgr, prov=mgr.provider(first), clock=clock, events=events, log=[],
+        bounds=bounds,
     )
 
 
@@ -648,7 +656,9 @@ async def test_r12_failing_emitter_is_logged_and_never_breaks_leasing(caplog) ->
         """An emitter that always fails."""
         raise RuntimeError("sink down")
 
-    mgr = LeaseManager({"main": 1}, monotonic=Ticker().monotonic, emit=boom)
+    mgr = LeaseManager(
+        {"main": 1}, monotonic=Ticker().monotonic, emit=boom, bound_for=lambda key, attribution: None
+    )
     env = SimpleNamespace(mgr=mgr, prov=mgr.provider("main"), log=[], events=[])
 
     with caplog.at_level("WARNING", logger="corvidae.lease"):
@@ -769,3 +779,108 @@ async def test_r13_embed_reports_no_lease_wait() -> None:
 
     observer.response.assert_called_once()
     assert observer.response.call_args.kwargs["lease_wait_ms"] is None
+
+
+# ---------------------------------------------------------------------------
+# Latency bounds: grant order (#365)
+# ---------------------------------------------------------------------------
+
+
+async def test_waiter_is_bounded_by_the_class_its_attribution_names() -> None:
+    """B and C carry no bound of their own; C's attribution names a class
+    with a 5 s bound, so C goes first once past it."""
+    env = make()
+    env.bounds["background"] = 5.0
+    a = await take(env, "A")
+    b = await take(env, "B")
+    c = await take(env, "C", attribution={"latency_class": "background"})
+    env.clock.advance(6.0)
+
+    await a.leave()
+    await spin()
+
+    assert env.log == ["A", "C"]
+    for probe in (b, c):
+        probe.finish.set()
+    await asyncio.gather(b.task, c.task)
+
+
+@pytest.mark.parametrize(("elapsed", "granted"), [(6.0, "C"), (2.0, "B")])
+async def test_waiter_past_its_bound_is_granted_before_the_fifo_head(
+    elapsed: float, granted: str
+) -> None:
+    """B (no bound) queues before C (bound 5 s): C goes first once past its
+    bound, and B, the FIFO head, goes first while it is not."""
+    env = make()
+    env.bounds["C"] = 5.0
+    a = await take(env, "A")
+    b = await take(env, "B")
+    c = await take(env, "C")
+    env.clock.advance(elapsed)
+
+    await a.leave()
+    await spin()
+
+    assert env.log == ["A", granted]
+    for probe in (b, c):
+        probe.finish.set()
+    await asyncio.gather(b.task, c.task)
+
+
+async def test_waiter_furthest_past_its_bound_is_granted_first() -> None:
+    """Three overdue waiters: C is 10 s past its bound, B (the FIFO head) and
+    D (the tightest bound) 3 s each."""
+    env = make()
+    env.bounds.update({"B": 10.0, "C": 2.0, "D": 1.0})
+    a = await take(env, "A")
+    b = await take(env, "B")
+    env.clock.advance(1.0)
+    c = await take(env, "C")
+    env.clock.advance(8.0)
+    d = await take(env, "D")
+    env.clock.advance(4.0)
+
+    await a.leave()
+    await spin()
+
+    assert env.log == ["A", "C"]
+    for probe in (b, c, d):
+        probe.finish.set()
+    await asyncio.gather(b.task, c.task, d.task)
+
+
+async def test_grant_events_say_whether_the_waiter_was_overdue() -> None:
+    """A takes the free head, C is granted past its bound, then B in FIFO order."""
+    env = make()
+    env.bounds["C"] = 5.0
+    a = await take(env, "A")
+    b = await take(env, "B")
+    c = await take(env, "C")
+    env.clock.advance(6.0)
+    await a.leave()
+    await spin()
+    await c.leave()
+    await spin()
+
+    grants = [(e[2]["lease_key"], e[2].get("overdue")) for e in named(env, "lease.grant")]
+    assert grants == [("A", "false"), ("C", "true"), ("B", "false")]
+    await b.leave()
+
+
+async def test_bound_shortened_while_waiting_applies_at_the_next_call_boundary() -> None:
+    """The bound is read at each grant, not when the waiter arrives."""
+    env = make()
+    env.bounds["C"] = 100.0
+    a = await take(env, "A")
+    b = await take(env, "B")
+    c = await take(env, "C")
+    env.clock.advance(6.0)
+    env.bounds["C"] = 5.0
+
+    await a.leave()
+    await spin()
+
+    assert env.log == ["A", "C"]
+    for probe in (b, c):
+        probe.finish.set()
+    await asyncio.gather(b.task, c.task)

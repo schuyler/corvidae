@@ -818,3 +818,52 @@ class TestChannelProfileOverride:
         parse_channel_config(dict(base, agent={"profile": None}))
         # the agent section without the key passes untouched
         parse_channel_config(dict(base, agent={"register_prompt": "hi"}))
+
+
+# ---------------------------------------------------------------------------
+# channels.<id>.latency_class and agent.latency_class (#365)
+# ---------------------------------------------------------------------------
+
+
+def _llm_with_latency_classes() -> dict:
+    """A valid llm section defining two latency classes."""
+    return {
+        **_llm_profiles_section("main"),
+        "latency_classes": {"interactive": 5, "conversational": 30},
+    }
+
+
+class TestChannelLatencyClass:
+    @pytest.mark.parametrize("value", ["interactive", "none"])
+    def test_accepted_on_exact_and_transport_wide_entries(self, value):
+        parsed = parse_channel_config({
+            "llm": _llm_with_latency_classes(),
+            "channels": {
+                "irc:#lex": {"latency_class": value},
+                "signal:*": {"latency_class": value},
+            },
+        })
+        assert parsed.exact[0][3].latency_class == value
+        assert parsed.wide[0].config.latency_class == value
+
+    @pytest.mark.parametrize(("section", "key"), [
+        ({"channels": {"irc:#lex": {"latency_class": "urgent"}}},
+         "channels.irc:#lex.latency_class"),
+        ({"agent": {"latency_class": "urgent"}}, "agent.latency_class"),
+    ])
+    def test_undefined_class_names_key_value_and_defined_classes(self, section, key):
+        with pytest.raises(ValueError) as excinfo:
+            parse_channel_config({"llm": _llm_with_latency_classes(), **section})
+        message = str(excinfo.value)
+        assert key in message
+        assert "urgent" in message
+        assert "interactive" in message and "conversational" in message
+
+    def test_reload_updates_the_class_of_a_registered_channel(self):
+        registry = ChannelRegistry({})
+        for name in ("conversational", "interactive"):
+            apply_channel_config(parse_channel_config({
+                "llm": _llm_with_latency_classes(),
+                "channels": {"irc:#lex": {"latency_class": name}},
+            }), registry)
+        assert registry.get("irc:#lex").config.latency_class == "interactive"

@@ -226,6 +226,7 @@ class ZulipPlugin(TransportPlugin):
     """Transport plugin for Zulip direct messages, group DMs and channels."""
 
     transport = "zulip"
+    latency_class = "conversational"
     # Veto checks may delay a reply this long (#1162): a person texting does not expect an instant reply.
     check_allowance = 90
     # A chat transport: a person is on the other end who may end the exchange.

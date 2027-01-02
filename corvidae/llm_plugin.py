@@ -33,27 +33,35 @@ Config:
         provider: main        # optional: the provider a profile without one uses
       stages:         # optional: stage -> profile
         compaction: forks
+      latency_classes:  # optional: class name -> seconds waiting work may wait
+        interactive: 5  # before it goes ahead of the lease FIFO (#365)
 
 A stage resolves to the profile llm.stages names for it, else to its kind's
 default profile. Each resolved profile carries its provider's keys (except
 heads) and a ``provider`` name. Anything under llm: other than providers,
-profiles, defaults and stages is the old layout and is refused. Everything
-under llm: is restart-only; a reload that changes it logs a warning and keeps
-the running clients.
+profiles, defaults, stages and latency_classes is the old layout and is
+refused. latency_classes applies on reload; everything else under llm: is
+restart-only, and a reload that changes it logs a warning and keeps the
+running clients.
 """
 import asyncio
 import copy
 import logging
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import aiohttp
 
 from corvidae import lease
-from corvidae.attribution import get_attribution
+from corvidae.attribution import LATENCY_CLASS_FIELD, get_attribution
 from corvidae.envref import EnvRefError, expand_env_refs
-from corvidae.hooks import CorvidaePlugin, hookimpl, hookspec
+from corvidae.hooks import (
+    CorvidaePlugin,
+    hookimpl,
+    hookspec,
+    owning_transport,
+)
 from corvidae.llm import (
     MODEL_NOT_LOADED_WAIT,
     LLMClient,
@@ -181,7 +189,9 @@ PROFILE_KEYS: frozenset[str] = frozenset({
 })
 
 #: The only keys llm: accepts.
-SECTIONS: frozenset[str] = frozenset({"providers", "profiles", "defaults", "stages"})
+SECTIONS: frozenset[str] = frozenset(
+    {"providers", "profiles", "defaults", "stages", "latency_classes"}
+)
 
 #: The profile each kind's default falls back to when llm.defaults omits it.
 FALLBACK_DEFAULTS: dict[str, str] = {"chat": "main", "embedding": "embedding"}
@@ -199,12 +209,14 @@ class LLMConfig:
         defaults: kind -> default profile name, configured or fallback; a
             kind with no default is absent.
         stages: stage -> profile name, as configured.
+        latency_classes: class name -> bound in seconds, as configured.
     """
 
     providers: dict[str, dict]
     profiles: dict[str, dict]
     defaults: dict[str, str]
     stages: dict[str, str]
+    latency_classes: dict[str, float]
 
     def profile_for(self, stage: str | None, kind: str) -> str | None:
         """The profile ``stage`` uses: the stage map's entry, else ``kind``'s
@@ -331,14 +343,40 @@ def _resolve_profile(name: str, blocks: dict[str, dict]) -> dict:
     return resolved
 
 
+def _latency_classes(section: Mapping) -> dict[str, float]:
+    """llm.latency_classes: class name -> a number of seconds greater than 0.
+
+    ``none`` is how a channel opts out, so it cannot name a class.
+    """
+    classes = _section(section, "latency_classes")
+    for name, bound in classes.items():
+        _require_string_key(name, "llm.latency_classes", "class name")
+        if name == "none":
+            raise ValueError(
+                "llm.latency_classes.none: 'none' is reserved for opting a "
+                "channel out; pick another name"
+            )
+        # bool is an int; "not > 0" also refuses .nan.
+        if (
+            isinstance(bound, bool)
+            or not isinstance(bound, (int, float))
+            or not bound > 0
+        ):
+            raise ValueError(
+                f"llm.latency_classes.{name}: got {bound!r}; expected a number "
+                "of seconds greater than 0"
+            )
+    return dict(classes)
+
+
 def parse_llm_config(section: dict | None) -> LLMConfig:
     """Parse and validate the llm: section. Pure.
 
     Raises:
         ValueError: naming the offending key, for a malformed profile, an
             ``extends`` problem, a bad kind, an embedding profile with no
-            dimensions, a bad llm.defaults or llm.stages entry, or no default
-            chat profile.
+            dimensions, a bad llm.defaults, llm.stages or llm.latency_classes
+            entry, or no default chat profile.
     """
     if section is None:
         section = {}
@@ -349,14 +387,15 @@ def parse_llm_config(section: dict | None) -> LLMConfig:
     # keys first, so a non-string key gets this message and not the old-layout one.
     for key in section:
         _require_string_key(key, "llm", "section name")
-    # Anything outside the four sections is the old layout: say where it goes.
+    # Anything outside SECTIONS is the old layout: say where it goes.
     for key in section:
         if key not in SECTIONS:
             raise ValueError(
                 f"llm.{key} is not a section; profiles now live under "
                 "llm.profiles and endpoints (base_url, api_key, timeout, "
                 "retries, heads) under llm.providers; move "
-                f"llm.{key} there"
+                f"llm.{key} there; accepted sections: "
+                f"{', '.join(sorted(SECTIONS))}"
             )
 
     # Providers: mappings with base_url, a valid heads, and no profile keys.
@@ -514,7 +553,13 @@ def parse_llm_config(section: dict | None) -> LLMConfig:
         # reported, in the startup summary and in check_stage_map's warning.
         _require_string_key(stage, "llm.stages", "stage name")
         _profile_name(f"stages.{stage}", name, profiles)
-    return LLMConfig(providers=providers, profiles=profiles, defaults=defaults, stages=stages)
+    return LLMConfig(
+        providers=providers,
+        profiles=profiles,
+        defaults=defaults,
+        stages=stages,
+        latency_classes=_latency_classes(section),
+    )
 
 
 def check_stage_map(config: LLMConfig, stages: Mapping[str, str]) -> None:
@@ -649,6 +694,7 @@ class LLMPlugin(CorvidaePlugin):
     hookspecs = LLMSpec
     depends_on = frozenset()
     optional_depends_on = frozenset({"agent", "config_watcher"})
+    reloadable_keys = ("llm.latency_classes", "agent.latency_class")
 
     def __init__(self, pm=None) -> None:
         if pm is not None:
@@ -662,6 +708,10 @@ class LLMPlugin(CorvidaePlugin):
         # The lease manager; None until on_start finds a chat-used provider
         # that declares heads (#364).
         self.leases: lease.LeaseManager | None = None
+        # llm.latency_classes as last loaded; replaced on reload.
+        self._latency_classes: dict[str, float] = {}
+        # (transport, class) pairs already reported as undefined.
+        self._undefined_classes: set[tuple[str, str]] = set()
         # Metric emissions in flight, kept referenced until they finish.
         self._emitting: set[asyncio.Task] = set()
 
@@ -674,6 +724,7 @@ class LLMPlugin(CorvidaePlugin):
         # Parse and check the llm: section before creating any client.
         self._config = parse_llm_config(config.get("llm"))
         check_stage_map(self._config, self._stages)
+        self._latency_classes = self._config.latency_classes
 
         # One client per resolved profile.
         for profile, cfg in self._config.profiles.items():
@@ -750,11 +801,65 @@ class LLMPlugin(CorvidaePlugin):
             heads,
             monotonic=clock.monotonic if clock is not None else time.monotonic,
             emit=self._emit_metric if pm is not None else None,
+            bound_for=self.latency_bound,
         )
         for profile, cfg in self._config.profiles.items():
             if cfg["kind"] == "chat" and cfg["provider"] in heads:
                 self._clients[profile].leases = manager.provider(cfg["provider"])
         self.leases = manager
+
+    def latency_bound(self, key: str, attribution: dict) -> float | None:
+        """Seconds the lease key's waiting work may wait before it goes
+        ahead of the FIFO; None for no bound.
+
+        A channel's class is its own, else its most specific transport-wide
+        entry's, else its transport's if that class is defined, else
+        ``agent.latency_class``. A key that is no registered channel's id has
+        the class its lease scope named, carried in the waiting call's
+        ``attribution``, and no bound when the scope named none or the class
+        is not defined.
+        """
+        if not self._latency_classes:
+            return None
+        registry = self.pm.get_plugin("registry")
+        channel = registry.get(key)
+        if channel is None:
+            return self._latency_classes.get(attribution.get(LATENCY_CLASS_FIELD))
+        name = channel.config.latency_class
+        if name is None:
+            # Wide entries are ordered least specific first.
+            for entry in reversed(channel.wide_entries):
+                if entry.config.latency_class is not None:
+                    name = entry.config.latency_class
+                    break
+        if name is None:
+            facts = owning_transport(self.pm, channel)
+            if facts is not None and facts.latency_class is not None:
+                if facts.latency_class in self._latency_classes:
+                    name = facts.latency_class
+                else:
+                    self._report_undefined_class(facts.transport, facts.latency_class)
+        if name is None:
+            name = registry.agent_defaults.get("latency_class")
+        if name is None or name == "none":
+            return None
+        return self._latency_classes.get(name)
+
+    def _report_undefined_class(self, transport: str, name: str) -> None:
+        """Log, once, a transport's declared class that the operator lacks."""
+        # Informational and removable: nothing reads this line, and the bound
+        # resolves the same without it. It is logged at first use, not at
+        # startup, because listing the loaded transports at startup would need
+        # a kernel helper.
+        if (transport, name) in self._undefined_classes:
+            return
+        self._undefined_classes.add((transport, name))
+        logger.info(
+            "transport %s declares latency class %r, which is not defined, so its "
+            "channels fall through to agent.latency_class; to give them their own bound, add "
+            "llm.latency_classes.%s to agent.yaml",
+            transport, name, name,
+        )
 
     def _emit_metric(self, name: str, value: float, tags: dict[str, str]) -> None:
         """Schedule one lease event on on_metrics (called from sync code)."""
@@ -783,12 +888,15 @@ class LLMPlugin(CorvidaePlugin):
 
     @hookimpl
     async def on_config_watcher_reloaded(self, config: dict) -> None:
-        """Warn when the llm: section changed; it applies on restart only.
+        """Apply llm.latency_classes; warn when anything else under llm: changed.
 
         No client is swapped: profiles, llm.stages and llm.defaults are read
         at startup.
         """
-        if parse_llm_config(config.get("llm")) != self._config:
+        parsed = parse_llm_config(config.get("llm"))
+        self._latency_classes = parsed.latency_classes
+        assert self._config is not None
+        if replace(parsed, latency_classes={}) != replace(self._config, latency_classes={}):
             logger.warning(
                 "llm config changed; LLM providers, profiles, llm.stages and llm.defaults "
                 "apply on restart"

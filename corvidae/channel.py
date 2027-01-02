@@ -107,7 +107,7 @@ def validate_agent_config(agent: dict) -> None:
 CHANNEL_ENTRY_KEYS: tuple[str, ...] = (
     "register_prompt", "max_context_tokens", "max_turns",
     "max_tool_calls_per_turn", "tool_turn_text", "tools", "check_allowance",
-    "profile",
+    "profile", "latency_class",
 )
 
 #: Channel key replaced by ``register_prompt`` (#316): the identity is
@@ -188,6 +188,10 @@ class ChannelConfig:
     # Channel-scoped: one channel can run a fast profile alone without
     # moving the agent-wide default.
     profile: str | None = None
+    # An llm.latency_classes name, or "none" for no bound (#365). Not merged
+    # by resolve(), so runtime_overrides cannot set it:
+    # LLMPlugin.latency_bound reads it.
+    latency_class: str | None = None
     # channels.<id>.tools.disabled, layered on the global tools.disabled
     # (issue #149). Unlike the fields above it is not merged by resolve():
     # the Agent snapshots it per conversation (corvidae/tool_policy.py),
@@ -620,6 +624,16 @@ class ParsedChannels:
     wide: tuple[WideEntry, ...] = ()
 
 
+def _check_latency_class(value: object, classes: dict[str, float], where: str) -> None:
+    """Raise ValueError unless value is None, "none" or a defined class name."""
+    if value is None or (isinstance(value, str) and (value == "none" or value in classes)):
+        return
+    raise ValueError(
+        f"{where} names undefined class {_short_repr(value)}; defined classes: "
+        f"{', '.join(sorted(classes)) or '(none)'} (or 'none' for no bound)"
+    )
+
+
 def parse_channel_config(config: dict) -> ParsedChannels:
     """Validate the top-level ``channels`` dict and build its entries.
 
@@ -636,7 +650,8 @@ def parse_channel_config(config: dict) -> ParsedChannels:
             channel key does not contain a colon separator, a
             transport-wide key is malformed, or an entry is not a mapping,
             uses an unknown key (#205), an invalid tool_turn_text value, or
-            a malformed tools block.
+            a malformed tools block; or if a latency_class (on an entry or on
+            agent) names an undefined class.
     """
     channels_config = config.get("channels")
     # An empty YAML section parses as null: no channels.
@@ -659,6 +674,7 @@ def parse_channel_config(config: dict) -> ParsedChannels:
     _llm_section = config.get("llm")
     _llm_cfg = parse_llm_config(_llm_section) if _llm_section is not None else None
     parsed_profiles = _llm_cfg.profiles if _llm_cfg is not None else {}
+    latency_classes = _llm_cfg.latency_classes if _llm_cfg is not None else {}
     chat_profiles = frozenset(
         name for name, block in parsed_profiles.items()
         if block["kind"] == "chat"
@@ -733,6 +749,10 @@ def parse_channel_config(config: dict) -> ParsedChannels:
             overrides.get("profile"), chat_profiles, parsed_profiles,
             f"channels.{channel_id}.profile",
         )
+        _check_latency_class(
+            overrides.get("latency_class"), latency_classes,
+            f"channels.{channel_id}.latency_class",
+        )
         channel_config = ChannelConfig(
             register_prompt=overrides.get("register_prompt"),
             max_context_tokens=overrides.get("max_context_tokens"),
@@ -741,6 +761,7 @@ def parse_channel_config(config: dict) -> ParsedChannels:
             check_allowance=overrides.get("check_allowance"),
             max_tool_calls_per_turn=overrides.get("max_tool_calls_per_turn"),
             profile=overrides.get("profile"),
+            latency_class=overrides.get("latency_class"),
             disabled_tools=parse_channel_tools(
                 overrides.get("tools"), f"channels.{channel_id}"
             ),
@@ -759,6 +780,10 @@ def parse_channel_config(config: dict) -> ParsedChannels:
             "agent.profile is not a config key; llm.defaults.chat sets the "
             "agent-wide profile"
         )
+    _check_latency_class(
+        config.get("agent", {}).get("latency_class"), latency_classes,
+        "agent.latency_class",
+    )
 
     return ParsedChannels(exact=tuple(parsed), wide=tuple(wide))
 
@@ -770,10 +795,11 @@ def apply_channel_config(parsed: ParsedChannels, registry: ChannelRegistry) -> N
     Transport-wide entries are replaced and re-matched against every live
     channel (ChannelRegistry.set_wide_entries), so they reload like
     ``agent:``. A channel already registered keeps its own ChannelConfig
-    except for ``tools.disabled``, which is updated in place (shared with
-    any Signal ACI channel created from an E.164 alias); the Agent applies
-    it to schemas at the next conversation start or compaction, and to
-    dispatch at once (corvidae/tool_policy.py).
+    except for ``tools.disabled`` and ``latency_class``, which are updated in
+    place (shared with any Signal ACI channel created from an E.164 alias).
+    The Agent applies ``tools.disabled`` to schemas at the next conversation
+    start or compaction, and to dispatch at once (corvidae/tool_policy.py);
+    ``latency_class`` applies at the next lease grant.
     """
     # Wide entries first, so exact channels registered below are matched
     # against the new set at creation. A wide key is never a channel.
@@ -782,7 +808,15 @@ def apply_channel_config(parsed: ParsedChannels, registry: ChannelRegistry) -> N
     for channel_id, transport, scope, channel_config in parsed.exact:
         existing = registry.get(channel_id)
         if existing is not None:
-            # Reload: only the tool list is live for a registered channel.
+            # Reload: only the tool list and the latency class are live for a
+            # registered channel.
+            if existing.config.latency_class != channel_config.latency_class:
+                existing.config.latency_class = channel_config.latency_class
+                logger.info(
+                    "channel %s: latency_class is now %s, from the next lease grant",
+                    channel_id, channel_config.latency_class,
+                    extra={"channel_id": channel_id},
+                )
             if existing.config.disabled_tools != channel_config.disabled_tools:
                 existing.config.disabled_tools = channel_config.disabled_tools
                 logger.info(

@@ -152,10 +152,12 @@ class TestPrecedence:
             "tool_turn_text": "progress",
             "profile": "snap",
         }
-        # check_allowance is not merged by resolve(); its wide-entry path is
-        # tested with resolve_check_allowance (tests/test_check_allowance.py).
+        # check_allowance and latency_class are not merged by resolve(); their
+        # wide-entry paths are tested with resolve_check_allowance
+        # (tests/test_check_allowance.py) and LLMPlugin.latency_bound
+        # (tests/test_llm_plugin.py).
         scalar_fields = {f.name for f in fields(ChannelConfig)} - {
-            "disabled_tools", "check_allowance",
+            "disabled_tools", "check_allowance", "latency_class",
         }
         assert scalar_fields == set(values), "a new ChannelConfig field needs a case here"
         registry = _registry({"channels": {"signal:*": values}})

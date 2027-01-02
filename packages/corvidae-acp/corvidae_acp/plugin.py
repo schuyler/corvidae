@@ -462,6 +462,7 @@ class AcpPlugin(TransportPlugin):
     """Transport plugin for Agent Client Protocol sessions (``acp:<sessionId>``)."""
 
     transport = "acp"
+    latency_class = "interactive"
     # Veto checks may delay a reply this long (#1162): a person at an interactive client expects a quick reply.
     check_allowance = 10
     optional_depends_on = frozenset({"persistence", "agent"})

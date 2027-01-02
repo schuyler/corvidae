@@ -439,7 +439,7 @@ when the conversation starts or restarts and is not rebuilt at compaction.
 Zulip set True) is the neutral fact a plugin reads to tell a chat transport from
 one that always answers. Plugins read it through `owning_transport(pm, channel)`
 (`corvidae/hooks.py`), which returns the owning transport's `TransportFacts`
-(name, `conversational`, `check_allowance`) or None, so no plugin walks the
+(name, `conversational`, `check_allowance`, `latency_class`) or None, so no plugin walks the
 plugin manager for a transport; the check allowance lookup uses it too (#1193). `SilencePlugin` is the one implementation: it
 appends the silence instruction (`NO_REPLY`, or the `end_turn` tool, per `silence.mode`) on conversational channels
 ([cognition.md](cognition.md#silenceplugin-packagescorvidae-cognitioncorvidae_cognitionsilencepy)).
@@ -619,9 +619,12 @@ captures `contextvars.copy_context()` at creation and the worker runs
 `task.work()` inside that context via
 `asyncio.create_task(task.work(), context=task.ctx)`.
 
-`lease_key` names the queue a call belongs to (#363). `lease_scope(key=None)`
-sets it: no key inherits the enclosing one, a key overrides and the parent's
-is restored on exit. Keys are the channel id (turn, forks, appraisal,
+`lease_key` names the queue a call belongs to (#363).
+`lease_scope(key=None, latency_class=None)` sets it: no key inherits the
+enclosing one, a key overrides and the parent's is restored on exit. With a
+key it also sets the `latency_class` field to the class named, or removes the
+field when none is, so a nested key never inherits the outer key's class
+(#365). Keys are the channel id (turn, forks, appraisal,
 critique, the consolidation fork at compaction, the `fork_self` tool),
 `subagent:<task_id>`, and `<plugin>:<process tag>:<UID>` (one id per run, so a
 scheduler can tell runs apart; the work's trace id when it has one, a minted
@@ -660,7 +663,8 @@ yield) re-runs one function, `_settle`, which is the default order: a
 stopped holder with no call in flight gives up its head (`lease.yield`
 reason `stop`); an idle holder that called `yield_key` gives it up if
 another key waits (`cooperative`; with no waiter the yield is dropped);
-free heads go to waiters in FIFO order; and while a waiter is left and no
+free heads go to waiters, overdue ones first and the rest in FIFO order; and
+while a waiter is left and no
 head is free, the idle holder whose last call ended earliest gives way
 (`contention`); last, a holder's own parked calls are let through on its
 lease once no other key waits. A head is never taken mid-call, and a holder's call that
@@ -668,7 +672,32 @@ arrives while another key waits queues behind it, so a head is held against
 a waiter only until the calls already in flight end. A grant reserves the
 in-flight count of every waiting call of the key at once, so the head can't
 be taken back before they resume; a call cancelled after its grant gives its
-reservation back. `LeaseManager` exposes `snapshot(provider)` (heads,
+reservation back.
+
+**Latency bounds (#365).** `LeaseManager` is built with a `bound_for(key, attribution)`
+callable, `LLMPlugin.latency_bound`, and calls it at each grant decision,
+never caching the answer, so a reload is seen without rebuilding the table. A
+waiter is overdue when its key has a bound and it has waited at least that
+long; a free head goes to the overdue waiter furthest past its bound, else to
+the first eligible waiter. There is no timer: a head changes hands only at a
+call boundary, which re-runs `_settle`. `latency_bound(key, attribution)`, for
+a key that is no registered channel, looks up the `latency_class` the waiting
+call's attribution carries (subagent runs and consolidation runs name
+`background`) and returns None when there is none or it is not defined. For a
+channel it takes the first class
+name set in: the exact entry (`ChannelConfig.latency_class`), its wide
+entries from most specific, `owning_transport(pm, channel).latency_class` if
+`llm.latency_classes` defines it, and `agent_defaults["latency_class"]`; then
+it looks the name up in `llm.latency_classes`. `none`, or a name not defined
+there, is no bound. A transport's declared name that is not defined is skipped
+and logged at INFO once per transport and class, the first time it is
+resolved, if any class is defined. A
+reload that removes an exact channel entry together with the class it named
+leaves the registered channel naming an undefined class: it has no bound, and
+nothing is logged for it. The keys are in
+[configuration.md](configuration.md#latency-classes).
+
+`LeaseManager` exposes `snapshot(provider)` (heads,
 holders with age and whether a call is in flight, waiters in order with
 their ages), `stop` / `resume` by (provider, key), `yield_key(key)` (every
 provider where the key holds) and `close()`. Nothing in the kernel calls
@@ -695,7 +724,10 @@ calls waited; none for a call that took a free head or passed through),
 `lease.yield` (1.0, `reason` `contention` / `cooperative` / `stop`) and
 `lease.release` (shutdown only). Tags: `provider`, `lease_key`, `stage`,
 `channel`, `trigger` from the attribution of the call the event concerns,
-plus `reason`. A waiter entry shared by a turn and a fork of one channel
+plus `reason` on `lease.yield` and `lease.release`, and `overdue` on
+`lease.grant` (`true` for a grant to a waiter past its latency bound, else
+`false`). A waiter
+entry shared by a turn and a fork of one channel
 carries its first call's attribution. Each call's own wait is
 `lease_wait_ms` on `on_llm_response` (0.0 when it did not wait, `None` when
 it took no lease, and the time it waited when shutdown failed it before a
@@ -3190,15 +3222,16 @@ option for lookups that outgrow a full re-scan).
   It then logs where each stage resolves: `llm stages resolved: ...`
   (`→(none)` for a stage with no profile).
 - `on_stop` — calls `stop()` on all clients.
-- `on_config_watcher_reloaded` — swaps no client. If the reloaded `llm:` section
+- `on_config_watcher_reloaded` — replaces the latency classes and swaps no
+  client. If the reloaded `llm:` section, `latency_classes` aside,
   parses to something other than what the daemon started with, it logs one
-  summary WARNING (ConfigWatcher's per-key restart-only warnings fire too,
-  since `LLMPlugin` declares no `reloadable_keys`): `llm config changed; LLM providers, profiles, llm.stages and llm.defaults
-  apply on restart`. Everything under `llm:` is restart-only,
-  `llm.providers.main` included. Live reload would need a rollback path, an ordering against the
+  summary WARNING (ConfigWatcher's per-key restart-only warnings fire too;
+  the only `reloadable_keys` `LLMPlugin` declares are `llm.latency_classes`
+  and `agent.latency_class`): `llm config changed; LLM providers, profiles, llm.stages and llm.defaults
+  apply on restart`. Everything under `llm:` but `latency_classes` is
+  restart-only, `llm.providers.main` included. Live reload would need a rollback path, an ordering against the
   Agent re-borrowing its client, and an encoder re-check for embeddings, and
-  nothing asked for it. PRD §3.6.1 says a change to a base profile reaches
-  its derived ones on reload too; that gap is #465.
+  nothing asked for it.
 
 `Runtime.start` (step 7) and `ConfigWatcher` (step 3) both run
 `parse_llm_config`, so a malformed `llm:` section exits at startup with the
@@ -3217,7 +3250,8 @@ goes through it. The resolved key lives only on the client, so
 
 ### Client access
 
-`llm:` has four sections. A **provider** (`llm.providers.<name>`) is one
+`llm:` has five sections. `latency_classes` maps a class name to a bound in
+seconds (see Leases above). A **provider** (`llm.providers.<name>`) is one
 endpoint plus its credentials and capacity: `base_url`, `api_key`, `timeout`,
 the retry settings and `heads`. A **profile** (`llm.profiles.<name>`) is what
 to ask a provider for, built into one client: `model`, `kind`, `extra_body`
@@ -3300,8 +3334,8 @@ llm:
     consolidation: forks
 ```
 
-Any key directly under `llm:` outside `providers`, `profiles`, `defaults` and
-`stages` fails startup with a message saying where to move it. A provider or
+Any key directly under `llm:` outside `providers`, `profiles`, `defaults`,
+`stages` and `latency_classes` fails startup with a message saying where to move it. A provider or
 profile block that is `null` is treated as absent. `extends` applies to
 profiles only. A profile's provider is its `provider:`, else
 `llm.defaults.provider`, else the provider named `main`.
@@ -3330,7 +3364,7 @@ on reload. Each error names the key:
 
 | Case | Error |
 |---|---|
-| old layout | `llm.<key> is not a section; profiles now live under llm.profiles and endpoints (base_url, api_key, timeout, retries, heads) under llm.providers; move llm.<key> there` |
+| old layout | `llm.<key> is not a section; profiles now live under llm.profiles and endpoints (base_url, api_key, timeout, retries, heads) under llm.providers; move llm.<key> there; accepted sections: defaults, latency_classes, profiles, providers, stages` |
 | key in the wrong block | `llm.providers.<name>.<key> is a profile key, ...` and `llm.profiles.<name>.<key> is a provider key, ...`, each naming the right block |
 | provider without endpoint | `llm.providers.<name>.base_url is required` |
 | bad heads | `llm.providers.<name>.heads must be a positive integer (or absent for unbounded); got <v>` |
@@ -5597,7 +5631,7 @@ llm:
     #   extra_body: {reasoning_budget_tokens: 2048}
   # defaults: {chat: main, embedding: embedding, provider: main}   # optional; these are the fallbacks
   # stages: {compaction: forks}                    # optional: stage -> profile
-  # All of llm: is read at startup; a reload that changes it only logs a warning.
+  # llm.latency_classes is applied on reload; the rest of llm: is read at startup.
 
 agent:
   system_prompt: "..."          # string or list of file paths

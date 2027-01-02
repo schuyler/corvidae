@@ -294,8 +294,8 @@ class ConfigWatcherPlugin(CorvidaePlugin):
             if base_dir is not None:
                 new_config["_base_dir"] = base_dir
 
-        # Step 3: Validate the llm section. Nothing in it is applied on
-        # reload, but a malformed one refuses the whole reload.
+        # Step 3: Validate the llm section. Only llm.latency_classes is applied
+        # on reload, but a malformed section refuses the whole reload.
         try:
             parse_llm_config(new_config.get("llm"))
         except ValueError as exc:
@@ -358,8 +358,9 @@ class ConfigWatcherPlugin(CorvidaePlugin):
 
         # Step 5: Apply the already-validated channel entries. Existing
         # channels keep their own ChannelConfig until restart, except
-        # tools.disabled; transport-wide entries ("signal:*") are replaced and
-        # re-matched against every live channel, like agent defaults above.
+        # tools.disabled and latency_class; transport-wide entries
+        # ("signal:*") are replaced and re-matched against every live channel,
+        # like agent defaults above.
         apply_channel_config(parsed_channels, registry)
 
         # Step 5b: Report changes no plugin reloads (they wait for a restart).

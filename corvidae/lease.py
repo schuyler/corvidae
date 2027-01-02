@@ -5,7 +5,8 @@ the queue a call belongs to, see ``corvidae.attribution.lease_scope``). This
 module holds a lease table per bounded provider (holders, FIFO waiters, stop
 flags, in-call counts) and the default policy: sticky until contention (#364,
 #367). A holder keeps its head, idle included, while no other key waits; when
-one does, an idle holder gives way at a call boundary.
+one does, an idle holder gives way at a call boundary. A free head goes to the
+waiter furthest past its latency bound (#365), else to the FIFO head.
 
 The policy is one function, ``ProviderLeases._settle``, re-run after every
 state change. Nothing here calls a model. With no bounded chat-used provider
@@ -133,7 +134,7 @@ class ProviderLeases:
             self._leases[key] = _Lease(
                 self._mgr.monotonic(), 1, self._mgr.monotonic(), attribution
             )
-            self._emit("lease.grant", 1.0, key, attribution)
+            self._emit("lease.grant", 1.0, key, attribution, overdue="false")
             return False
 
         # Step 3: join the key's shared waiter entry (or the FIFO tail).
@@ -204,7 +205,7 @@ class ProviderLeases:
                     else:
                         # Nobody is behind the yielder: the yield is moot.
                         lease.yield_pending = False
-            # Free heads go to eligible waiters in FIFO order.
+            # Free heads: furthest past its latency bound first, else FIFO order.
             changed |= self._grant()
             # Contention: an eligible waiter and no free head: the least
             # recently used idle holder gives way.
@@ -226,24 +227,40 @@ class ProviderLeases:
                         changed = True
 
     def _grant(self) -> bool:
-        """Give each free head to the first eligible waiter; True if any."""
+        """Give each free head to an eligible waiter; True if any.
+
+        The waiter furthest past its latency bound goes first; with none past
+        its bound, the first in FIFO order.
+        """
         granted = False
         while len(self._leases) < self.heads:
-            waiter = next(
-                (w for w in self._waiters
-                 if w.key not in self._stopped and w.key not in self._leases),
-                None,
-            )
-            if waiter is None:
+            eligible = [
+                w for w in self._waiters
+                if w.key not in self._stopped and w.key not in self._leases
+            ]
+            if not eligible:
                 break
             now = self._mgr.monotonic()
+            # (seconds past the bound, waiter); max() keeps FIFO order on a tie.
+            overdue = [
+                (now - w.since - bound, w)
+                for w in eligible
+                if (bound := self._mgr.bound_for(w.key, w.attribution)) is not None
+                and now - w.since >= bound
+            ]
+            waiter = (
+                max(overdue, key=lambda pair: pair[0])[1] if overdue else eligible[0]
+            )
             self._waiters.remove(waiter)
             # Every call of the key waiting here is reserved as in-call at
             # once, so the policy cannot take the head back before they resume.
             self._leases[waiter.key] = _Lease(
                 now, waiter.calls, now, waiter.attribution
             )
-            self._emit("lease.grant", 1.0, waiter.key, waiter.attribution)
+            self._emit(
+                "lease.grant", 1.0, waiter.key, waiter.attribution,
+                overdue="true" if overdue else "false",
+            )
             self._emit_wait(waiter, now)
             waiter.future.set_result(None)
             granted = True
@@ -329,7 +346,12 @@ class ProviderLeases:
 
 
 class LeaseManager:
-    """The lease tables of the bounded providers and the stop/resume/yield controls."""
+    """The lease tables of the bounded providers and the stop/resume/yield controls.
+
+    ``bound_for`` gives a key's latency bound in seconds, or None, from the
+    key and its waiting call's attribution. It is asked at each grant, so a
+    changed bound applies to waiters already queued.
+    """
 
     def __init__(
         self,
@@ -337,8 +359,10 @@ class LeaseManager:
         *,
         monotonic: Callable[[], float],
         emit: Callable[[str, float, dict[str, str]], None] | None,
+        bound_for: Callable[[str, dict], float | None],
     ) -> None:
         self.monotonic = monotonic
+        self.bound_for = bound_for
         self._emit_fn = emit
         self._providers = {
             name: ProviderLeases(self, name, count) for name, count in heads.items()
