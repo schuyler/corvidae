@@ -426,10 +426,14 @@ class AgentPluginSpec:
         to wrap the chain result. The seed returns the input text
         unchanged; wrappers above it compose transforms in LIFO order.
 
+        Declare the arguments you read by name — pluggy delivers hookspec
+        arguments only to named parameters, and a ``**kwargs``-only impl
+        receives an empty mapping silently (#1487).
+
         Example::
 
             @hookimpl(wrapper=True)
-            def transform_agent_display_text(self, **kwargs):
+            def transform_agent_display_text(self, channel, text, result_message):
                 result = yield
                 if result is not None:
                     return result.upper()

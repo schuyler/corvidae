@@ -244,6 +244,24 @@ For an in-repo plugin (step 2) the same code goes in
     `.write(fn, owner="<plugin>")` with a synchronous unit; `persistence.db` is
     read-only, and a plugin that wants its own write connection uses its own
     file. See "Writing to sessions.db" in the guide.
+13. **A kwargs param receives an empty mapping, beside named params or not.** pluggy delivers
+    hookspec arguments only to positional-or-keyword parameters declared
+    by name (corvidae's kernel call sites pass argument names, measured):
+    a `**kwargs` param stays empty even beside named params, so
+    `kwargs.get("channel")` returns None with no error (measured), and
+    keyword-only params are never delivered — measured 2026-12-21 through
+    corvidae's machinery: a required keyword-only param raises (the
+    transform wrapper's and the resolve firstresult hook's TypeErrors
+    reached the caller — both measured; in a fail-soft observe hook the
+    exception is logged against the plugin and the impl is skipped, so
+    the result list carries on without it — empty if it was the only
+    impl) and a defaulted one silently took the default value. A
+    positional-only param (marked `/`) receives nothing either — the
+    keyword call raises TypeError (measured). Declare what you read; the
+    transform hookspec examples and the plugin-guide wrapper example model
+    the named form, and `tests/test_hookspec_example_shape.py` pins both
+    files: no star parameter in any hook example, and the transform
+    examples' param names tied to the spec (#1487).
 
 ## 5. Conventions (AGENTS.md; reviewers check these)
 
