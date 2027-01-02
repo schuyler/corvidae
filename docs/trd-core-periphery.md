@@ -1,9 +1,11 @@
-# Corvidae: technical reference — core/periphery architecture
+# Corvidae: technical reference — core/periphery strategy
 
 **Status: accepted (owner, 2026-11-17).**
 `docs/prd-core-periphery-supplement.md` ("the supplement") says what
-must be true under the core/periphery strategy. This document says how
-each of those outcomes is met and in what order it is built.
+must be true under the core/periphery strategy, and base §3.14 what
+must be true of the main channel the strategy is layered on. This
+document says how the main channel meets its outcomes, what the
+strategy asks of the kernel, and in what order both are built.
 Conformance to the supplement is checked from this document's
 acceptance. That acceptance does not settle what TRD §15.1 leaves open
 for the owner, nor design what TRD §15.2 leaves out. `docs/prd.md` is
@@ -23,15 +25,20 @@ base PRD's; "TRD §5" is this document's.
   `docs/core-periphery-open-questions.md` §5. This document cites them as
   "TRD decision A1" to "A11" and "C1" to "C6", and those taken after
   the draft merged as "D1" to "D4".
+- The owner's decisions of 2026-12-31 to 2027-01-02 on the main
+  channel (#1535), recorded in `docs/core-periphery-open-questions.md`
+  §6. This document cites them by their labels there, "M4" to "M20".
 - The tree. Every statement about current code names a file, and was
   read at `23490ae`. Nothing here was run: no statement about
   llama-server is verified on the pinned build (#1009).
 
 ### 1.2 What this document fixes and what it leaves
 
-It fixes contracts: which component meets a requirement, hook
-signatures, tool names and arguments, table columns, config keys, state
-transitions and the build order. It leaves prompt wording to the prompt
+It fixes the contracts that span phases: the kernel changes, the main
+channel, storage and restarts, and the build order. Of a strategy
+phase's tools, tables and config keys it fixes what TRD §5 to §11
+state; the rest, and each strategy key's default, it leaves to the
+issue that builds the phase. It leaves prompt wording to the prompt
 files (open question 3) and function bodies to the implementation.
 
 Numbers given as defaults are commented best guesses (base principle 7).
@@ -40,20 +47,22 @@ Each is an operator config key, and none has been measured.
 ### 1.3 Identifiers
 
 Identifiers a plugin owns follow `<plugin>:<component>:<uid>` (owner,
-2026-11-16). For a channel that is the base `transport:scope` id: the
-strategy's transport plugin is named `core`, and `<component>:<uid>` is
-its scope. The kernel splits a channel id at the first colon only
+2026-11-16), except the main channel's, which is a constant (M8). For a
+channel that is the base `transport:scope` id: the main channel's plugin
+is named `main`, and what follows the first colon is its scope. The
+kernel splits a channel id at the first colon only
 (`corvidae/channel.py`, `resolve_persisted_channel`).
 
 | Identifier | Names |
 |---|---|
-| `core:main:<uid>` | the core's channel |
-| `core:fork:<uid>` | a long-lived fork's channel |
-| `core:task:<uid>` | the log rows of a task-bound peripheral |
+| `main:stream` | the main channel |
+| `main:fork:<uid>` | a long-lived fork's channel |
+| `main:task:<uid>` | the log rows of a subagent |
 
-A uid is 12 lowercase hex characters from `secrets.token_hex(6)`. The
-core's uid is minted once at first start and stored (TRD §11); a fork's
-or task's is minted when it starts.
+A channel id is a persistence key (base principle 10), and a constant is
+as stable as a stored uid, so nothing mints or stores an id for the main
+channel. A uid is 12 lowercase hex characters from
+`secrets.token_hex(6)`, minted when its fork or task starts.
 
 ### 1.4 Terms
 
@@ -75,12 +84,12 @@ The decision of 2026-11-17 on #1031 adds one more.
 | Needed | Issue | State | What stands on it |
 |---|---|---|---|
 | Write-ahead log of accepted work (base §3.4.8) | #318 | open | the stored hop count, the ceiling on waiting work, forks replaying after a restart (TRD §9, §11) |
-| Speaking on any channel (base §3.5.9) | #234 | open | exact wording, core-initiated contact, a fork working a channel (TRD §5.4, §7.6) |
+| Speaking on any channel (base §3.5.9) | #234 | open | exact wording, contact the main channel starts, a fork working a channel (TRD §5.4, §7) |
 | Reading another channel (base §3.5.11) | #235 | open | tail import (TRD §5.5) |
-| Latency bounds on leases (base §3.13.5) | #365 | open; channel bounds order grants, no overdue report, no bounds for non-channel keys | the core queue's bound and every "overdue" report (TRD §5.5) |
+| Latency bounds on leases (base §3.13.5) | #365 | open; a channel's bound, and the class a plugin names for a queue that is no channel, order grants; no overdue report | the main channel queue's bound, every "overdue" report (TRD §5.5) and continuous mode (TRD §5.3) |
 | Pluggable lease order (base §3.13.7) | #366 | open | the slot manager's ordering (TRD §8) |
 | Origin never taken from a tool argument | #814 | closed (2026-11-17) | every origin in TRD §5.2 |
-| Trust plugin | #138 | open | trust stamping (TRD §9.4) |
+| Trust plugin | #138 | open | trust stamping (TRD §9) |
 | Critique judges every main-loop turn (base §3.7 Critique 3–4) | #1031 | decided, not built | every "Critiqued: yes" in TRD §5.2 |
 
 Evidence, each read at `23490ae`:
@@ -95,8 +104,8 @@ Evidence, each read at `23490ae`:
   `update_job` pass a model-chosen `origin` into the notification.
 
 Latency bounds (#365) are partly built: a channel's bound orders grants in
-`corvidae/lease.py`, but nothing reports a queue past its bound, and a lease
-key that is no channel has no bound.
+`corvidae/lease.py`, and a lease key that is no channel takes the class its
+plugin names for it, but nothing reports a queue past its bound.
 
 Critique judges every main-loop turn whatever its origin (#1031), so
 the origins of TRD §5.2 need no registration.
@@ -105,42 +114,57 @@ the origins of TRD §5.2 need no registration.
 
 ### 3.1 What a strategy is (TRD decision C1)
 
-The kernel has no concept of a strategy. The core/periphery strategy is
-a distribution, `packages/corvidae-core-periphery`, behind a
-`core-periphery` extra. Its plugins, `limits` aside (TRD §3.2), do nothing without a
-`core_periphery:` block in `agent.yaml`, as base principle 5 says of any
-plugin with no config block. The base topology is what runs when the
-block is absent or the plugins are in `plugins.disabled`. Changing
-strategy is a restart (base principle 1) and migrates no data, because
-nothing is keyed to a peripheral (open question 17).
+The kernel has no concept of a strategy, and none of a main channel.
 
-A peripheral is the kernel's existing per-channel agent loop on a
-transport's channel, with settings the strategy supplies. No second loop
-is written.
+The main channel is a distribution of its own, `packages/corvidae-main`,
+listed in the root `dependencies` as the transports are (M5). Its one
+plugin, `main`, acts with no config block, on the defaults of TRD §12
+(M4, M14), and `plugins.disabled: [main]` switches it off.
+
+The core/periphery strategy is a second distribution,
+`packages/corvidae-core-periphery`, behind a `core-periphery` extra. Its
+plugins, `limits` aside (TRD §3.2), do nothing without a
+`core_periphery:` block in `agent.yaml`. The base topology is what runs
+when the block is absent or the plugins are in `plugins.disabled`. Changing
+strategy is a restart (base principle 1) and migrates no data, because
+nothing is keyed to a transport channel's being under the strategy
+(open question 17).
+
+Under the strategy a transport channel keeps the kernel's existing
+per-channel agent loop, with settings the strategy supplies. No second
+loop is written.
 
 ### 3.2 Plugins
 
-| Entry-point name | Role | Depends on |
-|---|---|---|
-| `core` | A `TransportPlugin` that owns `core:*` channels. Registers the core's channel at startup, implements `on_idle`, serves the observables, mints uids, and registers `hold_queue` and `resume_queue` (TRD §8.3). | `registry`, `clock`, `llm`; optional `persistence` |
-| `periphery` | Supplies peripheral settings and prompt sections, the `escalate` tool, the pre-model checks, prompt revisions. | `core`, `registry` |
-| `forks` | Long-lived forks: fork channels, the fork record, joins, blocking, routing, pass-through. | `core`, `registry` |
-| `slots` | The slot-management plugin: lease order, paging, saved slot files. | `core`, `llm`; #366 |
-| `limits` | Verdicts at the inbound gate and the admission seam (TRD §9). Has its own `limits:` config block, so it runs under either topology. | `agent`, `clock` |
+| Entry-point name | Package | For | Depends on |
+|---|---|---|---|
+| `main` | `packages/corvidae-main` | The main channel: its channel, idle beat, observables and digest (TRD §5, §10.5). Not a transport (M20): no transport owns a `main:*` channel unless the CLI is attached to it (K9). | `registry`, `clock`, `llm`, `agent`; optional `persistence`, `memory`, `funnel`, `cli` |
+| `core_periphery` | `packages/corvidae-core-periphery` | What the strategy adds to the main channel (TRD §5.4 to §5.6), queue holds (TRD §8), and the operator's requests (TRD §11). | `registry`, `clock`, `llm`; optional `main`, `persistence` |
+| `periphery` | `packages/corvidae-core-periphery` | Transport channels under the strategy (TRD §6). | `core_periphery`, `registry`; optional `main` |
+| `forks` | `packages/corvidae-core-periphery` | Long-lived forks (TRD §7). | `core_periphery`, `registry`; optional `main` |
+| `slots` | `packages/corvidae-core-periphery` | The slot manager (TRD §8). | `core_periphery`, `llm`; optional `main`; #366 |
+| `limits` | `packages/corvidae-core-periphery` | Verdicts at the inbound gate and the admission seam (TRD §9). Has its own `limits:` config block, so it runs under either topology. | `agent`, `clock` |
 
-Each is registered in `[project.entry-points.corvidae]` of the
+The strategy's plugins, `limits` aside, depend on `main` optionally
+(base principle 1), because without a `core_periphery:` block they do
+nothing. With that
+block present and `main` not loaded, startup fails with a config error
+naming `core_periphery` and `plugins.disabled`.
+
+Each is registered in `[project.entry-points.corvidae]` of its
 package's `pyproject.toml`, and CI gains a job as
 `docs/plugin-checklist.md` describes.
 
-### 3.3 Existing plugins under the strategy
+### 3.3 Existing plugins
 
-| Plugin | Under the strategy |
+| Plugin | Change |
 |---|---|
-| `heartbeat` (cognition) | Must not be loaded. If it is, `core.on_init` aborts startup with `Config error: core_periphery is configured and the heartbeat plugin is loaded — add "heartbeat" to plugins.disabled in agent.yaml`. Its trigger and diff logic move to a shared module that both import (TRD §5.3). |
-| `subagent` (kernel tool) | Becomes the task-bound peripheral, extended (TRD §6.6). |
+| `heartbeat` (cognition) | The fallback for an install that disabled `main` (M6): it beats on `internal:heartbeat` when `main` is not loaded. When `main` is loaded it enqueues no beat, and if `agent.yaml` has a `heartbeat:` block it logs one warning naming that block and the keys that replace its own, `main.idle_after` for `heartbeat.after` and `main.idle_prompt` for `heartbeat.prompt` (the agent's reading of M6 and M13). It depends on `main` optionally. Its trigger and diff logic are a shared module that `main` imports too (TRD §5.3). |
+| `subagent` (kernel tool) | Extended with K7's arguments (TRD §6). |
 | `fork_self` tool (kernel) | Unchanged but for its call to the admission seam (K1). It starts from a fresh window (`corvidae/tools/fork_tool.py`), so it is neither of §3.5's two forks. |
-| cross-channel-send | Optional. `notify_other_channel` calls the admission seam and carries the chain (TRD §9.3). |
-| `goals`, `memory`, `critique`, `appraisal`, `outcome_log` | Changed: TRD §6.4 (`outcome_log`), §10.1 (`goals`), §10.3 (the rest). |
+| cross-channel-send | Optional. `notify_other_channel` calls the admission seam and carries the chain (TRD §9). |
+| `goals` | Renders the goal block on the main channel (TRD §10.1). It depends on `main` optionally. |
+| `memory`, `critique`, `appraisal`, `outcome_log` | Changed in the strategy's phases (TRD §6, §10). |
 
 ## 4. Kernel changes
 
@@ -175,8 +199,9 @@ async def should_start_work(
 ```
 
 - **Who calls it.** The tool that starts the work, before it enqueues
-  anything: `subagent`, `fork_self`, the strategy's `escalate`, `instruct`
-  and `fork_context`, and `notify_other_channel`. The Task that carries
+  anything: `subagent`, `fork_self`, the strategy's `escalate` and `instruct`,
+  the tool that starts a long-lived fork (TRD §7), and
+  `notify_other_channel`. The Task that carries
   an ordinary tool call (base §3.1.2) is not offered.
 - **What is never offered.** The result of work already started: a
   notification carrying a `tool_call_id`, a fork's join or abandonment
@@ -230,7 +255,8 @@ through the channel. For a channel that names a profile that changes
   in place of the kind's default.
 
 The same profile serves the stage's other work for that channel, such
-as a consolidation written from the rendered view (TRD §10.5), so the
+as a consolidation written from the rendered view (base §3.7 Memory
+item 1), so the
 stage still has one profile on every path it takes for a channel. The
 owner's approval named forks; the other paths follow from base §3.8
 item 4 and are listed in TRD §15.1. Work with no channel is unchanged.
@@ -246,14 +272,14 @@ profile for a given channel".
 
 A channel with no profile is unchanged, and so is the base topology.
 Without the rule, on a deployment with two models every fork of a
-peripheral's window (critique, consolidation, compaction) would run on
+transport channel's window (critique, consolidation, compaction) would run on
 the default profile and prefill that window from cold.
 
 ### K3. Plugin defaults for channel settings (§3.2.8)
 
 A plugin can give its own channels a config through
 `ChannelRegistry.get_or_create(transport, scope, config)`, but cannot
-set defaults for channels another transport owns:
+set defaults for channels a transport owns:
 `set_wide_entries` replaces the operator's entries whole.
 
 `ChannelRegistry.set_plugin_defaults(source: str, config: ChannelConfig,
@@ -266,12 +292,12 @@ layer beneath every operator entry.
   never be undone. The plugin layer's `disabled_tools` applies only to a
   channel for which no operator entry, its own or a matching wide one,
   has a `tools` key. An operator who sets `tools.disabled` for a
-  peripheral replaces the default list (§3.2.8).
+  transport channel replaces the default list (§3.2.8).
 - **Tunables.** `resolve_tunable` (`corvidae/tuning.py`) reads
   `channel.runtime_overrides`, then global config. It gains the plugin
   layer between the two, so a plugin can default a dotted tunable for a class of channels. A
   plugin default therefore outranks the global value in `agent.yaml`.
-  For the defaults set this way (TRD §10.3, §10.5), the global key does
+  For the defaults set this way (TRD §10), the global key does
   not reach those channels; a channel's `runtime_overrides` still does.
 
 ### K4. A queue can be held (§3.5.7)
@@ -316,8 +342,8 @@ itself, as for any channel.
   unknown name is refused, naming it and the accepted names.
 - `append_prompt` is appended after the persona-neutral prompt.
 - The loop's messages are persisted to `message_log` under
-  `core:task:<uid>`, and the uid is in the tool's result. The id is a log key only: it is
-  written under every topology and needs no `core` transport.
+  `main:task:<uid>`, and the uid is in the tool's result. The id is a log key only: it is
+  written under every topology and needs no `main` plugin.
 
 The arguments exist under every topology. That widens §4's "fewer
 tools" amendment from this strategy to the base; the owner accepted it
@@ -335,25 +361,29 @@ itself, never under its parent's key.
 place of the channel's id at both sites, as does the kernel `fork_self` tool
 at its own (`corvidae/tools/fork_tool.py`), and reads it at each model
 call, so a change takes effect at the channel's next call. `forks` sets
-it when a fork starts and clears it at the switch of TRD §7.2.
+it when a fork starts and clears it when the fork takes a key of its
+own (TRD §7).
 
-### K9. The CLI can be attached to another channel (§3.1.1)
+### K9. The CLI can be attached to another channel (base §3.14 item 2)
 
-`CLIPlugin` routes stdin to `cli:local` always
+With no channel attached, `CLIPlugin` routes stdin to `cli:local`
 (`corvidae_cli/plugin.py`, `_read_loop`), and `TransportPlugin.owns`
 matches a transport's own channels only (`corvidae/hooks.py`), so the
-CLI neither reads for a `core:*` channel nor writes to one.
+CLI neither reads for a `main:*` channel nor writes to one.
 
 `CLIPlugin.attach(channel: Channel)`: stdin goes to that channel in
 place of `cli:local`, and the CLI also delivers that channel's outbound
-events. The channel keeps its id, so its history stays the core's.
+events. It is refused for a channel another transport owns. The
+channel keeps its id, so its history stays the main channel's.
 
-### K10. A failed turn is a metric (§3.1.11)
+### K10. A failed turn is a metric (base §3.14 item 4, §3.1.11)
 
 When `run_agent_turn` raises, `Agent` (`corvidae/agent.py`) logs and
 calls `resolve_agent_turn_error`, a firstresult hook that picks the error text
 and stops at the first answer, so no plugin can count failed turns.
-Observables' errors in the last hour (TRD §5.5) needs that count.
+Observables' errors in the last hour (TRD §5.5) needs that count, and
+so does the strategy's count of the main channel's and a transport
+channel's failed turns (`error_threshold`; M12).
 
 `Agent` emits one `on_metrics` event, `agent.turn.failed`, tagged with
 the channel id and the exception type, on every failed turn, a failed
@@ -372,417 +402,215 @@ does (owner, 2026-11-16; TRD decision C6). Proposed base text for
 §3.13.7, replacing "whether it lapses by itself is not decided": "A stop
 does not lapse; it ends when the plugin or the operator resumes it."
 
-## 5. The core
+## 5. The main channel
 
-### 5.1 The channel (§3.1.1, principle 17, open question 8)
+TRD §5.1 to §5.3 and the observables of TRD §5.5 are `main`'s and run
+in a base install. The rest of this section is what the strategy's
+plugins add to the main channel.
 
-`core.on_start` reads the uid (TRD §11) or mints one, then calls
-`registry.get_or_create("core", f"main:{uid}", config)`. The config
-comes from `core_periphery.core`. Nothing hard-codes the id:
-`core.core_channel() -> Channel` is the lookup, and while notifications
-are routed to a fork (TRD §7.3) it returns the fork's channel.
+### 5.1 The channel (base §3.14 items 1 and 2, §3.1.1, open question 8)
 
-`core_periphery.core.attach_cli: false` is the default. Set true,
-`core.on_start` attaches the CLI transport to the core's channel (K9),
-and startup fails naming the key if that transport is not loaded. No
-other transport can be attached.
+`main.on_start` calls `registry.get_or_create("main", "stream",
+config)`. The config comes from the `main:` block.
+`main.main_channel() -> Channel` is the lookup, and while notifications
+are routed to a fork (TRD §7) it returns the fork's channel.
 
-### 5.2 Origins and what the core receives
+`main.attach_cli: false` is the default. Set true, `main.on_start`
+attaches the CLI transport to the main channel (K9), and startup fails
+naming the key if that transport is not loaded. No other transport can
+be attached.
 
-Every item the strategy enqueues goes through `on_notify`, with
-`source` and `annotations["origin"]` set by plugin code (open question
-12). No strategy tool takes either as an argument.
+### 5.2 Origins and what the main channel receives
+
+Every item `main` or the strategy enqueues goes through `on_notify`,
+with `source` and `annotations["origin"]` set by plugin code (open
+question 12). None of their tools takes either as an argument.
 
 | Origin | Enqueued by | On | Critiqued |
 |---|---|---|---|
-| `escalation` | `periphery` | the core | yes |
-| `instruction` | `core` | a peripheral | yes |
-| `idle` | `core` | the core | yes (§3.1.2) |
-| `fork_join` | `forks` | the parent: the notification's text is the report of TRD §7.4, and it wakes a turn | yes |
-| `anomaly` | `core` | the core | yes |
+| `escalation` | `periphery` | the main channel | yes |
+| `instruction` | `core_periphery` | a transport channel | yes |
+| `idle` | `main` | the main channel | yes (base §3.7 Critique 3) |
+| `fork_join` | `forks` | the parent: the notification's text is the join or abandonment report (TRD §7), and it wakes a turn | yes |
+| `anomaly` | `main`, `core_periphery`, `periphery`, `forks` (TRD §5.5, §6) | the main channel | yes |
 | `fork` | `forks` | a new fork (its task) | yes |
-| `late` | `forks` | the parent | yes |
+| `late` | `forks` | the parent, for an item left on an ended fork's queue | yes |
 
 Task completions and scheduler firings keep the origins they have.
 
-### 5.3 Idle (§3.1.2, principle 20, open question 20)
+### 5.3 Idle (base §3.7 Heartbeat, base §3.14 item 5, principle 20, open question 20)
 
-`core` implements `on_idle` as the heartbeat does (`heartbeat.py`): at a
-firing, once nothing has been logged and no idle beat sent for `after`
-seconds, it enqueues one `idle` notification on the core's channel, made of:
+`main.idle_after` has no default. Unset, `main` enqueues no idle beat:
+the beat is asleep, and because the key is config the sleep holds
+across restarts, as base §3.7 Heartbeat requires (M13). Set, `main`
+implements `on_idle` as the heartbeat does (`heartbeat.py`): at a
+firing, once nothing has been logged and no idle beat sent for
+`idle_after` seconds, it enqueues one `idle` notification on the main
+channel. The quiet it waits for has no latency bound (base §3.1.16;
+TRD §15.1). The beat is made of:
 
-1. new memories since the last beat from `core:` channels; the
-   peripherals' come by the digest (TRD §10.5);
-2. goals retired since the last beat;
-3. the idle prompt, from the key `core_periphery.core.idle_prompt`,
+1. new memories since the last beat from `main:` channels; the
+   transport channels' come by the digest (TRD §10.5);
+2. the idle prompt, from the key `main.idle_prompt`,
    resolved by `resolve_prompt` (`corvidae/prompts.py`).
 
-Open goals are not repeated; they are in the goal block (TRD §10.1). The
-diff state is the heartbeat's, moved to
-`corvidae_cognition/idle_beat.py` and imported by both plugins. The
-repeat while the system stays idle comes from the loop firing `on_idle`
-on every tick of `daemon.idle_interval`.
+The memory section reaches the beat through a hook `main` fires
+(#1080), so `main` imports nothing from the cognition distribution (M5).
+The beat has no goals section; goals are in the goal block (TRD §10.1;
+base §3.7 Goals; M19). The
+diff state is the heartbeat's, moved to `corvidae/idle_beat.py` in the
+base package, where both plugins can import it. The repeat while the
+system stays idle comes from the loop firing `on_idle` on every tick of
+`daemon.idle_interval`.
+
+With `main` loaded the beat is `main`'s alone: `heartbeat` enqueues
+none and warns if its block is present (TRD §3.3), and no start is
+refused for having both (M6).
 
 Base §3.7 Commitments routes dormant commitments and long-quiet
 relationships to the heartbeat as goal candidates. Nothing implements
 that feed today (#982), and this document does not add it.
 
+**Continuous mode (base §3.14 item 7; M7).** An option, not designed
+here. It is this beat under a different pacing rule: each turn ends by
+naming its next wake (now, a time, or an event), and the framework adds
+a budget cap and nothing else. It waits for #365 and runs in its agency
+class. How a turn names its next wake and the cap's unit are open (TRD
+§15.1).
+
 ### 5.4 Reaching a user (§3.1.6, §3.1.8, §3.1.9, §3.9, principle 21)
 
-Two tools, on the core and on forks:
+Two tools, on the main channel and on forks:
 
-- `instruct(channel_id, text)` enqueues an `instruction` notification on
-  the peripheral's queue. The periphery's turn composes and sends. If
-  the channel is stopped, `instruct` resumes it first and removes its
-  `cp_stops` row (§3.9.1).
+- `instruct(channel_id, text)`, which `core_periphery` registers,
+  enqueues an `instruction` notification on the transport channel's
+  queue. That channel's turn composes and sends. If the channel is
+  stopped, `instruct` resumes it first and removes its `cp_stops` row
+  (§3.9.1).
 - **Exact wording** is base §3.5.9's send tool (#234), unchanged. It
   records the message in the target channel's history through that
-  channel's queue, so the peripheral's context holds it (principle 21),
-  and it passes `should_send_response`, so §3.9.4's limits apply.
+  channel's queue, so the transport channel's context holds it
+  (principle 21), and it passes `should_send_response`, so §3.9.4's
+  limits apply.
 
-A reply a periphery composes from an instruction is that channel's
-ordinary final emission, so it passes the same gate.
+A reply a transport channel composes from an instruction is that
+channel's ordinary final emission, so it passes the same gate.
 
 The strategy builds no send path of its own (TRD decision A9).
 
-### 5.5 Observables, anomalies and tail import (§3.1.11, §3.1.12)
+### 5.5 Observables, anomalies and tail import (base §3.14 item 4, §3.1.11, §3.1.12)
 
-`observables()` is a tool that returns, per channel: queue depth,
-messages in the last hour, errors in the last hour, residency (resident,
-paged out, or not managed), whether it is stopped or pass-through, and
-for a fork its parent, age and blocking state. Reading it starts
-nothing.
+`observables()` is `main`'s tool, on the main channel. It returns, per
+channel: queue depth, messages in the last hour, errors in the last
+hour (counted from K10), and residency, reported as not managed until
+the slot manager exists (TRD §8). Reading it starts nothing.
 
-`core` samples the same values every `observables_period` (60 s) and
-logs them at info (§3.10.5). It logs a warning and enqueues an
-`anomaly` notification for:
+`main` samples the same values every `observables_period` (60 s). It
+logs a warning and enqueues an `anomaly` notification for:
 
 - a queue whose depth has grown over three samples with nothing served;
-- a queue past its latency bound (needs #365);
-- a peripheral with `error_threshold` (3) failed turns in a row;
+- a queue past its latency bound (needs #365).
+
+The notification starts a turn on the main channel, in an install with
+no `main:` block too (M18).
+
+Under the strategy the tool is on forks too, and the observables also
+carry, per channel, whether it is stopped or pass-through, and for a
+fork its parent, age and blocking state (§3.1.11). Each sample is
+logged at info (§3.10.5). The strategy's plugins log a warning and
+enqueue an `anomaly` notification for:
+
+- a transport channel with `error_threshold` failed turns in a row,
+  which `core_periphery` counts from K10's metric;
 - a fork with an empty queue and nothing in flight for `fork.idle_after`
-  (600 s) (gap 3).
+  (gap 3), which `forks` watches.
 
 One notice per kind and channel per `anomaly_interval` (900 s).
 
 Phase 2 builds the tool, the sampler, the pacing, and the fields and
-anomaly it can compute: queue depth, messages and errors in the last
-hour (errors counted from K10), residency reported as not managed, and
-the queue-growth anomaly. The rest arrives with the feature it watches
-(owner, 2026-11-18; #1058, ruling 3): the `error_threshold` anomaly
-with peripherals in phase 3; the stopped and pass-through fields, the
-fork fields and the fork-idle anomaly with forks in phase 5; residency
-other than not managed with slots in phase 6; the latency-bound anomaly
-with #365.
+anomaly `main` can compute: queue depth, messages and errors in the
+last hour, residency reported as not managed, and the
+queue-growth anomaly. The rest arrives with the
+feature it watches (owner, 2026-11-18; #1058, ruling 3): the
+`error_threshold` anomaly with `core_periphery` in phase 3; the stopped and
+pass-through fields, the fork fields and the fork-idle anomaly with
+forks in phase 5; residency other than not managed with slots in phase 6; the latency-bound
+anomaly with #365. How a strategy plugin's fields join the tool `main`
+serves, and which `anomaly_interval` paces the strategy's notices, are
+open (TRD §15.1).
 
-`import_tail(channel_id, n)` is base §3.5.11's read (#235) aimed at a
-peripheral: the last `n` rows of its window, appended at the core's tail
-framed as data from that channel. It writes nothing to the peripheral.
+`import_tail(channel_id, n)`, which `core_periphery` registers, is base
+§3.5.11's read (#235) aimed at a transport channel: the last `n` rows of
+its window, appended at the main channel's tail framed as data from
+that channel. It writes nothing to the transport channel.
 
 ### 5.6 Work that ends (§3.10.1)
 
 The task queue keeps the last `daemon.completed_task_buffer` results
-(100, `corvidae/task.py`). `core` records every escalation,
-instruction, fork and task-bound peripheral in `cp_work` (TRD §11) when
-it starts and when it ends, with how it ended. `work_status(id=None)`
-reads it.
+(100, `corvidae/task.py`). `core_periphery` records every escalation,
+instruction, fork and subagent in `cp_work` (TRD §11) when it starts
+and when it ends, with how it ended. `work_status(id=None)` reads it.
 
-The core declines an escalation with `decline_escalation(row_id,
-reason)`, which sets the row's outcome to `declined` and logs one info
-line naming the channel and the reason (§3.5.5).
+The main channel declines an escalation with
+`decline_escalation(row_id, reason)`, which sets the row's outcome to
+`declined` and logs one info line naming the channel and the reason
+(§3.5.5).
 
 `cp_work`, `work_status` and `decline_escalation` are built in phase 3,
 with escalation, the first kind they record (TRD §13).
 
-## 6. Peripherals
+## 6. Transport channels
 
-### 6.1 Settings (§3.2.1, §3.2.7, §3.2.8, open questions 5, 7, 9)
+This section is `periphery`'s work on transport channels (§3.2, §3.4):
+the strategy's settings and prompt sections, the `escalate` tool, the
+structural rules and the eval switch (§3.11.1), escalation labels, criteria
+rewrites, and the anomaly notice for a reply that failed critique after
+an instruction. A subagent is the `subagent` tool with K7's arguments.
 
-One peripheral per channel. `periphery.on_init` calls
-`set_plugin_defaults` (K3) for every channel no `core` transport owns,
-from `core_periphery.periphery`:
+A transport channel is the supplement's (Terminology). The test is the
+transport part of the channel's id (`Channel.transport`,
+`corvidae/channel.py`), not `TransportPlugin.owns`, which is true of
+the main channel for the CLI while it is attached (K9). So `cli:local`
+is a transport channel, and `main:stream` is not in either state.
 
-| Key | Default | Meaning |
-|---|---|---|
-| `profile` | unset | the peripheral's foreground-turn profile (K2); unset means the core's |
-| `tools.disabled` | `shell`, `write_file` | §3.2.8; the operator extends or replaces the list (K3) |
-| `max_context_tokens` | unset | the existing per-channel key (open question 5) |
+- **Kernel.** K2 (a transport channel's profile), K3 (the strategy's
+  defaults, beneath the operator's entries) and K7. An escalation is
+  offered to the admission seam (K1). The failed turns behind
+  `error_threshold` are counted from K10.
+- **Build order.** Phase 3, except the `subagent` arguments and criteria
+  rewrites, which are phase 4 (TRD §13).
+- **Decisions.** M9 and M12; TRD decisions C3, C4 and C5; open
+  questions 2, 3, 5, 7, 9, 11, 17, 18 and 19; gaps 7 and 8.
 
-A channel-bound peripheral gets the identity in full (open question 9)
-and the agent's whole memory (§3.2.5). Both are what any channel gets
-today, so nothing is built for them.
+Under the strategy the main channel's queue has a default latency
+bound, so that a waiting escalation can be reported overdue (open
+question 11). How the strategy layers it is open (TRD §15.1), and its
+value is specified in the issue that builds escalation.
 
-### 6.2 Prompt sections (§3.2.4, §3.2.6, open question 3)
-
-`periphery` implements `transform_system_prompt` for peripheral
-channels and appends, after the register:
-
-1. `core_periphery.periphery.prompt`, an ordinary prompt key;
-2. the escalation criteria: the channel's file under
-   `state/prompts/criteria/` if one exists, else the key
-   `core_periphery.periphery.criteria`.
-
-Base §3.3.8 re-resolves plugin sections at a compaction boundary or
-conversation start, so a change to either takes effect there and not
-mid-window.
-
-### 6.3 Escalation (§3.4, principle 19, open questions 2, 19)
-
-`escalate(reason, summary="")` is a tool on peripheral channels.
-
-- `reason` is one of `needs_reasoning`, `multi_step`, `goal`,
-  `decision`, `unfamiliar`, `sensitive`, `needs_tool`. An unknown value
-  is refused, naming the accepted ones. `structural` is set only by the
-  plugin (below) and is not accepted from the model.
-- `summary` is cut to `summary_max_chars` (600).
-
-The notification the core receives is built by `periphery`:
-
-| Field | Set by | Content |
-|---|---|---|
-| channel, sender | plugin, from the triggering item's `metadata` | where and who |
-| row id | plugin | the triggering message's `message_log` id |
-| chain id, hops left | plugin | TRD §9.3 |
-| trust level | plugin, when #138 exists | TRD §9.4 |
-| reason | the tool argument, validated | the fixed list above |
-| message | plugin | the triggering message verbatim, when it is at most `verbatim_max_chars` (500) |
-| summary | the model | optional when the message is included |
-
-It is framed as data from the source channel by the kernel's prompt
-build, like any notification from another channel (§3.4.6).
-
-**Structural rules.** These act on a person's message only.
-`on_trace_started` also fires for a notification that starts its
-own trace (`corvidae/agent.py`), an instruction among them, so
-`periphery` records the trace id and sender of each message in
-`on_message_admitted`, which fires for admitted inbound messages, and
-acts in `on_trace_started` only for a trace it recorded there. It
-does nothing on a channel that is pass-through (K5). For such a message
-it escalates with reason `structural`, with no model deciding it, when
-the message has an attachment, the sender has no earlier row on the
-channel, or the message is longer than `structural.max_chars` (1500;
-`null` turns the rule off). The other two rules have an on/off key. It
-appends one CONTEXT row at the peripheral's tail saying the message was
-escalated, and the periphery's turn runs as usual.
-
-**The eval switch (§3.11.1).** `core_periphery.periphery.force` is
-`always`, `never`, or unset. `always` escalates every person's message
-by the same path; `never` removes the tool and skips the structural
-rules.
-
-**Not delivered.** There are two cases. In both the plugin sends the
-status text itself, as an ordinary emission on the user's channel, so
-telling the user does not depend on what a model writes (§3.12 item 2).
-
-- *Refused.* The admission seam refused the escalation, at a limit or
-  at zero hops (TRD §9.3). Nothing is queued. The user is told the
-  request was not passed on and why. Where a tool made the call, its
-  result says the same and adds that the user has been told.
-- *Core unreachable.* The escalation was accepted, and the core's last
-  `error_threshold` turns failed for an unreachable model. It stays
-  queued, and the user is told once that it is waiting (open question
-  11).
-
-### 6.4 Escalation quality (§3.4.5, §3.10.2, gap 8)
-
-`outcome_log` gains a table and one method:
-
-```python
-async def record_label(
-    self, trace_id: str, channel_id: str, kind: str, source: str, reason: str | None
-) -> None
-```
-
-`kind` is `false_alarm` or `miss`. `source` is one of `core`,
-`user_correction`, `critique`, `tail_review`. Each source records when
-it fires, and the list can grow.
-
-- The core labels a false alarm with `label_escalation(row_id,
-  "false_alarm")`.
-- A miss is recorded by the corrections path on a user correction, by
-  critique on a bad verdict for a periphery reply, and by the core with
-  `label_escalation(row_id, "miss")` after `import_tail`.
-
-Rates per peripheral and by `reason` are queries over the table.
-
-### 6.5 Criteria rewrites (§3.1.5, §3.2.4, §3.4.4, gap 7; TRD decisions C4, C5)
-
-`rewrite_criteria(channel_id, text)` is a tool on the core.
-
-1. It is refused if `rewrites.frozen` is true, if the channel is in
-   `rewrites.frozen_channels`, or if `text` is longer than
-   `rewrites.max_chars` (4000). The refusal names the key.
-2. Otherwise a row is added to `cp_prompt_revisions` with state
-   `pending`, and the tool returns the revision id.
-3. With the critique plugin loaded, `periphery` asks it for a verdict:
-   `critique.review_text(channel, text, instruction_key) -> Verdict`, a
-   new method that forks the core's window with the rewrite. `Verdict`
-   has `ok: bool` and `reason: str`. A verdict that is not ok sets the
-   revision `rejected`.
-4. At the peripheral's next compaction boundary (`on_compaction`) or
-   conversation start, the
-   newest pending revision is applied if critique is not loaded or its
-   verdict is ok: the text is written to the channel's criteria file,
-   the row becomes `applied`, older pending rows become `superseded`,
-   and one info line names the revision id and the size change. A
-   revision still waiting for a verdict stays pending for a later
-   boundary.
-
-The core writes only a per-channel criteria file. The shared default,
-the identity, the register and `periphery.prompt` are the operator's.
-Critique forks the window that may hold an injection, so it is a
-quality check and the lock is the boundary; `docs/threat-model.md`
-records default-on as an accepted risk when this is built.
-
-### 6.6 Task-bound peripherals (§3.2.9, principle 17, open question 17)
-
-A task-bound peripheral is the `subagent` tool with K7's arguments. It
-has no persona, writes no memory and no goals, and consolidation does
-not run for `core:task:*` (TRD §10.3). When its task ends its result
-returns to the launcher as a task notification, its saved slot files
-are deleted, and its rows stay in the log.
-
-### 6.7 Instruction fidelity (open question 18)
-
-Critique reviews a periphery reply afterwards. When the reply answered
-an `instruction` and the verdict is bad, `periphery` enqueues an
-`anomaly` notification on the core, rate-limited as in TRD §5.5.
-
-A critique fork runs on the critique stage's profile, which is one
-profile for every channel today. Under K2 an unmapped critique stage
-forks on the peripheral's own profile, so a small periphery model
-reviews its own expansion. Mapping the stage to the core's profile
-gets a better judge at the cost of a cold prefill on every review.
-That is the operator's choice, and the default is the weaker check.
+Its tables are in TRD §11. Its tools and config keys are specified in
+the issue that builds each.
 
 ## 7. Long-lived forks
 
-### 7.1 Taking one (§3.5, §3.1.7, open question 10)
+This section is `forks`' work (§3.5). The main channel, or a fork,
+forks its window onto a channel `main:fork:<uid>` that runs until it
+joins or is abandoned, and the join or abandonment report goes to its
+parent. A fork can block its parent for a bounded wait, take the main
+channel's notifications while it blocks (routing, during which
+`main_channel()` returns the fork's channel), be retaken from its fork
+point, or work a transport channel that is set pass-through
+(`work_channel`).
 
-`fork_context(task, blocking=False, route=False)` is a tool on the core
-and on forks. `route=True` with `blocking=False` is refused.
+- **Kernel.** K4 (a blocked parent's queue is held), K5 (pass-through),
+  K6 (a fork's head is its parent's) and K8 (a fork runs under its
+  parent's lease key until it takes its own). A fork's start is offered
+  to the admission seam (K1).
+- **Build order.** Phase 5 (TRD §13).
+- **Decisions.** M8; TRD decisions A1, A2, A3 and A4; open question 10;
+  gaps 3, 5 and 11.
 
-1. `forks` mints a uid and writes a `cp_forks` row: parent channel, the
-   parent's last `message_log` id (the fork point), `blocking`, `route`,
-   the time, state `running`.
-2. It registers `core:fork:<uid>` with the parent's config and
-   `head_from` set to the parent (K6), and implements
-   `resolve_conversation` for it: the parent's window rows up to the
-   fork point, then the fork's own rows. The head is the parent's, and
-   prompt build is a pure function of the rows after it (base principle
-   2), so the fork's prompt begins with what the parent's slot holds.
-3. It enqueues `task` on the fork's queue with origin `fork`.
-
-A fork has the core's identity, tools and memory access (§3.5.2).
-
-### 7.2 Lease key (§3.5; TRD decision A2)
-
-A fork's calls run under `lease_scope(key)`, where `key` is set through
-K8 and is:
-
-- the key its parent is using, until the fork's first compaction or
-  until a `lease.yield` or stop removes the shared lease while the fork
-  has a call to send, or until the fork itself is held (TRD §8.3),
-  which is the scheduler taking the shared lease back (§3.5);
-- its own channel id from then on.
-
-`cp_forks.own_lease` records the switch, so a restart does not undo it.
-
-When a fork and its parent share a lease they share a slot, and the
-slot holds the last caller's tokens. The other context reuses the
-common prefix and prefills its own suffix (TRD decision A1).
-
-### 7.3 Blocking, routing and the bound (§3.5.7, gap 3)
-
-| | Parent's queue | Core notifications go to |
-|---|---|---|
-| non-blocking | runs | the parent |
-| blocking | held (K4) | the parent's queue, where they wait |
-| blocking and routed | held (K4) | the fork (`core_channel()`, TRD §5.1) |
-
-`forks` sets a timer for `fork.blocking_wait` (900 s) from
-`cp_forks.wait_started`, which is stored, so the bound counts across
-restarts. When it fires and the fork has not joined:
-
-- `blocking` and `route` are set false in the record;
-- the parent's queue is released;
-- one warning names the fork, its parent and the bound;
-- the fork keeps running.
-
-That is what keeps the core able to receive work through a fork that
-never joins (§3.3.7).
-
-A plugin's own forks (compaction, critique, appraisal, consolidation)
-are one-shot forks under base §3.8. Each keeps its present behaviour as
-its default, and `<stage>.fork_blocking` overrides it (§3.5.7).
-Compaction's key is read in the kernel (`corvidae/compaction.py`); no
-other plugin relies on it.
-
-### 7.4 Join and abandonment (§3.5.3, §3.5.4, gap 11)
-
-A fork ends when it calls `join(summary)`, or when the core calls
-`abandon_fork(fork_id)`, or the operator runs `corvidae fork end <id>`.
-An idle fork is reported (TRD §5.5) and never joined silently.
-
-On either ending `forks`:
-
-1. builds the **effects list** from the fork's log rows: every message
-   sent (channel, row id), every tool call (name, row id), and every
-   notification it handled while routed;
-2. enqueues one `fork_join` notification on the parent (TRD §5.2)
-   holding the effects list and, for a join, the model's summary. For an abandonment the
-   summary is absent and the row says so;
-3. moves items still on the fork's queue to the parent, each with
-   origin `late`;
-4. releases the parent's queue, deletes the fork's saved slot files,
-   and sets the record `joined` or `abandoned`.
-
-Each change of a fork's state (start, own lease, bound reached, join,
-abandonment) is logged at info with the fork's id and parent; an
-abandonment, and any fork ended without a join, is logged at warning
-with the reason (§3.10.4).
-
-The fork's rows stay in `message_log` and never enter the parent's
-window. An item addressed to an ended fork goes to its parent as
-`late`.
-
-Summary completeness is measured, as the share of effects the summary
-mentions, in the outcome log. It is not required (gap 11).
-
-### 7.5 Checkpoints (§3.5.4; TRD decision A4)
-
-A checkpoint is the pair (parent channel, fork point). `refork(fork_id,
-task)` abandons the fork and takes a new one from the same pair, whose
-window is the parent's rows up to that id. This holds after the wait
-bound has let the parent move on, because the parent's rows before the
-fork point do not change (base principles 2 and 4).
-
-Where the slot manager runs, taking a fork also saves the parent's slot
-(a save that keeps its slot), and a refork restores from that file when
-its stamp matches. Without the file the new fork prefills from the log.
-
-### 7.6 Working a channel (§3.5.6, gap 5)
-
-`work_channel(channel_id, task)` takes a fork and sets the channel
-pass-through: `Channel.record_only` (K5) is set, the flag is stored in
-`cp_stops`, and `forks` copies each admitted inbound message the channel persists
-(found as the structural rules find one, TRD §6.3) to the fork's queue,
-framed as data from that channel. The fork replies with
-the send tool (TRD §5.4). When the fork ends, the flag is cleared.
-
-### 7.7 What runs on a fork channel (TRD decision A3)
-
-| Machinery | Runs | Reason |
-|---|---|---|
-| log rows, JSONL, metering | yes | base principles 4, 11 |
-| compaction | yes | also the fork's lease boundary |
-| critique | yes | §3.7.1 |
-| memory retrieval | yes | §3.5.2 |
-| consolidation | no | the join report is consolidated in the parent's window |
-| idle-started turns | no | an idle fork is an anomaly |
-| `list_channels`, inbound gate | no | no user reaches it |
-
-Detail of a long fork beyond its report is in the raw log only.
+Its tables are in TRD §11. Its tools and config keys are specified in
+the issue that builds it.
 
 ## 8. The slot manager
 
@@ -793,229 +621,76 @@ the owner named only phase 6. `hold_queue` and `resume_queue`
 are not deferred.
 
 Everything in this section waits for #366, except `hold_queue` and
-`resume_queue` (TRD §8.3), which `core` builds in phase 5 on the
+`resume_queue`, which `core_periphery` builds in phase 5 on the
 kernel's stop and resume (TRD decision C6). No lever in it has been run
 on the pinned build (#1009).
 
-### 8.1 Scope of the first build (TRD decision A8)
+`slots` orders leases and pages contexts between a server slot and
+saved slot files, at the main channel's direction (§3.3). `hold_queue`
+and `resume_queue` stop and resume a channel's lease key. `hold_queue`
+refuses the main channel while `slots` is not loaded, because nothing
+would then resume the main channel's own queue (§3.3.6, §3.3.7).
 
-`slots` pages only on a provider declared with `heads: 1`. With one
-slot there is none to choose, so the design does not depend on whether
-`/v1/chat/completions` honours `id_slot` (#1009 check 4). On any other
-provider `slots` gives no opinion on order and its tools report no
-effect. More heads per provider, and router mode, are TRD §13 phase 7.
+- **Kernel.** #366's order hook, and the stop and resume the kernel
+  has (`corvidae/lease.py`). No K-numbered change.
+- **Build order.** Phase 5: `hold_queue` and `resume_queue`. Phase 6:
+  `slots` on one head. Phase 7: more heads and router mode (TRD §13).
+- **Decisions.** TRD decisions D1, C6, A1 and A8; open questions 1, 6,
+  15 and 16; gap 4.
 
-A provider is managed when `core_periphery.slots.providers.<name>` has
-a `slot_save_path`. Any other provider is the degenerate case of
-§3.3.4: only base §3.13 applies.
-
-### 8.2 Order and paging (§3.3.6, §3.3.7, open questions 1, 6)
-
-`slots` implements #366's order hook. Its rule, cheap enough for every
-call boundary because it reads only the lease view and its own table:
-
-1. a waiter past its latency bound goes first (base §3.13.7);
-2. then a key the core brought forward or pinned;
-3. then FIFO.
-
-The holder that gives way is the least recently directed, and never the
-core's own key unless the core asked (`page_out` on its own channel) or
-a waiter is past its latency bound (base §3.13.5).
-
-- **Page-out**: when a holder's lease is removed at a call boundary,
-  `POST /slots/0?action=save` to a file named for the lease key.
-- **Page-in**: when that key is next granted the head,
-  `?action=restore` from its file if the stamp matches (TRD §8.4),
-  before its call is sent.
-- **Checkpoint**: a save that leaves the slot as it is.
-
-The server's RAM prompt cache is off (`--cache-ram 0`), so every
-context is in the slot or in a file `slots` wrote.
-
-Work arriving on the core's own queue while the core is paged out or
-stopped by its own direction resumes it: `slots` watches `on_notify`
-and `on_message_admitted` for the core's channel, the second because an
-attached CLI's input arrives as a message (TRD §5.1), calls
-`LeaseManager.resume` (`corvidae/lease.py`) and removes the `cp_stops`
-row, with no core turn deciding it (§3.3.6). While
-`slots` is not loaded nothing would bring the core back, so `hold_queue`
-refuses the core's own channel (TRD §8.3).
-
-An upkeep stream yields at each chunk boundary with
-`LeaseManager.yield_key`. Nothing calls it today; memory consolidation
-gains the call (TRD §10.3).
-
-### 8.3 Tools (§3.1.3, §3.3.6, §3.3.8)
-
-On the core and on forks:
-
-| Tool | Effect |
-|---|---|
-| `hold_queue(channel_id)` | `LeaseManager.stop` for the channel's key on every provider that declares `heads`; stored in `cp_stops` |
-| `resume_queue(channel_id)` | `LeaseManager.resume`; removes the `cp_stops` row |
-| `bring_forward(channel_id)` | marks the key directed now, and next in order |
-| `pin_context(channel_id, on)` | the key is not chosen to give way, except at a latency bound (base §3.13.5) |
-| `checkpoint(channel_id)` | a save that keeps the slot |
-| `page_out(channel_id)` | save and release at the next call boundary |
-
-`hold_queue` and `resume_queue` are `core`'s and need no `slots`. They
-act on every provider that declares `heads`, because stop and resume
-are the kernel's. A provider with no heads has no leases and so no stop
-(`corvidae/lease.py`, `_bounded`): the result of either tool names each
-such provider with `No effect on provider "<name>": it has no heads, so
-no queue can be held there`, and the turn continues (§3.3.8). When no
-provider declares heads, no `cp_stops` row is stored. The other four,
-on a provider `slots` does not manage, return `No effect: provider
-"<name>" has no slot control` in the same way.
-
-The key a hold stops is the channel's own id. A fork still on its
-parent's lease is moved to its own first (TRD §7.2), so holding a fork
-never stops its parent. The core's own channel, here and in TRD §8.2,
-is `core:main:<uid>`, whichever channel `core_channel()` returns.
-
-While `slots` is not loaded, `hold_queue` on the core's own channel is
-refused with `Not held: nothing would resume the core's own queue —
-load the slots plugin, or hold another channel`, because the guard of
-TRD §8.2 is the slot manager's (§3.3.6, §3.3.7).
-
-### 8.4 Saved files (open question 15, gap 4)
-
-Each save writes a row to `slot_saves`: lease key, provider, file,
-token count and bytes from the save response, and a stamp of model id,
-chat-template hash, server build and the channel's compaction-boundary
-row id.
-
-- **Restore** only when all four stamp fields match the running values.
-  Otherwise the file is deleted, the context prefills from the log, and
-  one warning names the context, the file and the field that differed.
-- **`core_periphery.slots.skip_restore: true`** skips every restore for
-  that start. A boot the supervisor marks safe
-  (`packages/corvidae-restart`) skips them too.
-- **Shutdown.** In `on_stop`, `slots` saves each resident context.
-  `daemon.shutdown_timeout` defaults to 3 s
-  (`docs/configuration.md`); a save that would not finish in the time
-  left is skipped with a warning naming the context. Restore is lazy,
-  at the key's next grant.
-- **Space.** Files are deleted when their context ends, when a restore
-  rejects them, and oldest first when the directory passes
-  `slots.max_bytes` (8 GiB).
-
-### 8.5 Logging (§3.10.3)
-
-Each page-in, page-out and checkpoint logs the context id, the
-transition, the trigger, and the core direction it followed if any. On
-a provider `slots` does not manage, the lease manager's existing
-`lease.grant` and yield metrics are the context-switch record; a
-provider with no heads emits none and has no switch to record.
+Its tools, tables and config keys are specified in the issue that
+builds each.
 
 ## 9. Limits and trust
 
-### 9.1 Inbound (§3.12 item 1, gap 9)
+`limits` gives verdicts at the inbound gate and at the admission seam
+(§3.12): a cap on each channel's accepted and unfinished messages, a
+ceiling on waiting internal work, and a hop count on each chain.
+`notify_other_channel` calls the seam and carries the chain. Trust
+stamping (§3.4.6, §3.4.7) waits for the trust plugin (#138).
 
-`limits` implements `should_process_message`: a message is rejected
-when its channel already has `limits.inbound_per_channel` (50) accepted
-and unfinished messages. Caps are per channel only. There is no bypass
-by sender. A rejected sender on a one-to-one channel is told once per
-`limits.notice_interval` that the channel is full.
+- **Kernel.** K1: the seam and the count of waiting work. The inbound
+  gate is the base's `should_process_message`. The hop count holds
+  across a restart once #318 stores annotations with accepted items.
+- **Build order.** Phase 1, which is built and described in
+  `docs/configuration.md` and `docs/design.md`: the inbound cap and the
+  ceiling. Phase 3: chains and hops. Phase 5: stopped channels and the
+  ceiling (TRD §15.1). Phase 8: trust (TRD §13).
+- **Decisions.** TRD decisions A7, A10 and C2, with the amendment of
+  base §3.1.3 and §3.5.10 that §4 of the supplement lists (owner,
+  2026-11-16). Phase 1 sends no notice to a rejected sender; the notice
+  waits on a transport-declared one-to-one flag (owner, 2026-11-17;
+  #1051). Messages from users are left out of the ceiling, because the
+  inbound cap bounds them per channel (owner, 2026-11-17, #1052). Open
+  question 21; gaps 1, 2 and 9.
 
-Phase 1 defers that notice (owner, 2026-11-17): the kernel has no
-notion of a one-to-one channel, and none of the transports declares one. Phase 1
-rejects at the cap and logs the rejection at warning at most once per
-channel per `limits.notice_interval`. The notice waits on a
-transport-declared one-to-one flag (#1051).
-
-No per-response tool-call cap is built; `max_turns` and
-`tools.max_agent_depth` bound a response today.
-
-### 9.2 Waiting work (§3.12 item 2, open question 21)
-
-`limits` implements `should_start_work` (K1) and refuses new work when
-the sum of `Agent.waiting_work()`, less the messages from users in it
-(`Agent.waiting_messages()`), plus the `task` plugin's count
-(`TaskQueue.pending_by_channel()`), is at `limits.max_waiting` (200).
-
-Messages from users are left out (owner, 2026-11-17, #1052): §9.1
-bounds them per channel, and counted here a flood on a few channels
-would fill the ceiling and refuse every escalation, which is the
-lockout gap 9 removed from the inbound caps. The ceiling bounds what
-the contexts produce for each other; work derived from a message (an
-escalation, a task, a result) still counts.
-
-The sum also leaves out channels that are stopped. With messages from
-users already out, what a stopped channel holds is internal items
-(notifications, tool results, notes and escalations waiting for it),
-and they wait for a resume, not for the system to catch up, so counting
-them would refuse other contexts' work for as long as the channel stays
-stopped. No decision states this rule; it is the agent's judgment. It
-is built in phase 5, with `hold_queue`: until then nothing stops a
-channel (`LeaseManager.stop` has no caller), so phase 1 sums every
-channel.
-
-### 9.3 Chains and hops (gap 1; TRD decision C2)
-
-Three crossings start work on another context: an escalation, an
-instruction and a fork's start. Each carries `annotations["chain_id"]`
-and `annotations["hops_left"]`, set by the plugin that enqueues it,
-never by a tool argument.
-
-- Every item a turn causes carries the turn's `chain_id`,
-  `hops_left` and `chain_channel`: the Tasks it starts and their
-  completions (base §3.1.4 carries annotations through both), and
-  every item a strategy plugin enqueues because of it, join and
-  abandonment reports, late items and anomaly notices included. The
-  plugin copies those three keys and nothing else, so the new item
-  mints its own trace.
-- An item that arrives with no chain (a user message, an idle event, a
-  scheduler firing) starts one at its first crossing: the plugin mints a
-  `chain_id`, sets `hops_left` to `limits.max_hops` (4), and records the
-  user's channel, if there is one, as `chain_channel`.
-- Only those three, and a note sent with `notify_other_channel`
-  (below), subtract one from `hops_left`. A chain's first crossing
-  subtracts too, so it leaves `max_hops` less one. A report, a late item
-  or a notice carries the count unchanged, so the next crossing its
-  turn makes subtracts from it.
-- At zero, `limits` refuses the crossing at the admission seam. The
-  plugin whose crossing was refused sends the status text on
-  `chain_channel` (TRD §6.3, "Not delivered").
-
-Each of the three starts its own exchange: a fresh trace, a fresh
-`max_turns` budget and its own origin (TRD §5.2). That differs from
-base §3.1.3 and §3.5.10, where a note-woken turn is charged to the
-chain's budget and carries the chain's origin; §4 of the supplement
-lists the amendment (owner, 2026-11-16). A note keeps the base rule.
-
-Join and abandonment reports, late items and anomaly notices are never
-offered to the seam and never refused (K1).
-
-The count survives a restart once annotations are stored with accepted
-items (#318). Before that it holds within one run.
-
-`notify_other_channel` keeps its own `hop_count` and
-`cross_channel_send.max_hops`. It gains two things: a call to the
-admission seam with kind `note`, and, when the sending turn carries a
-chain, the chain's annotations on the note with `hops_left` reduced. At zero
-the note is refused like the other three. A loop cannot then alternate
-between notes and instructions to stay under both counts (TRD decision
-C2).
-
-### 9.4 Trust (§3.4.6, §3.4.7, gap 2)
-
-Nothing here is built until the trust plugin exists (#138): rows carry
-no trust level today.
-
-When it does, an escalation is stamped with the trust level of the
-message that triggered it (§3.4.6), and the plugin that enqueues an
-instruction, a join report, a task result or a core memory stamps it with the lowest trust level of
-any row in the source window since that window's last compaction. No
-tool takes a citation. Most instructions will be low-trust; that is the
-cost of §3.4.7.
+What is not built yet is specified in the issue that builds it.
 
 ## 10. Cognition by context
 
-### 10.1 Goal block (§3.6, principle 20, gap 6)
+The goal block (TRD §10.1) and the digest (TRD §10.5) are built with
+the main channel and run in a base install. The rest of this section is
+the strategy's (§3.7, §3.1.10): per-channel switches for consolidation
+and appraisal, and a consolidation trigger by age for transport
+channels (§3.7.4).
 
-`goals` implements `transform_system_prompt` for the core's channel
-and renders the block there. Base §3.3.8 re-resolves plugin sections
+- **Kernel.** K3's tunables layer carries the switches and the age. K2
+  puts an unmapped stage's work for a channel on that channel's
+  profile.
+- **Build order.** Phase 2: the goal block. Phase 3: the appraisal
+  switch, the age trigger and the digest. Phase 5: the consolidation
+  switch. Phase 6: consolidation's yield (TRD §13).
+- **Decisions.** M10, M17 and M19; TRD decisions D2, D3 and D4; the
+  decision on #1031 (TRD §2); open questions 14, 16 and 17; gap 6.
+
+The switches' and the age trigger's keys are specified in the issue
+that builds each.
+
+### 10.1 Goal block (base §3.14 item 8, §3.6, principle 20, gap 6)
+
+`goals` implements `transform_system_prompt` for the main channel
+and renders the block there, with the strategy or without it (M17).
+Base §3.3.8 re-resolves plugin sections
 only at a compaction boundary or conversation start, which gives the
 pinning and the byte stability of §3.6.2–3.
 
@@ -1024,101 +699,21 @@ pinning and the byte stability of §3.6.2–3.
 - `Goal` (`goals.py`) has `status` and `updated_at`. A
   `status_changed_at` column is added, so editing a goal's text does
   not reset the age.
-- When the block would pass `goals.block_share` (5%) of the core's
+- When the block would pass `goals.block_share` (5%) of the main channel's
   `max_context_tokens`, it lists the lines that fit and ends
   `and K more`. One warning names K and the key.
 - A goal created, changed or retired between boundaries is appended as
-  a CONTEXT row at the core's tail, as `goals` does through
-  `before_agent_turn` today.
+  a CONTEXT row at the main channel's tail.
 
-### 10.2 What runs where (§3.7, §3.1.10)
+### 10.5 Bounded awareness (base §3.14 item 3; TRD decision D2)
 
-| | core | peripheral | fork | task-bound |
-|---|---|---|---|---|
-| compaction | yes | yes | yes | no; open, TRD §15.1 |
-| critique | yes | yes | yes | no; its result is critiqued in the launcher's window (#1031) |
-| consolidation | yes | yes | no | no |
-| consolidation at an age (TRD §10.5) | no | yes | no | no |
-| digest of peripheral memories (TRD §10.5) | yes | no | no | no |
-| appraisal | yes | no | no | no |
-| goal block | yes | no | the parent's, through K6, until the fork's first compaction | no |
+The main channel learns what other channels handled themselves through
+their memories, admitted at its tail. This is `main`'s and runs in a
+base install, over whatever memories the base triggers wrote (M10).
+Under the strategy the age trigger (TRD §10) adds to those.
 
-### 10.3 Switches the cognition plugins need
-
-- **memory**: a per-channel tunable `memory.consolidate` (default
-  true), read with `resolve_tunable` (`corvidae/tuning.py`). `forks`
-  defaults it false for `core:fork:*` through K3's tunables layer, and
-  memory skips channel ids under `core:task:`. The three triggers are
-  unchanged (open question 16) and a fourth is added (TRD §10.5), and
-  idle consolidation stays upkeep
-  under its own lease key. Consolidation gains a
-  `LeaseManager.yield_key` call at each chunk boundary (§3.3.7), in
-  phase 6.
-- **appraisal**: a per-channel tunable `appraisal.enabled` (default
-  true). `periphery` defaults it false for peripheral channels and
-  `forks` for `core:fork:*`, both through K3.
-- **critique**: `review_text` (TRD §6.5). Eligibility needs no switch
-  (#1031).
-
-### 10.4 Two memories of one exchange (open question 14)
-
-A peripheral exchange and the core's handling of it are consolidated
-separately, and both records carry the chain id. The measure is
-co-retrieval: how often both come back in one retrieval. It is logged
-by the funnel and decides nothing yet.
-
-### 10.5 Bounded awareness (§3.1.13, §3.7.4; TRD decisions D2, D3)
-
-The core learns what the peripherals handled themselves through their
-memories, admitted at its tail. Two delays lie between a peripheral
-exchange and the core holding it. This section says what each is made
-of; it claims no single number.
-
-**From exchange to memory.** `MemoryPlugin` gains a fourth trigger and
-a per-channel tunable for it, `memory.consolidate_max_age` (seconds;
-unset, the default, turns the trigger off), read with `resolve_tunable`.
-
-- **The rule.** Whenever a channel with the tunable set has
-  un-consolidated messages and no consolidation running, a timer stands
-  for the time its oldest un-consolidated message was persisted plus
-  the age (`Clock.call_later`, `corvidae/clock.py`). A time already
-  past fires at once.
-- **When it is re-evaluated.** After every message persisted on the
-  channel, after every consolidation of the channel ends, whether it
-  committed, was skipped or failed, and at startup for every channel
-  with the tunable set. A timer is in memory only, so startup is what
-  restores it.
-- **When it fires,** memory runs the consolidation the idle trigger
-  runs (`docs/cognition.md`, "Consolidation (write path)"), over the
-  channel's un-consolidated range up to the newest row, with the age as
-  its condition in place of quiet. So, as for idle, a range wholly in
-  the live window is forked, and a range that is not, as after a
-  restart or behind a lagging watermark, is written from its rendered
-  view (base §3.7 Memory item 1). The turn trigger's token threshold
-  does not apply.
-- **A turn in flight** on the channel when it fires is not interrupted:
-  the consolidation runs when that turn ends.
-- **After an attempt that leaves the watermark where it was,** a
-  failure or a skip, the timer stands for one age after that attempt
-  ended, and a new message does not bring it forward. Memory's existing
-  warning names the channel and the range.
-- **Forks.** A live-window range needs forks on for the
-  `consolidation` stage; with them off memory skips it every time
-  (`memory.py`, `_live_record`). §3.7.4 is conditional on them. With
-  them off, `periphery` logs one warning at startup naming both keys.
-
-`periphery` defaults the tunable for peripheral channels through K3,
-from `core_periphery.periphery.consolidate_max_age` (300). It is unset
-for the core, forks and task-bound peripherals. The three existing
-triggers are unchanged.
-
-Proposed base text for §3.7 Memory item 1, to be added when this is
-built: "A channel may also set an age, `memory.consolidate_max_age`:
-once its oldest un-consolidated message reaches that age, its
-un-consolidated messages are consolidated as on idle."
-
-**From memory to the core.** `core` implements `before_agent_turn`
-(`corvidae/hooks.py`) for `core:main:<uid>` and no other channel, and
+`main` implements `before_agent_turn`
+(`corvidae/hooks.py`) for `main:stream` and no other channel, and
 acts only with the memory and funnel plugins loaded. That hook fires
 before each model call, tool-result turns included, except the re-run
 of a turn after an unreachable backend (`corvidae/agent.py`,
@@ -1127,8 +722,8 @@ of a turn after an unreachable backend (`corvidae/agent.py`,
 - **Reading.** `MemoryPlugin.since(after_id: int, limit: int,
   exclude_prefix: str) -> list[dict]` is new: the indexed
   memories with an id above `after_id`, oldest first, leaving out those
-  whose channel id starts with `exclude_prefix`. `core` passes `core:`,
-  so the core's own memories and its forks' are not echoed back, and a
+  whose channel id starts with `exclude_prefix`. `main` passes `main:`,
+  so the main channel's own memories and its forks' are not echoed back, and a
   `limit` of 20, a constant of the plugin; more than that wait for the
   next call. Each dict has what `MemoryPlugin.recent` returns today
   (`id`, `summary`, `channel_id`, `age_seconds`) and one more,
@@ -1142,13 +737,13 @@ of a turn after an unreachable backend (`corvidae/agent.py`,
   it resembles. `age_seconds` is counted from the last (`memory.py`,
   `source_timestamp`), and §3.7.4's lag is counted from the oldest.
 - **Admitting.** The memories go in through the funnel, as base §3.7
-  requires of every subsystem's output: `core` calls
+  requires of every subsystem's output: `main` calls
   `funnel.admit_detailed` (`funnel.py`) with source `digest` and one
   line per memory, oldest first: a marker naming the memory's id, its
   channel id, `oldest_age_seconds` and its summary. The funnel frames
   them as data, appends and persists the CONTEXT row, and applies the
   source's budget (`funnel.budgets.digest`, else
-  `funnel.default_budget`). That budget is §3.1.13's bound on what one
+  `funnel.default_budget`). That budget is base §3.14 item 3's bound on what one
   call is given.
 - **The key.** The funnel finds a duplicate by looking for the key's
   text in the source's rows, so the key has to be in the line. Each
@@ -1157,7 +752,7 @@ of a turn after an unreachable backend (`corvidae/agent.py`,
 - **The watermark.** `digest_memory_id` in `cp_state` (TRD §11) is the
   highest id up to which every memory was admitted or dropped as a
   duplicate,
-  both of which `admit_detailed` reports. `core` stores it after the
+  both of which `admit_detailed` reports. `main` stores it after the
   call returns. An entry the budget left out stops it, so that entry
   and the ones after it are offered again on the next call; those
   already in the window are dropped by their key. A line that alone is
@@ -1166,11 +761,11 @@ of a turn after an unreachable backend (`corvidae/agent.py`,
   (`funnel.window_budgets.digest`), which holds entries until a
   compaction makes room. The funnel reports an entry admitted even when persisting
   its row failed (`funnel.py`), so such a row is in the live window and
-  lost at a restart. At the strategy's first start the
+  lost at a restart. At `main`'s first start the
   watermark is the highest memory id there is, so history is not
-  replayed into the core.
+  replayed into the main channel.
 - **Duplicates.** The funnel matches a key against the same source's
-  rows only. A memory the core's own retrieval admitted under source
+  rows only. A memory the main channel's own retrieval admitted under source
   `memory` can therefore also arrive once under `digest`.
 - **Logging.** Each admission is logged at info with its count and the
   largest `oldest_age_seconds` in it: the measured lag of §3.7.4. When
@@ -1178,45 +773,16 @@ of a turn after an unreachable backend (`corvidae/agent.py`,
   `anomaly_interval` names the count
   and the funnel keys that limit the source (`funnel.budgets.digest`,
   `funnel.window_budgets.digest`).
-- **No turn.** Nothing is enqueued. A core with no call to make is told
-  at its next idle beat (TRD §5.3), whose notification starts a turn
-  and so a call.
-
-**What the lag is made of.** At each model call on `core:main:<uid>`
-that the hook precedes, the core has been offered every peripheral
-memory indexed before that call, less what the budget or the page of
-20 left out. A
-peripheral message's consolidation is due `consolidate_max_age` after
-the message was persisted. These add to that:
-
-- a consolidation of the channel already running, by its duration: the
-  rule is re-evaluated when it ends, and fires at once;
-- a peripheral turn in flight, by that turn;
-- the consolidation's own wait for a head and its run;
-- each attempt that fails or is skipped, by one more age. Their number
-  has no limit; each logs a warning;
-- time the daemon is down, in full;
-- a blocking fork, during which `core:main:<uid>` makes no call, by
-  `fork.blocking_wait` (TRD §7.3). The fork itself reaches the memories
-  by retrieval (TRD §7.7);
-- a backlog over the budget or the page of 20, by the calls it takes
-  to drain, or over a window cap, until a compaction makes room.
+- **No turn.** Nothing is enqueued. A main channel with no call to make is told
+  at its next call. Where `main.idle_after` is set, the idle beat
+  (TRD §5.3) is one: its notification starts a turn and so a call.
 
 **What the rows cost.** A CONTEXT row is never summarised, and it
 leaves the window when a compaction's cut passes it (`docs/design.md`).
 After that the memory is reached by retrieval, like any other. Base
 §3.7 Memory item 1 leaves CONTEXT rows out of the count of
 un-consolidated messages, so a digest row does not by itself start a
-consolidation in the core.
-
-**Cost on the periphery.** An active channel costs one consolidation
-call per `consolidate_max_age`. A fork of the channel's window prefills
-only the new tail when it runs on the model that holds that window.
-With one model, as in phases 1 to 5, it does. With two, K2 has an
-unmapped `consolidation` stage fork on the peripheral's profile, so it
-does there too. An operator who maps the stage in `llm.stages` puts
-every channel's consolidation on that one profile and loses this for
-the channels on the other.
+consolidation in the main channel.
 
 ## 11. Storage and restarts
 
@@ -1225,18 +791,18 @@ plugin that owns them.
 
 | Table | Owner | Columns |
 |---|---|---|
-| `cp_state` | `core` | `key`, `value` (holds `core_uid` and `digest_memory_id`) |
+| `cp_state` | `main` | `key`, `value` (holds `digest_memory_id`) |
 | `cp_forks` | `forks` | `uid`, `parent`, `fork_point`, `blocking`, `route`, `wait_started`, `own_lease`, `state`, `ended_at` |
-| `cp_stops` | `core`, `forks` | `channel_id`, `kind` (`stop` or `pass_through`), `set_at`, `set_by` |
+| `cp_stops` | `core_periphery`, `forks` | `channel_id`, `kind` (`stop` or `pass_through`), `set_at`, `set_by` |
 | `cp_prompt_revisions` | `periphery` | `id`, `channel_id`, `text`, `trace_id`, `chain_id`, `state`, `verdict_ok`, `verdict_reason`, `created_at`, `applied_at` |
-| `cp_work` | `core` | `id`, `kind`, `channel_id`, `chain_id`, `started_at`, `ended_at`, `outcome` |
-| `cp_requests` | `core` | `id`, `command`, `argument`, `created_at`, `applied_at` |
-| `slot_saves` | `slots` | TRD §8.4 |
+| `cp_work` | `core_periphery` | `id`, `kind`, `channel_id`, `chain_id`, `started_at`, `ended_at`, `outcome` |
+| `cp_requests` | `core_periphery` | `id`, `command`, `argument`, `created_at`, `applied_at` |
+| `slot_saves` | `slots` | specified with phase 6 (TRD §8) |
 | `outcome_labels` | `outcome_log` | `trace_id`, `channel_id`, `kind`, `source`, `reason`, `created_at` |
 
 **At startup:**
 
-- `core` registers the core's channel, and `forks` every fork in state
+- `main` registers the main channel, and `forks` every fork in state
   `running`, with its `head_from` and `lease_key` as recorded; each
   replays from the log like any channel (gap 4), and
   queued items return once #318 lands.
@@ -1251,77 +817,42 @@ registers two subcommands in the `corvidae.commands` entry-point group:
 - `corvidae resume <channel-id|--all>`
 - `corvidae fork end <fork-uid>`
 
-Each writes a `cp_requests` row from a second process. `core` reads the table every
-`request_poll` (5 s) with `Clock.call_later` (`corvidae/clock.py`) and
+Each writes a `cp_requests` row from a second process. `core_periphery` reads the table every
+`request_poll` with `Clock.call_later` (`corvidae/clock.py`) and
 applies each row; a resume removes the `cp_stops` row. No channel queue
 is involved.
 
-**Editor sessions (open question 13; TRD decision A6).** Every plugin in the
-strategy's distribution except `limits` returns from `on_init` without acting when `config["_acp_mode"]`
+**Editor sessions (open question 13; TRD decision A6).** `main`, and every plugin in the
+strategy's distribution except `limits`, returns from `on_init` without acting when `config["_acp_mode"]`
 is set, which `corvidae acp` does (`packages/corvidae-acp`), and
-logs one info line saying so. An editor session runs the base topology,
-so there is one core and one idle actor per goal store. `corvidae
-serve` and `corvidae cli` both run the strategy.
+logs one info line saying so. An editor session runs the base topology
+with no main channel of its own. `corvidae
+serve` and `corvidae cli` both run `main`, and the strategy where it is
+configured.
 
 ## 12. Configuration
 
 ```yaml
-core_periphery:
-  core:
-    profile: main              # K2
-    idle_after: 3600           # seconds of system idle before an idle beat
-    idle_prompt: {file: prompts/core-idle.md}
-    attach_cli: false
-    latency_bound: 120         # seconds; needs #365
-    observables_period: 60
-    anomaly_interval: 900
-    error_threshold: 3
-    request_poll: 5
-  periphery:
-    profile: small             # K2; unset = the core's
-    tools:
-      disabled: [shell, write_file]
-    max_context_tokens: null   # unset = the channel's own setting
-    prompt: {file: prompts/periphery.md}
-    criteria: {file: prompts/periphery-criteria.md}
-    force: null                # always | never
-    summary_max_chars: 600
-    verbatim_max_chars: 500
-    consolidate_max_age: 300   # seconds; the age of TRD §10.5
-    structural:
-      attachment: true
-      first_sender: true
-      max_chars: 1500          # null turns the rule off
-    rewrites:
-      frozen: false
-      frozen_channels: []
-      max_chars: 4000
-  fork:
-    blocking_wait: 900
-    idle_after: 600
-  slots:
-    skip_restore: false
-    max_bytes: 8589934592
-    providers:
-      local:
-        slot_save_path: /var/lib/corvidae/slots
-limits:
-  inbound_per_channel: 50
-  notice_interval: 300
-  max_waiting: 200
-  max_hops: 4
+main:                          # the `main` plugin's block (M11); absent = these defaults
+  profile: null                # K2; an LLM profile's name; unset = the agent-wide default chat profile
+  idle_after: null             # seconds of system idle before an idle beat; unset = no idle beat (M13)
+  idle_prompt: null            # unset = the built-in prompt; prompts/main-idle.md is its documented copy
+  attach_cli: false
+  latency_bound: null          # seconds; unset = no bound of its own; needs #365 (TRD §15.1)
+  observables_period: 60
+  anomaly_interval: 900
 # funnel:
 #   budgets:
-#     digest: 512              # tokens of peripheral memories per core call; absent = funnel.default_budget
+#     digest: 512              # tokens of other channels' memories per main-channel call; absent = funnel.default_budget
 goals:
-  block_share: 0.05            # share of the core's max_context_tokens
-memory:
-  consolidate: true            # per-channel tunable; false on forks
-  consolidate_max_age: null    # per-channel tunable; set on peripherals from the key above
-appraisal:
-  enabled: true                # per-channel tunable; false on peripherals and forks
-# <stage>.fork_blocking: true | false   # per forking stage; unset keeps today's behaviour
+  block_share: 0.05            # share of the main channel's max_context_tokens
 ```
+
+The strategy owns two top-level blocks: `core_periphery:`, with
+`error_threshold`, `request_poll` (M12) and the sub-blocks `periphery`,
+`fork` and `slots`; and `limits:`. Their defaults, and the keys this
+document does not name, are specified in the issue that builds each
+(TRD §6 to §10), and those built are in `docs/configuration.md`.
 
 Every key is validated at startup; a bad value aborts with the key, the
 value and the accepted values (base principle 5). Each is documented in
@@ -1332,19 +863,19 @@ it.
 
 Each phase leaves a system that runs, and ends with harness probes
 (`harness/README.md`) whose pass criteria are read from `sessions.db`
-or the log. Phases 1 to 5 run with the core and peripherals on one
+or the log. Phases 1 to 5 run with the main channel and transport channels on one
 model and one head (§3.8.4, §3.8.6), on the kernel's default lease
 order.
 
 | Phase | Builds | Needs | Probe |
 |---|---|---|---|
-| 1 | K1; `limits` (TRD §9.1, §9.2) | #814 | a task started at `max_waiting` returns the refusal text and a warning is logged; a tool result at the same depth is accepted |
-| 2 | K9, K10; `core`: channel, uid, `attach_cli`, idle beat, observables (TRD §5.5, the phase-2 part); goal block | #1031, phase 1 | the core's channel id is the same across a restart; an idle period produces one `idle` row on it; the system prompt's hash is equal on every call between two compactions while a goal changes |
-| 3 | K2, K3; the `appraisal.enabled` switch; `instruct` on the core; `cp_work`, `work_status` and `decline_escalation` (TRD §5.6); the `error_threshold` anomaly; `periphery`: settings, sections, `escalate`, structural rules, `force`, exact wording, labels, chains, the `notify_other_channel` change of TRD §9.3; the age trigger and the digest (TRD §10.5) | #234, phase 2 | with `force: always`, a message produces an `escalation` row on the core and a reply on the channel; with `never`, none; a forced loop stops at `max_hops` with the user told; the core's exact text is byte-equal in the peripheral's window; a peripheral message that is not escalated is in a CONTEXT row at the core's tail by the core's first call after `consolidate_max_age` and the consolidation's duration, and no core turn was started for it; with the peripheral on a second profile and the `consolidation` stage unmapped, that consolidation's request goes to the peripheral's profile |
-| 4 | K7; tail import; criteria rewrites | #235, phase 3 | a subagent given `tools=["read_file"]` has no other tool in its request; a rewrite is absent from the peripheral's prompt before its next compaction and present after; a frozen channel refuses |
-| 5 | K4, K5, K6, K8; `forks`: long-lived forks, blocking, routing, bound, join, abandon, refork, pass-through, restart, `hold_queue` and `resume_queue` in `core` (TRD §8.3, on the kernel's stop and resume), the `memory.consolidate` switch, `cp_requests` with `corvidae resume` and `corvidae fork end`, `<stage>.fork_blocking` | #318, phase 3 | a blocking routed fork that never joins: after `blocking_wait` an escalation is handled by the main context; a join appends one row to the parent whose effects list names the message the fork sent; a restart mid-fork leaves the fork running and the wait still bounded; under pass-through an inbound message is in the peripheral's window with no model call on that channel; `hold_queue` on the core's own channel returns the refusal text and stores no `cp_stops` row; after `hold_queue` on a fork that shared its parent's lease, the parent's next call is granted |
-| 6 | `slots` on one head: order, paging, stamped saves, shutdown save, the other four tools of TRD §8.3; consolidation's yield | #366, #365, phase 5; deferred (D1) | after a page-out and page-in the next call's `cache_n` is within 5% of the prompt length; a file with a changed stamp is deleted with a warning and the call prefills; `pin_context` on a hosted provider returns the no-effect text |
-| 7 | Two models on separate providers, more heads, router mode: not designed | #1009's report, phase 6; deferred with it | alternating a core and a periphery call loads neither model twice (§3.8.5) |
+| 1 | K1; `limits` (TRD §9) | #814 | a task started at `max_waiting` returns the refusal text and a warning is logged; a tool result at the same depth is accepted |
+| 2 | K9, K10; `main`: channel, `attach_cli`, idle beat, observables (TRD §5.5, the phase-2 part); goal block | #1031, #1080, phase 1 | the main channel's id is `main:stream` before and after a restart; with `main.idle_after` set, an idle period produces one `idle` row on it and, with `heartbeat` loaded, none on `internal:heartbeat`; with it unset, an idle period produces none on either; the system prompt's hash is equal on every call between two compactions while a goal changes |
+| 3 | K2, K3; the per-channel appraisal switch (TRD §10); `core_periphery`: `instruct`, `cp_work`, `work_status` and `decline_escalation` (TRD §5.6), the `error_threshold` anomaly; `periphery`: settings, sections, `escalate`, structural rules, the eval switch, exact wording, labels, chains, the `notify_other_channel` change of TRD §9; the age trigger, and the digest in `main` with `cp_state` (TRD §10.5) | #234, phase 2 | with the eval switch (§3.11.1) set to always escalate, a message produces an `escalation` row on the main channel and a reply on the channel; set to never, none; a forced loop stops at the hop limit (TRD §9) with the user told; the main channel's exact text is byte-equal in the transport channel's window; a transport channel message that is not escalated is in a CONTEXT row at the main channel's tail by the main channel's first call after the age trigger's period (§3.7.4) and the consolidation's duration, and no main-channel turn was started for it; with the transport channel on a second profile and the `consolidation` stage unmapped, that consolidation's request goes to the transport channel's profile |
+| 4 | K7; tail import; criteria rewrites | #235, phase 3 | a subagent given `tools=["read_file"]` has no other tool in its request; a rewrite is absent from the transport channel's prompt before its next compaction and present after (gap 7); a rewrite for a channel the operator froze is refused (TRD decision C5) |
+| 5 | K4, K5, K6, K8; `forks`: long-lived forks, blocking, routing, bound, join, abandon, refork, pass-through, restart, `hold_queue` and `resume_queue` in `core_periphery` (TRD §8, on the kernel's stop and resume), the per-channel consolidation switch (TRD §10), `cp_requests` with `corvidae resume` and `corvidae fork end`, the operator's setting that makes a background stage's forks block (§3.5.7) | #318, phase 3 | a blocking routed fork that never joins: after the bound on the blocking wait (§3.5.7) an escalation is handled by the main context; a join appends one row to the parent that names the message the fork sent; a restart mid-fork leaves the fork running and the wait still bounded; under pass-through an inbound message is in the transport channel's window with no model call on that channel; `hold_queue` on the main channel returns the refusal text and stores no `cp_stops` row; after `hold_queue` on a fork that shared its parent's lease, the parent's next call is granted |
+| 6 | `slots` on one head: order, paging, stamped saves, shutdown save, the slot tools (TRD §8); consolidation's yield | #366, #365, phase 5; deferred (D1) | after a page-out and page-in the next call's `cache_n` is within 5% of the prompt length; a file with a changed stamp is deleted with a warning and the call prefills; a slot tool called on a hosted provider reports that it had no effect (§3.3.8) |
+| 7 | Two models on separate providers, more heads, router mode: not designed | #1009's report, phase 6; deferred with it | alternating a main-channel call and a transport channel's loads neither model twice (§3.8.5) |
 | 8 | Trust stamping | #138 | an instruction written after an untrusted escalation carries the untrusted level |
 
 K3, K4, K5, K6 and K8 were in phase 1 until the owner moved each to
@@ -1352,88 +883,25 @@ the phase that first uses it (2026-11-17): built earlier, each would
 have shipped with no caller. `cp_work`, `work_status` and
 `decline_escalation` moved from phase 2 to phase 3 for the same reason
 (owner, 2026-11-18; #1058, ruling 2): every kind `cp_work` records is
-first built in phase 3 or later. Phases 6 and 7 are deferred (TRD decision D1). Phase 7 is not designed here. Until #1009 reports, all that exists is
+first built in phase 3 or later. `cp_state` is built in phase 3 too,
+with the digest, the one value it holds (M8). Phases 6 and 7 are deferred (TRD decision D1). Phase 7 is not designed here. Until #1009 reports, all that exists is
 the README's account of router mode.
 
 Each phase updates `docs/design.md`, `docs/configuration.md`,
 `docs/plugin-guide.md` and `docs/threat-model.md` for what it adds. The
 threat-model entries known now: `escalate` and `instruct` (untrusted
-text reaches the core and comes back out), criteria rewrites on by
-default (TRD §6.5), `work_channel`, the two subcommands, and the digest
-(TRD §10.5): memories made from users' messages reach the core's window
-without the core asking for them, and a summary that contains another
+text reaches the main channel and comes back out), criteria rewrites, on by
+default (gap 7), `work_channel`, the two subcommands, and the digest
+(TRD §10.5): memories made from users' messages reach the main channel's window
+without the main channel asking for them, and a summary that contains another
 memory's marker makes the funnel drop that memory as a duplicate, as
 source `memory` already allows.
-
-## 14. Requirements to sections
-
-Explanatory and merged items of the supplement are left out. "Base"
-means an existing base mechanism meets it and nothing is built.
-
-| Supplement | Met by | Phase |
-|---|---|---|
-| §1 (the strategy is plugins; the base topology stays) | TRD §3.1 | 2 |
-| §4 (a peripheral per transport channel; the core a channel) | TRD §5.1, §6.1 | 2, 3 |
-| Principle 17 | TRD §5.1, §6.1, §6.6 | 2, 3, 4 |
-| Principle 18 | TRD §8 | 6 |
-| Principle 19 | TRD §6.3 | 3 |
-| Principle 20 | TRD §5.3, §10.1 | 2 |
-| Principle 21 | TRD §5.4 | 3 |
-| §3.1.1 | K9, TRD §5.1, §5.2 | 2 |
-| §3.1.2 | TRD §3.3, §5.3; §2 (critique, #1031) | 2 |
-| §3.1.3 | TRD §8.3 | 5, 6 |
-| §3.1.4 | TRD §10.1 | 2 |
-| §3.1.5 | TRD §6.5 | 4 |
-| §3.1.6 | TRD §5.4 | 3 |
-| §3.1.7 | TRD §7.1, §7.3 | 5 |
-| §3.1.8, §3.1.9 | TRD §5.4 | 3 |
-| §3.1.10 | TRD §10.2, §10.3 | 3 |
-| §3.1.11 | K10, TRD §5.5 | 2, 3, 5, 6 |
-| §3.1.12 | TRD §5.5 | 4 |
-| §3.1.13 | TRD §10.5 | 3 |
-| §3.2.1, §3.2.7 | K2, TRD §6.1 | 3, 7 |
-| §3.2.4 | TRD §6.2, §6.5 | 3, 4 |
-| §3.2.5, §3.2.6 | Base; TRD §6.1 | 3 |
-| §3.2.8 | K3, K7, TRD §6.1 | 3, 4 |
-| §3.2.9 | K7, TRD §6.6 | 4 |
-| §3.3.1–3 | TRD §8.2, §8.3 | 6 |
-| §3.3.4, §3.3.5, §3.3.8 | TRD §8.1, §8.3 | 5, 6 |
-| §3.3.6 | TRD §8.2, §8.3 | 5, 6 |
-| §3.3.7 | TRD §7.3, §8.2, §11; #365, #366 | 5, 6 |
-| §3.4.2, §3.4.3 | TRD §6.3 | 3 |
-| §3.4.4 | TRD §6.5 | 4 |
-| §3.4.5 | TRD §6.4 | 3 |
-| §3.4.6 | TRD §6.3; the trust label, TRD §9.4 | 3, 8 |
-| §3.4.7 | TRD §9.4 | 8 |
-| §3.5 preamble | K6, K8, TRD §7.1, §7.2, §7.4 | 5 |
-| §3.5.1–3 | TRD §7.1, §7.4 | 5 |
-| §3.5.4 | TRD §7.4, §7.5 | 5 |
-| §3.5.5 | TRD §5.4, §5.6, §7.1 | 3, 5 |
-| §3.5.6 | K5, TRD §7.6 | 5 |
-| §3.5.7 | K4, TRD §7.3 | 5 |
-| §3.6.1–3, §3.6.5 | TRD §10.1 | 2 |
-| §3.7.1–3 | TRD §10.2, §10.3; compaction of a task-bound peripheral is open (TRD §15.1); its critique is settled (#1031) | 3, 5 |
-| §3.7.4 | TRD §10.5 | 3 |
-| §3.8.1 | K2 | 3, 7 |
-| §3.8.4, §3.8.6 | TRD §13 (phases 1–5 run this way) | 2–5 |
-| §3.8.5 | not designed; waits for #1009 (TRD §13) | 7 |
-| §3.9.1 | TRD §5.4 | 3 |
-| §3.9.3 | Base (`on_notify`) | — |
-| §3.9.4 | Base §3.5.9 through #234 | 3 |
-| §3.10.1 | TRD §5.6 | 3 |
-| §3.10.2 | TRD §6.4 | 3 |
-| §3.10.3 | TRD §8.5 | 6 |
-| §3.10.4 | TRD §7.4 (the `cp_forks` state changes are logged; an abandonment at warning with its reason) | 5 |
-| §3.10.5 | TRD §5.5 | 2 |
-| §3.11.1 | TRD §6.3 | 3 |
-| §3.12.1 | TRD §9.1, §9.2 | 1 |
-| §3.12.2 | K1, TRD §9.2, §9.3 | 1, 3 |
 
 ## 15. Open, and not in this document
 
 ### 15.1 Open for the owner
 
-- **Compaction of a task-bound peripheral.** §3.7.1 says compaction
+- **Compaction of a subagent.** §3.7.1 says compaction
   runs for every context and excepts only consolidation. The
   `subagent` loop has no compaction and is bounded by
   `subagent.max_turns`. Either §3.7.1 gains the exception or K7 gains
@@ -1443,8 +911,8 @@ means an existing base mechanism meets it and nothing is built.
   where it lands, and the loop itself is not.
 - **K8 leaves one edge undesigned.** The owner approved K2 to K6, K8
   and K9 as kernel contracts on 2026-11-16 (TRD §4). The edge: a fork's call already waiting under
-  the shared key when that key is stopped waits with it, and the switch
-  of TRD §7.2 applies from the fork's next call.
+  the shared key when that key is stopped waits with it, and the fork
+  takes its own key (TRD §7) from its next call.
 - **#365** was not among the prerequisites accepted in session
   (TRD §2).
 - **A consolidation of very little.** The age trigger consolidates a
@@ -1454,39 +922,100 @@ means an existing base mechanism meets it and nothing is built.
   the memories written are the evidence.
 - **Phase 7 is deferred with phase 6** (TRD §8). The owner named
   phase 6; phase 7 needs it.
-- **`consolidate_max_age` defaults to 300 s**, unmeasured.
+- **The age trigger's period** (§3.7.4; TRD §10): no default has been
+  measured.
 - **The digest's default budget is small.** At `funnel.default_budget`
   (512 tokens) and memory's entry target (256), one or two memories go
-  in per core call. `funnel.budgets.digest` is unmeasured like the
+  in per main-channel call. `funnel.budgets.digest` is unmeasured like the
   other defaults.
 - **D4 beyond forks.** The owner approved the rule for forks; K2 also
   applies it to a stage's other work for the same channel, so that
   base §3.8 item 4's one profile per stage holds per channel.
 - **Trust on a digest row** (TRD §10.5) waits for #138 like the rest
-  of TRD §9.4: the row would carry the lowest trust level of its
+  of TRD §9: the row would carry the lowest trust level of its
   memories.
-- **The ceiling's treatment of stopped channels** (TRD §9.2) is the
-  agent's judgment.
-- **A hold on a provider with no heads has no effect** (TRD §8.3). The
+- **Stopped channels and the ceiling.** From phase 5 the ceiling on
+  waiting work (TRD §9) leaves out what a stopped channel holds, so
+  that items waiting for a resume do not refuse other contexts' work.
+  No decision states this rule; it is the agent's judgment.
+- **A hold on a provider with no heads has no effect.** `hold_queue`
+  stops a lease key (TRD §8), and a provider with no heads has no
+  leases (`corvidae/lease.py`). The
   kernel has no stop there, and §3.3.7's "keep a paused channel
   stopped" is then met only as §3.3.8's no-effect report. K4's queue
   hold could serve instead, if the owner wants pausing to hold on
   hosted providers. Where only some providers declare heads, a channel
   served by one that does not is recorded as stopped while nothing
   holds it.
-- **TRD decision C4 calls the revision table append-only**, and TRD
-  §6.5 updates a row's `state` in place. Either the wording or the
-  design gives way.
+- **TRD decision C4 calls the revision table append-only**, and
+  `cp_prompt_revisions` (TRD §11) has a `state` that changes after a
+  row is written. Either the wording or the design gives way.
+- **Continuous mode** (TRD §5.3; M7): how a turn names its next wake,
+  and the unit of the budget cap, are not decided. Whether either
+  needs a change to `docs/kernel-contract.md` or a loop file is
+  unchecked.
+- **Awareness without cognition.** The digest is built from memories,
+  so a base install without the memory and funnel plugins has reach and
+  the idle beat and no awareness (base §3.14 item 3). M10 accepts that
+  as stated and does not solve it.
+- **What the strategy's plugins need from `main`.** Four things M5
+  and M12 do not settle across the package boundary: how their fields
+  join `observables()`, and how the tool reaches forks (TRD §5.5);
+  which plugin writes the log of samples §3.10.5 requires (TRD §5.5);
+  how `forks` changes what `main_channel()` returns while it routes
+  (TRD §5.1, §7); and whether their anomaly notices are paced by
+  `main.anomaly_interval` or a key of their own, since M12 puts each
+  key with the package that reads it.
+- **What `main` needs from cognition for the digest.** M5 puts the
+  idle beat's sections through a hook (#1080). It does not say how `main`
+  reaches `MemoryPlugin.since` and `funnel.admit_detailed` (TRD §10.5)
+  without importing the cognition distribution.
+- **Goals' section and the main channel's beat.** The main channel's
+  beat has no goals section (M19), and `goals` gives the fallback
+  heartbeat's beat one (`goals.py`, `on_heartbeat_collect_prompts`).
+  How goals' section stays out of the main channel's beat through
+  #1080's hook is open.
+- **The idle beat without `persistence`.** The beat's trigger is that
+  nothing has been logged for `idle_after` seconds (TRD §5.3), and
+  `persistence` is an optional dependency of `main` (TRD §3.2). Without
+  it `heartbeat` logs an ERROR at startup and never beats
+  (`docs/configuration.md`). What `main` does is not decided.
+- **No idle actor in an editor session.** `main` does not act under
+  `corvidae acp` (TRD §11) and `heartbeat` does not beat while `main`
+  is loaded (TRD §3.3), so an editor session beats only with `main`
+  disabled. That is the agent's reading of M6, not a decision.
+- **The turns the main channel starts for itself have no latency
+  bound.** Base §3.13.5 has agency take the bounds base §3.1.16 gives
+  idle work, and base §3.7 Heartbeat gives the beat one so a busy
+  system cannot starve it. `main:stream` is a channel key, so a latency
+  class (#365) can bound its wait for a context head; with no class on
+  it and `main.latency_bound` unset (the item below) the beat and the turn an
+  anomaly notice starts (TRD §5.5) wait for one with no bound. The beat
+  also lacks base §3.1.16's bound on its trigger: it fires only after
+  `idle_after` seconds of quiet (TRD §5.3), so steady traffic holds it
+  off, as it does the heartbeat's (`heartbeat.py`). The requirement is
+  unmet, and no bound is designed here.
+- **`main.latency_bound` as seconds.** It is unset by default, so the
+  main channel's queue has no bound of its own (TRD §12); under the
+  strategy it has a default one (open question 11; TRD §6). K3 layers
+  a plugin's defaults for `ChannelConfig` and tunables, and
+  `main.latency_bound` is a `main:` key, so how the strategy sets that
+  default is open. #365 gives a channel its
+  bound through a named latency class (`llm.latency_classes`, and
+  `latency_class` on a channel; `docs/configuration.md`). Whether the
+  main channel's key stays a number of seconds or names a class is the
+  owner's.
 
 ### 15.2 Not designed here
 
-- **The editor as a pass-through peripheral.** It needs `corvidae acp`
+- **The editor as a pass-through transport channel.** It needs `corvidae acp`
   to relay to the daemon, a base PRD change (open question 13).
 - **Cryptographic provenance** (#507).
 - **Logprob confidence** for escalation, which waits for labels (open
   question 2).
-- **A peripheral serving several channels** (open question 7).
+- **One context serving several transport channels** (open question 7).
 - **Consolidating before a page-out**, which waits for measurement
   (open question 16).
+- **Continuous mode** (TRD §5.3; M7), which waits for #365.
 - **The commitments feed** to idle turns (TRD §5.3).
 - **Tone continuity**, which the operator judges (open question 4).

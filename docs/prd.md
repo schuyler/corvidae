@@ -29,9 +29,9 @@ new or a tool do something new records it in the threat model (principle
 deployments that run the core/periphery strategy. It is accepted as the
 target, and conformance is checked from the owner's acceptance of its
 technical reference document (TRD), `docs/trd-core-periphery.md`, on
-2026-11-17. It adds principles 17–21 and amends, for those
-deployments, the principles and requirements its §4 lists; its §0 says
-how its requirements read.
+2026-11-17. It adds principles of its own, numbered 17–21 there, and amends,
+for those deployments, the principles and requirements its §4 lists;
+its §0 says how its requirements read.
 
 ## 1. What it is
 
@@ -147,8 +147,8 @@ one is a bug even if its tests pass.
    failing, exhaust the cheap rescue (retry, fall back, skip the corrupt
    record, degrade to a partial result) and report what was reduced. Every
    human-facing error names the identifier that failed and the next step;
-   exception text belongs in the log line. A plugin with no config block is
-   silent; a plugin with a malformed one is loud and aborts startup. Only
+   exception text belongs in the log line. A plugin with a malformed
+   config block is loud and aborts startup. Only
    startup may stop the process, on paths the requirements name
    (§3.1.17); after it, the most any failure costs is one turn on one
    channel, whatever the channel holds (§3.1.18).
@@ -248,7 +248,8 @@ one is a bug even if its tests pass.
     notify the operator, and runs whether or not anyone is talking and
     whatever agency plugins are loaded. Agency is a turn started on time or
     on the agent's own initiative rather than as a continuation of an
-    exchange: reminders and the heartbeat are agency;
+    exchange: reminders, the heartbeat and the turns the main channel
+    starts for itself (§3.14) are agency;
     provenance objections, task results and the revision of a held-back
     draft (§3.7 Output gate 7) continue an exchange and are not, and neither is a turn a note wakes on another channel (§3.5.10):
     a continuation can cross channels, and a chain of continuations is
@@ -344,6 +345,22 @@ one is a bug even if its tests pass.
     requirements (§3.8) follow from this one: reuse the prefix, keep
     background work out of the foreground turn's way, let cheap work gate
     expensive work, meter every call.
+
+17. **The agent has a main channel.** One channel is the agent's main
+    stream of consciousness, and the framework is organized around it.
+    An agent that serves several channels with nothing coordinating them
+    but memory loses most of the value of being in several places at
+    once. The main channel is where that coordination happens: §3.14
+    says how it learns what each channel handled, acts on any of them,
+    and takes turns of its own. It is a capability like any other
+    (principle 1): a plugin provides it, a stock install comes up with
+    it, and the operator can disable or replace it. A channel's defaults
+    do not depend on it: with no coordination strategy loaded, every
+    other channel is a full agent. How far
+    channels defer to the main channel is a coordination strategy's
+    choice, layered on it as plugins with defaults of their own;
+    core/periphery is one such strategy
+    (`docs/prd-core-periphery-supplement.md`).
 
 ## 3. Requirements
 
@@ -880,8 +897,9 @@ Discord transports are in the README of each one's package under
    with their server's prefix, first wins on collision, top-level JSON Schema
    metadata keys are stripped.
 9. Speaking on any channel: any turn can send a message on any channel a
-   transport owns, not only its own, including turns on channels no
-   transport owns (the heartbeat, §3.7; a reminder's firing, §3.9). The
+   transport owns, not only its own, including turns on the main channel
+   (§3.14) and on channels no transport owns (the heartbeat's own channel,
+   §3.7; a reminder's firing, §3.9). The
    owning transport delivers it as it delivers any emission (§3.2.10); a
    send that cannot be delivered (no owning transport, a transport that
    refuses it) returns an error naming the channel (principle 5). The
@@ -1267,12 +1285,15 @@ correction record, and the operator's corrections-export command emits a curatab
 fixture for the retrieval eval set.
 
 **Goals.** Goals persist across restarts, are created by the agent through a
-tool or seeded by the operator out of band, enter the window as a capped
+tool or seeded by the operator out of band, and, where the main channel
+is disabled, enter the window as a capped
 list in the heartbeat's beat — the frontmost open or in-progress goals, in
-queue order, up to an operator-set limit — and in no other turn (the
+queue order, up to an operator-set limit (the
 list carries as-of framing, so a later list supersedes every earlier
-one). Blocked and waiting goals stay on the board, where the agent can
-list them, but off the beat: the beat acts on what it can advance.
+one). On the main channel goals not yet retired are in its pinned block
+(§3.14 item 8), and its beat lists no goals. Blocked and waiting goals
+stay on the board, where the agent can list them, but off the heartbeat's list: that beat acts on what it can
+advance.
 Retirement is a consolidation event: retiring a goal writes a memory record
 ("I concluded X, because..."), and memory's own beat section can surface it,
 so an agent with a clock but no memory of its own conclusions cannot re-adopt
@@ -1282,10 +1303,11 @@ a concluded purpose from the same evidence that produced it.
 is idle (§3.1.16), with a latency bound so a busy system can't starve it.
 Every beat reviews extant goals and any other information that might be
 relevant to taking action; it assesses itself and acts only when the
-assessment warrants it. It runs on a channel no transport owns, so it
-reaches a person by speaking on that person's channel or leaving a note
-for its context (§3.5.9–10), like any turn. Putting it to sleep is
-durable across restarts.
+assessment warrants it. The beat lands on the main channel (§3.14);
+where the main channel is disabled it runs on a channel of its own that
+no transport owns. Either way it reaches a person by speaking on that
+person's channel or leaving a note for its context (§3.5.9–10), like
+any turn. Putting it to sleep is durable across restarts.
 
 **People, observations, semantic facts.** A person is one record across
 every channel, as the agent is one identity (principle 14). Each identity a
@@ -1802,6 +1824,59 @@ requirements until decided.
     spends behind other work, and the prefill a switch costs, are
     measurable.
 
+### 3.14 The main channel
+
+Principle 17 as outcomes. What a coordination strategy adds to the main
+channel is that strategy's to state; for core/periphery that is
+`docs/prd-core-periphery-supplement.md`.
+
+1. A stock install comes up with a main channel. The `main` plugin
+   provides it, is part of the base install, and needs no config block;
+   disabling that plugin by name (principle 1) is how an operator runs
+   without one.
+2. The main channel is a channel with a queue and a window of its own,
+   under one fixed id (principle 10).
+   Notifications reach it: idle events, task completions, scheduler
+   firings, and what other plugins send it. The operator can
+   attach the terminal client to it, and no transport owns it otherwise;
+   it is unattached by default, and no other user-facing transport can
+   be attached.
+3. Awareness. With the memory and funnel plugins loaded, the main
+   channel is given the memories other channels have consolidated since
+   the last it was given: admitted at the tail of its window before a
+   model call it was going to make anyway, through the funnel as any
+   tail context is (§3.7 Funnel), each labelled with the channel it came
+   from. This starts no turn. How much one call is given is bounded;
+   what is held back is delivered on later calls, oldest first, and a
+   warning is logged when any is held back. Without those plugins the
+   main channel has no awareness of what other channels handled; items 5
+   and 6 still hold.
+4. The main channel can read the system's channel observables whenever
+   it asks, without being woken to be shown them: queue depth per
+   channel, message rates and error counts. It is notified of anomalies
+   (a queue growing without being served; a queue overdue past its
+   latency bound, §3.13.5), rate-limited.
+5. An idle turn of its own. The heartbeat's beat lands on the main channel
+   (§3.7 Heartbeat). There it is asleep until the operator sets the
+   idle period it waits for.
+6. Reach. The main channel reaches other channels as any turn does
+   (§3.5.9–11): it can speak on any channel a transport owns, recorded
+   in that channel's history, leave a note for a channel's context, and
+   read a channel's recent conversation.
+7. Idle pacing is the default for the beat of item 5. Continuous mode is
+   an option: the same beat under a different pacing rule, in which each
+   turn ends by naming its next wake: now, a time, or an event (a task
+   finishing, a message arriving). A turn that names "now" is what makes
+   the sequence continuous. The framework adds a budget cap and nothing
+   else. A turn the main channel starts itself gives way to a waiting
+   chat channel, so continuous mode depends on latency classes and the
+   yield at a bound (§3.13.5), and its turns run in the agency class.
+   How a turn names its next wake, and the unit of the budget cap, are
+   not decided, and neither is a requirement until it is.
+8. Goals. With the goals plugin loaded, the main channel's window
+   carries a pinned block of the goals not yet retired, which
+   compaction leaves in place.
+
 ## 4. Decisions
 
 The ones that would be expensive to relitigate by accident, with the
@@ -1834,7 +1909,8 @@ record that holds the reasoning.
 | Self-modification is a design goal: every restriction on it is a lock the framework supports and the operator can lift, never architecture; the principle 9 floors and the append-only log stay fixed | principle 15; operator directive, 2026-10-31 |
 | Every provider keeps warm context heads, and the operator declares how many; queues lease heads and switch at call boundaries (drain or yield, latency classes); no spend or rate caps for now; single-slot is a deployment choice, not architecture; the lease order is pluggable (release on drain superseded 2026-11-15, row below) | principle 16; §3.13; #296; operator, 2026-11-02 |
 | Leases are a mechanism of the `llm` plugin (a lease per provider and queue, stop and resume at a call boundary, the policy view) under a replaceable default order: FIFO grants, a holder keeps its head across calls while no other queue waits and gives it up at its next call boundary when one does (sticky until contention). That keeps prefixes warm on a best-effort basis and cannot deadlock, since a head is held against a waiter only until the calls already in flight end; backend-aware optimisation is a scheduler plugin's job. It replaces an earlier default that kept a lease until the queue drained and its exchange's forks had run, which needed the mechanism to infer when a queue still had work coming and kept finding ways to hold a head its own work was waiting for. Nothing orders forks ahead of their own channel's next foreground turn, because what that order would save depends on how a provider manages its cache; a pool is a provider, not a separate concept | principle 3; §3.13.3–5, 7; #364; #362; operator, 2026-11-15 |
-| Core/periphery: one deliberative core context and a peripheral per channel, as a plugin strategy beside the base topology. Whether a fork blocks names only whether its parent's next turn waits for its result; every fork shares its parent's lease, and leases are the scheduler's handle for paging context heads. The strategy's pauses are the base's stop and its ordering a replacement lease order, so it amends nothing in §3.13. Trust passes through the core. Accepted as the target; its TRD was accepted on 2026-11-17, and conformance is checked from then | supplement; TRD; #16, #296, #527; operator, 2026-11-07, 2026-11-15 and 2026-11-17 |
+| The main channel: one channel is the agent's main stream of consciousness, a principle beside pluggability. It is on in a stock install and its mechanism is a replaceable plugin (`main`), disabled by name. In a base install it has awareness of what other channels handled (which needs the memory and funnel plugins), reach onto any channel, the idle beat, which lands on it and is asleep until the operator sets its idle period, and, with the goals plugin loaded, a pinned block of the goals not yet retired; the heartbeat's own channel is the fallback when it is disabled. Channel defaults stay absolute: writing them relative to the main channel was rejected, because channels would stop standing alone and unset keys would change meaning on upgrade. Core/periphery names only the optional strategy layered on it. Continuous mode is an option whose wake-naming and budget unit are not decided | principle 17; §3.14; §3.7 Heartbeat; #1535; owner, 2026-12-31 and 2027-01-01 |
+| Core/periphery: a coordination strategy layered on the main channel, as plugins beside the base topology, in which each transport channel's context defers to the main channel and the main channel forks its own. Whether a fork blocks names only whether its parent's next turn waits for its result; every fork shares its parent's lease, and leases are the scheduler's handle for paging context heads. The strategy's pauses are the base's stop and its ordering a replacement lease order, so it amends nothing in §3.13. Trust passes through the main channel. Accepted as the target; its TRD was accepted on 2026-11-17, and conformance is checked from then | supplement; TRD; #16, #296, #527; operator, 2026-11-07, 2026-11-15 and 2026-11-17 |
 | A latency bound is optional for any queue: work with none never preempts and is never overdue, and a replacement order may delay it indefinitely. Where a bound matters, the requirement says so (§3.1.16's idle-work bounds, the heartbeat's, and any plugin whose documented behaviour must hold under traffic, principle 13), and on a channel with no class its exchange's forks lose principle 3's starvation guarantee. Supersedes "every queue has a latency bound" | principle 3; §3.13.5, 7; #989; operator, 2026-11-15 |
 | Best-guess defaults first; thresholds fit from experience; closed-loop fitting is a capability the operator can permit | principle 7; operator directives 1, 3; operator directive, 2026-10-31 |
 | Hedging vocabulary is persona, not architecture | §3.11.5; diverges from the Persyn spec |
@@ -1848,7 +1924,6 @@ record that holds the reasoning.
 | Critique is gated: a lens runs when the appraisal fork's critique vector selects it (or the sampled share draws it, the only path when no appraisal plugin is loaded), the provenance check on every claim about the past, never unconditionally per reply unless the operator sets the sampled share to every reply | principle 7; §3.7 Critique 1–2; diverges from the Persyn spec |
 | No inline refine step: the sent reply is the candidate, and correction arrives on a later turn | principle 3; §3.7 Critique 4; the Persyn spec's own deferred-deliberation default |
 | Operator-seeded goals allowed | §3.7 Goals; diverges from the Persyn spec |
-| Goals enter the window only in the heartbeat's beat, as a capped list of the frontmost open or in-progress goals; the list carries as-of framing, so a later list supersedes every earlier one | §3.7 Goals; #1091; 2026-11-19 |
 | Memory poisoning answered on the write side with trust tagging (trust plugin) | §3.7 Trust; an addition to the Persyn spec |
 | No sandbox; the subagent/MCP seam is where one would attach | principle 9; §3.5.3, §3.5.5; diverges from the Persyn spec's sandboxed execution |
 | Nesting is bounded, not prohibited: background agents may spawn one another down to `tools.max_agent_depth` (default 2) | operator decision, 2026-11-13; #816 |
