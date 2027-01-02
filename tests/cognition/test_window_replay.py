@@ -401,10 +401,8 @@ def test_main_fails_loud_on_missing_db(tmp_path, capsys):
 
 
 def test_undecodable_operator_file_fails_named(tmp_path, capsys):
-    """Explicit utf-8 makes a file that a permissive locale would have
-    decoded raise UnicodeDecodeError; the named-failure promise covers the
-    decode path too (the catch joins it to OSError — the sibling #1484's
-    (OSError, ValueError) covers it by subclass)."""
+    """An operator file holding bytes invalid in UTF-8 makes the read raise
+    UnicodeDecodeError; main returns rc 1 with the failure named."""
     from harness.window_replay import main
 
     _make_db_sync(tmp_path / "snapshot.db", BASIC_ROWS)

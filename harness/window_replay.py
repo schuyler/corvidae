@@ -293,14 +293,10 @@ async def _main_async(args: argparse.Namespace) -> int:
         return 1
 
     # Operator files: named failures before anything else runs. The decode
-    # is explicit utf-8, not the locale default: the same file could hash
-    # differently under another reader's locale, and instruction_sha256 and
-    # the system prompt feed the replay's attribution (sibling fix, #1484).
-    # The catch joins UnicodeDecodeError to OSError: with the decode explicit,
-    # a file a permissive locale would have decoded now raises, and the
-    # named-failure promise covers that path too — #1484's (OSError, ValueError)
-    # covers it by subclass; this try body is reads-only, so the subclass
-    # names it precisely.
+    # is explicit utf-8 so the hash does not depend on the reader's locale;
+    # instruction_sha256 and the system prompt feed the replay's attribution.
+    # UnicodeDecodeError is a ValueError, not an OSError, so the named-failure
+    # catch names it explicitly to cover an undecodable operator file.
     try:
         instruction = Path(args.instruction_file).read_text(encoding="utf-8")
         system_prompt = Path(args.system_prompt_file).read_text(encoding="utf-8")
