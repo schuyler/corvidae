@@ -75,7 +75,7 @@ instruction plus whatever sits after the divergence point.
 
 Prefix parity rules (the cache breaks if any is violated):
 
-| Main turn builds with | Fork must use |
+| Foreground turn builds with | Fork must use |
 |---|---|
 | `llm.main` client (its `extra_body`, e.g. `id_slot`) | the same client, never `llm.background` |
 | `Agent._tool_schemas` | the same list, plus `tool_choice: "none"` |
@@ -98,7 +98,7 @@ async def fork(self, channel, instruction, *, cut=None, extra_body=None) -> Fork
 Plugins reach it through `pm.get_plugin("agent")`, the same duck-typed
 pattern memory/appraisal/critique already use for each other.
 
-What a fork sends on top of the main turn's request: `tool_choice: "none"`,
+What a fork sends on top of the foreground turn's request: `tool_choice: "none"`,
 `reasoning_budget_tokens: <agent.forks.reasoning_budget_tokens>` when
 configured, and the stage's `response_format` (see §6 on whether that
 survives next to tools). Attribution: existing `stage` plus a new
@@ -110,7 +110,7 @@ row.
 
 - Fork after turn N: shares everything through turn N's prompt; reprocesses
   the rendered answer N plus the instruction. Same as the issue states.
-- Main turn N+1 after a fork: the fork already re-rendered answer N as
+- Foreground turn N+1 after a fork: the fork already re-rendered answer N as
   history, and llama-server put a checkpoint at the start of the fork's last
   user message, which is exactly where N+1 diverges. So N+1 reprocesses only
   the new user message. The fork pre-pays the cost the issue attributes to
@@ -118,7 +118,7 @@ row.
   quoted; not measured.)
 - Compaction fork from the dropped prefix: reprocesses the instruction, plus
   up to `checkpoint_min_step` (8192 by default) tokens if the nearest
-  checkpoint is behind the cut. Still nothing like 90k. The next main turn
+  checkpoint is behind the cut. Still nothing like 90k. The next foreground turn
   after truncation is a full re-prefill either way, as the issue says.
 
 ## 2. Which process forks from where
@@ -152,7 +152,7 @@ later if measurement says to:
 
 - The second fork's prefill is just its instruction: the prefix
   `[system, *older]` is still in the slot after the first fork, since the
-  main turn hasn't moved on.
+  foreground turn hasn't moved on.
 - The extra cost is one more think. That's generation, not prefill, and it
   is bounded by `reasoning_budget_tokens`. On a local GPU it is tens of
   seconds per compaction, and compaction happens once per ~40k tokens of
@@ -168,7 +168,7 @@ then one instruction string and one JSON parse.
 
 Sequencing problem: memory's `on_compaction` fires after
 `replace_with_summary`, when `older` is gone from the window and the cached
-prefix is about to be overwritten by the next main turn. So the
+prefix is about to be overwritten by the next foreground turn. So the
 consolidation fork has to run before truncation:
 
 ```python
@@ -272,7 +272,7 @@ Needs one live check on Lex, and the harness should make it permanent:
   actually enforces the schema rather than silently ignoring it. If not,
   forks drop `response_format` and rely on the prompt plus the existing
   tolerant `_parse_json_block`.
-- `usage_log.cached_tokens` on fork rows and on the main turn after a fork.
+- `usage_log.cached_tokens` on fork rows and on the foreground turn after a fork.
 - The two UNVERIFIED items from the issue (checkpoint survival under
   eviction, tokenization across the boundary) fall out of the same
   measurement.
@@ -295,7 +295,7 @@ pytest (red/green, fake client that records requests):
 
 Harness (`harness/driver.py`, mechanical criteria):
 
-- `fork_cache`: after a turn, the appraisal fork row and the following main
+- `fork_cache`: after a turn, the appraisal fork row and the following foreground
   turn row both satisfy `kv_cache_reused` (the `kv_slot` predicate).
 - `fork_prefix`: `/apply-template` of the fork prompt starts with
   `/apply-template` of the main prompt, minus the generation prompt.
@@ -487,7 +487,7 @@ fixture as a window and cuts at the fixture's compaction point.
 ### Cache (gates everything; harness, not eval)
 
 - **K1 (D)** `fork_cache` probe: `cached_tokens ≥ 0.5 × prompt_tokens` on
-  the fork row and on the main-turn row that follows it.
+  the fork row and on the foreground-turn row that follows it.
 - **K2 (D)** `fork_prefix` probe: `/apply-template` of the fork prompt
   starts with `/apply-template` of the main prompt minus the generation
   prompt, with and without `tool_choice: "none"`.

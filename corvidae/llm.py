@@ -506,7 +506,7 @@ class LLMClient:
                 response["reasoning_unfinished"] = True
                 # Logged here rather than by the caller: forks, subagents,
                 # compaction and cognition stages all reach the model through
-                # this method, and a flag only the main turn inspected left
+                # this method, and a flag only the foreground turn inspected left
                 # every other cut-off unrecorded (#381, PRD §3.10).
                 channel_id = get_attribution().get("channel_id") or "(none)"
                 logger.warning(

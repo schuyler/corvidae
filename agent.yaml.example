@@ -3,7 +3,7 @@
 # retries, heads); profiles: are what to ask a server for (model, kind,
 # extra_body), each built into its own client; defaults: and stages: pick
 # profiles. A profile uses the provider it names, else llm.defaults.provider,
-# else the provider named main. Main turns go to the default chat profile
+# else the provider named main. Foreground turns go to the default chat profile
 # (llm.profiles.main unless llm.defaults.chat names another), or to the one
 # their channel names (channels.<id>.profile). A stage sends to
 # the profile llm.stages maps it to, else to its kind's default: chat stages
@@ -38,7 +38,7 @@ llm:
       #                                   # Calls sending response_format drop reasoning_format and aren't split
       #                                   # (server default must be a parsed mode, not --reasoning-format none)
       # reasoning_reopened: truncate     # raw_reasoning only: a reply that reopens reasoning after its answer is cut
-      #                                   # there and logged; truncate sends the cut text, rerun regenerates once (main turn only)
+      #                                   # there and logged; truncate sends the cut text, rerun regenerates once (foreground turn only)
     # embedding:                         # optional: embedding model for memory retrieval
     #   provider: embedding              # the provider declared above
     #   kind: embedding                  # REQUIRED for an embedding profile; an omitted kind means chat
@@ -51,7 +51,7 @@ llm:
     #     reasoning_budget_tokens: 2048  # a fork's think budget now lives in its profile
     #     # reasoning_effort: null       # example: delete a key main sets
   # defaults:                          # optional: each kind's default profile
-  #   chat: main                       # fallback when omitted (main turns and unmapped chat stages)
+  #   chat: main                       # fallback when omitted (foreground turns and unmapped chat stages)
   #   embedding: embedding             # when set, the profile must exist; omitted, llm.profiles.embedding is used if defined
   #   provider: main                   # the provider a profile without one uses (fallback: the provider named main)
   # stages:                            # optional: stage -> profile (default: the kind's default)
@@ -239,7 +239,7 @@ agent:
 #   web_max_response_bytes: 50000   # max bytes of HTTP response body
 #   max_file_read_bytes: 1048576    # max file size for unranged read_file (1 MB)
 #   read_file_window_fraction: 0.08 # share of a channel's max_context_tokens one read_file page may take
-#   max_agent_depth: 2              # how deep background agents may nest: a main turn may
+#   max_agent_depth: 2              # how deep background agents may nest: a foreground turn may
 #                                   # spawn one level, and that level one more; a third is refused
 #   disabled: []                    # tool names to drop entirely, e.g. [shell, write_file]
 #                                   # or [set_settings]; shell and task_pipeline go

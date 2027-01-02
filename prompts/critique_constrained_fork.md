@@ -3,7 +3,7 @@
 The documented copy of `DEFAULT_FORK_PROMPTS["constrained"]` in
 `packages/corvidae-cognition/corvidae_cognition/critique.py`. With `agent.forks.enabled` (and `critique` in
 `agent.forks.stages`), the lens runs as a fork of the live window instead
-of a separate critic call: the main turn's render of the whole window,
+of a separate critic call: the foreground turn's render of the whole window,
 followed by this text as a `user` turn (GitHub issue #51). It runs on
 the `critique` stage's profile with the objections `response_format` and `tool_choice: "none"`.
 

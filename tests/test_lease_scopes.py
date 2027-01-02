@@ -481,8 +481,8 @@ async def test_pre_363_usage_log_gains_lease_key_on_start(tmp_path) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_main_turn_is_keyed_by_channel(stack: Stack, caplog: pytest.LogCaptureFixture) -> None:
-    """AC8: the main turn's call carries the channel id."""
+async def test_foreground_turn_is_keyed_by_channel(stack: Stack, caplog: pytest.LogCaptureFixture) -> None:
+    """AC8: the foreground turn's call carries the channel id."""
     caplog.set_level(logging.WARNING)
 
     await stack.plugin._process_queue_item(user_item(stack, "hello"))

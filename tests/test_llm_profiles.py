@@ -180,7 +180,7 @@ def test_block_without_kind_resolves_as_chat():
 # ---------------------------------------------------------------------------
 
 
-def test_defaults_chat_names_the_main_turn_profile_without_main():
+def test_defaults_chat_names_the_foreground_turn_profile_without_main():
     """R5 (parse): defaults.chat picks the chat default; no main is needed."""
     from corvidae.llm_plugin import parse_llm_config
 
@@ -191,7 +191,7 @@ def test_defaults_chat_names_the_main_turn_profile_without_main():
 
 
 async def test_daemon_boots_with_defaults_chat_and_no_main_profile(monkeypatch):
-    """R5: the plugin starts without llm.main and main turns go to the
+    """R5: the plugin starts without llm.main and foreground turns go to the
     profile defaults.chat names."""
     llm = {
         "providers": {"main": {"base_url": "http://foo.test/v1"}},
@@ -208,9 +208,9 @@ async def test_daemon_boots_with_defaults_chat_and_no_main_profile(monkeypatch):
     assert posts[-1]["json"]["model"] == "foo-m"
 
 
-async def test_agent_main_turn_client_is_the_default_chat_profile(monkeypatch):
+async def test_agent_foreground_turn_client_is_the_default_chat_profile(monkeypatch):
     """R5: with defaults.chat naming a profile and no llm.main, the Agent
-    borrows that profile's client for main turns."""
+    borrows that profile's client for foreground turns."""
     from corvidae.agent import Agent
     from corvidae.channel import ChannelRegistry
     from corvidae.hooks import create_plugin_manager
@@ -419,7 +419,7 @@ async def test_windowless_call_goes_to_the_mapped_profile(monkeypatch, stage):
 
     assert posts[0]["url"] == "http://forks.test/v1/chat/completions"
     assert posts[0]["json"]["model"] == "forks-m"
-    # A main turn is unchanged.
+    # A foreground turn is unchanged.
     assert posts[1]["url"] == "http://main.test/v1/chat/completions"
     assert posts[1]["json"]["model"] == "main-m"
 
