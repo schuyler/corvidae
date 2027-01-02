@@ -878,11 +878,16 @@ class TransportPlugin(CorvidaePlugin):
             transport's channels (#1162), unless the operator sets the
             channel another; never below ``agent.check_allowance_min``.
             None declares nothing, so the channels get the minimum.
+        latency_class: The ``llm.latency_classes`` name this transport's
+            channels default to (#365), unless the operator sets the channel
+            another. None, or a name the operator has not defined, declares
+            nothing, so ``agent.latency_class`` applies.
     """
 
     transport: ClassVar[str]
     conversational: ClassVar[bool] = False
     check_allowance: ClassVar[float | None] = None
+    latency_class: ClassVar[str | None] = None
     depends_on: frozenset[str] = frozenset({"registry"})
 
     def owns(self, channel: Channel) -> bool:
@@ -947,6 +952,8 @@ class TransportFacts:
     conversational: bool
     #: ``TransportPlugin.check_allowance``: the transport's default, or None.
     check_allowance: float | None
+    #: ``TransportPlugin.latency_class``: the transport's default, or None.
+    latency_class: str | None
 
 
 def owning_transport(pm, channel: Channel) -> TransportFacts | None:
@@ -961,7 +968,8 @@ def owning_transport(pm, channel: Channel) -> TransportFacts | None:
     for plugin in pm.get_plugins():
         if isinstance(plugin, TransportPlugin) and plugin.owns(channel):
             return TransportFacts(
-                plugin.transport, bool(plugin.conversational), plugin.check_allowance
+                plugin.transport, bool(plugin.conversational),
+                plugin.check_allowance, plugin.latency_class,
             )
     return None
 

@@ -12,11 +12,12 @@ from corvidae.hooks import TransportFacts, TransportPlugin, create_plugin_manage
 
 
 class _ChatTransport(TransportPlugin):
-    """A conversational transport with a declared check allowance."""
+    """A conversational transport with a declared check allowance and latency class."""
 
     transport = "chat"
     conversational = True
     check_allowance = 7.5
+    latency_class = "interactive"
 
 
 class _PlainTransport(TransportPlugin):
@@ -40,8 +41,8 @@ def test_facts_of_the_owning_transport():
     pm, registry = _env()
     chat = registry.get_or_create("chat", "room", config=ChannelConfig())
     plain = registry.get_or_create("plain", "room", config=ChannelConfig())
-    assert owning_transport(pm, chat) == TransportFacts("chat", True, 7.5)
-    assert owning_transport(pm, plain) == TransportFacts("plain", False, None)
+    assert owning_transport(pm, chat) == TransportFacts("chat", True, 7.5, "interactive")
+    assert owning_transport(pm, plain) == TransportFacts("plain", False, None, None)
 
 
 def test_none_for_a_channel_no_transport_owns():

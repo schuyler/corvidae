@@ -93,6 +93,7 @@ class WhatsAppPlugin(TransportPlugin):
     """
 
     transport = "whatsapp"
+    latency_class = "conversational"
     conversational = True
 
     def __init__(self) -> None:
