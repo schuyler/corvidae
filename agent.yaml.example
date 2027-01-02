@@ -10,7 +10,7 @@
 # (compaction, consolidation, rubric, appraisal, critique, subagent) to the
 # default chat profile, the embedding stage to the default embedding profile
 # (llm.profiles.embedding unless llm.defaults.embedding names another), if
-# there is one. latency_classes: names latency bounds for channels. Only a
+# there is one. latency_classes: names latency bounds for channels and plugins' queues. Only a
 # default chat profile is required. llm: is read at startup and a change needs
 # a restart, except latency_classes, which reloads live.
 llm:
@@ -58,8 +58,10 @@ llm:
   #   compaction: forks                # stages: compaction, subagent, fork_self, consolidation,
   #   consolidation: forks             # rubric, appraisal, critique (chat); embedding (embedding)
   # latency_classes:                  # optional: class -> seconds a channel's call may wait for a head before it
-  #   interactive: 10                 # goes ahead of the queue; matters only with heads set; none ship
-  #   conversational: 60              # web, acp, cli declare interactive; chat transports conversational
+  #   interactive: 5                  # goes ahead of the queue; matters only with heads set. These three ship
+  #   conversational: 60              # with these bounds (web, acp, cli declare interactive; chat transports
+  #   background: 600                 # conversational; subagent and consolidation runs name background);
+  #   slow: 300                       # what is written here is merged over them, by name
 
 # Daemon settings (optional)
 daemon:

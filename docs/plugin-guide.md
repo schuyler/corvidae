@@ -686,7 +686,7 @@ subagent runs (`subagent:<task_id>`).
 A queue that is no channel has no latency bound unless its scope names a
 class: `lease_scope(key, latency_class="background")`. The name is looked up
 in `llm.latency_classes` each time a head comes free, and an undefined name
-means no bound. Name one when your work must not wait indefinitely behind
+means no bound; `background` ships at 600 seconds. Name one when your work must not wait indefinitely behind
 channels (#365). A channel's own key ignores it: a channel's class comes from
 config. See [configuration.md](configuration.md#latency-classes).
 
@@ -1995,7 +1995,7 @@ class MyTransport(TransportPlugin):
 
 `conversational` is a plain fact about the transport, default `False`. Plugins that tailor the system prompt to chats read it: with the `silence` plugin loaded, a conversational transport's channels get the silence instruction, and a transport left at `False`, third-party ones included, never does. IRC, Discord, Signal, WhatsApp and Zulip set it; ACP, web and the CLI don't.
 
-`latency_class`, default `None`, names the latency class your channels get when no `channels` entry sets one (#365). The bundled transports declare `interactive` where a person waits for each reply (ACP, web and the CLI) and `conversational` for a chat (IRC, Signal, Discord, Zulip, WhatsApp). It is a name only; the operator gives it a bound in `llm.latency_classes`, and until then your channels get `agent.latency_class`. See [configuration.md](configuration.md#latency-classes).
+`latency_class`, default `None`, names the latency class your channels get when no `channels` entry sets one (#365). The bundled transports declare `interactive` where a person waits for each reply (ACP, web and the CLI) and `conversational` for a chat (IRC, Signal, Discord, Zulip, WhatsApp). Those two names ship with bounds (5 and 60 seconds). A name of your own is a name only: the operator gives it a bound in `llm.latency_classes`, and until then your channels get `agent.latency_class`. See [configuration.md](configuration.md#latency-classes).
 
 The filter is `owns(channel)`, which by default is `channel.matches_transport(self.transport)`. Override it to narrow it: `WebPlugin` also requires that it is enabled. Widening is reserved for one case, the CLI's `attach()` (#1059), which claims a channel no other transport owns and refuses one that another does — anything else that widens gives one channel two owners, and the extras that read this filter (`silence`'s conversational test, `outbound-cap`'s transport check) then treat it as whichever owner they happen to see first. Inbound hooks are not filtered for you; open each inbound hookimpl with `if not self.owns(channel): return`.
 
@@ -2640,7 +2640,7 @@ with async `request`/`response` methods, defined in `llm_plugin.py`.
 `llm:` holds **providers** (an endpoint plus its credentials and capacity),
 **profiles** (a model and request parameters on one provider, each built into
 its own client), `defaults`, `stages` and `latency_classes` (bounds for
-channels' waiting calls). A plugin that calls a model owns one
+waiting calls). A plugin that calls a model owns one
 or more **stages** and names them in `register_llm_stages`:
 
 ```python

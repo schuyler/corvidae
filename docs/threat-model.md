@@ -1126,10 +1126,11 @@ A channel's class comes from a `channels` entry, its transport or
 `set_settings` cannot set it, and the lookup reads no runtime override. A channel with a tight class goes ahead of other channels'
 waiting work once it is overdue, so on a channel with untrusted participants
 whoever can flood it can delay the others; leave such a channel on a loose
-class or `none`. A transport declares a class for its channels, which takes
-effect as soon as the operator defines that name, so defining
-`conversational` bounds every IRC, Signal, Discord, Zulip and WhatsApp channel
-that no entry overrides. On a
+class or `none`. A transport declares a class for its channels, and the
+bundled transports' two classes ship with bounds, so by default every IRC,
+Signal, Discord, Zulip and WhatsApp channel that no entry overrides is
+`conversational` (60 seconds) and every web, ACP and CLI channel
+`interactive` (5 seconds). On a
 channel that still has `write_file` or `shell`, the agent can already get
 around all of them by rewriting `agent.yaml` or a system-prompt file
 (finding 4), unless the files are read-only to the daemon.
@@ -1386,9 +1387,9 @@ future improvement (#296). `usage_log` records every call, and rate limits
 are met only by retrying (PRD §3.6.2). Latency classes (PRD §3.13.5) put a
 queue past its bound ahead of a flooded channel's waiting work when a head
 comes free, at a call boundary; subagent runs and consolidation runs name the
-`background` class and are bounded once the operator defines it, and other
+`background` class, which ships at 600 seconds, and other
 work that is no channel has no bound. Latency classes don't bound the flooded
-channel's total. With `background` defined, every subagent the agent starts
+channel's total. Every subagent the agent starts
 is a queue that goes ahead of the FIFO once it has waited that long, so an
 injection that starts many subagents can delay channels that are not yet past
 their own bounds; `daemon.max_task_workers` bounds how many run at once.

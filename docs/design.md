@@ -691,7 +691,10 @@ entries from most specific, `owning_transport(pm, channel).latency_class` if
 it looks the name up in `llm.latency_classes`. `none`, or a name not defined
 there, is no bound. A transport's declared name that is not defined is skipped
 and logged at INFO once per transport and class, the first time it is
-resolved, if any class is defined. A
+resolved. `llm.latency_classes` here is the parsed value: the operator's
+classes merged over `SHIPPED_LATENCY_CLASSES` (`interactive` 5 s,
+`conversational` 60 s, `background` 600 s), so the names the bundled
+transports and plugins use are always defined. A
 reload that removes an exact channel entry together with the class it named
 leaves the registered channel naming an undefined class: it has no bound, and
 nothing is logged for it. The keys are in

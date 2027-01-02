@@ -1742,7 +1742,7 @@ requirements until decided.
    declare the class its channels default to (someone typing into a web
    UI expects an immediate reply; someone texting doesn't), and the
    operator can assign a channel another class or none. The operator
-   config defines which classes exist and what each one's bound is.
+   config sets each class's bound and can define more classes.
    A channel also has a check allowance: how long a check may delay a
    reply before it is sent (§3.7 Output gate 7) or a tool call before it
    runs (§3.5.12), and how long contributions may delay composing a turn

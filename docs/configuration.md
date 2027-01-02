@@ -80,7 +80,7 @@ A misspelled `disabled` entry is not an error: it disables nothing, the daemon s
 - `llm.profiles.<name>` is a **profile**: what to ask a provider for. It holds the `model`, the `kind`, `extra_body` and the other request parameters, and is built into its own client. A profile uses the provider named by its `provider:` key, else `llm.defaults.provider`, else the provider named `main`.
 - `llm.defaults` names the default profile of each kind, and the default provider.
 - `llm.stages` maps a stage to a profile.
-- `llm.latency_classes` names latency bounds for channels. See [Latency classes](#latency-classes).
+- `llm.latency_classes` names latency bounds for channels and for plugins' own queues. See [Latency classes](#latency-classes).
 
 Each model-calling stage is registered by the plugin that owns it, with a kind (`chat` or `embedding`). A stage sends to the profile `llm.stages` maps it to; a stage the map doesn't name uses its kind's default profile, `llm.profiles.main` for chat and `llm.profiles.embedding` for embedding unless `llm.defaults` says otherwise. Foreground turns use the default chat profile unless their channel names one (`channels.<id>.profile`). There are no fallback chains. Only a default chat profile is required.
 
@@ -202,8 +202,8 @@ A latency class is a named bound, in seconds, on how long a queue's call may wai
 ```yaml
 llm:
   latency_classes:            # class name -> bound in seconds
-    interactive: 10
-    conversational: 60
+    interactive: 10           # replaces the shipped 5
+    slow: 300                 # added beside the three shipped classes
 agent:
   latency_class: conversational
 channels:
@@ -213,11 +213,11 @@ channels:
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `llm.latency_classes` | mapping of class name to number (seconds) | `{}` | The classes a channel can be assigned to and a plugin's own queue can name. Each name is a string other than `none`; each bound is a number above zero. Anything else fails startup as `Config error` and refuses a reload; the message names the key, with the rejected name or bound, or the type given when `latency_classes` is not a mapping. |
+| `llm.latency_classes` | mapping of class name to number (seconds) | `interactive: 5`, `conversational: 60`, `background: 600` | The classes a channel can be assigned to and a plugin's own queue can name. The classes written here are merged over the shipped three, name by name: a class with a shipped name replaces that bound, and any other name is added beside them. Each name is a string other than `none`; each bound is a number above zero. Anything else fails startup as `Config error` and refuses a reload; the message names the key, with the rejected name or bound, or the type given when `latency_classes` is not a mapping. |
 | `channels.<id>.latency_class` | string | the transport's class, else `agent.latency_class` | This channel's class, or `none`. A YAML `null` means unset and falls through to the next source; only the string `none` opts out. Works on exact and [transport-wide entries](#transport-wide-entries). |
 | `agent.latency_class` | string | unset | The class of every channel that gets none from a `channels` entry or its transport, or `none`. It also applies to channels no transport owns, such as the heartbeat's `internal:heartbeat`; `channels.internal:heartbeat.latency_class: none` opts that channel out. |
 
-A bound matters only on a provider that declares [`heads`](#provider-keys-llmprovidersname). When a head comes free, a waiting channel that has waited at least its bound is granted it ahead of the FIFO; among several, the one furthest past its bound goes first. With none past its bound, heads go first come, first served, and a waiting channel with a bound it has not yet passed keeps its FIFO place. A fork runs under its channel's lease key, so it has the channel's bound. Work whose lease key is no channel takes the class its plugin names for it: a subagent run and a memory consolidation run name `background`. Such work has no bound until `llm.latency_classes` defines that class, and a `channels` entry or `agent.latency_class` cannot change it.
+A bound matters only on a provider that declares [`heads`](#provider-keys-llmprovidersname). When a head comes free, a waiting channel that has waited at least its bound is granted it ahead of the FIFO; among several, the one furthest past its bound goes first. With none past its bound, heads go first come, first served, and a waiting channel with a bound it has not yet passed keeps its FIFO place. A fork runs under its channel's lease key, so it has the channel's bound. Work whose lease key is no channel takes the class its plugin names for it: a subagent run and a memory consolidation run name `background`. `background` ships at 600 seconds; define a class of that name to change it. A `channels` entry or `agent.latency_class` cannot change such work's class.
 
 A bound is not a maximum wait. A call in flight is never cut, so an overdue channel gets a head at a call boundary, and it may wait there behind channels further past their own bounds.
 
@@ -235,9 +235,9 @@ A channel's class is the first of these that is set:
 | Web, ACP, CLI | `interactive` |
 | IRC, Signal, Discord, Zulip, WhatsApp | `conversational` |
 
-A transport declares a name only, and corvidae ships no classes. A declared name that `llm.latency_classes` does not define is skipped, so the channel gets `agent.latency_class`, and no bound if that is unset. When at least one class is defined, that case is logged at INFO, naming the transport, the class and the key to add, once per transport and class: the first time a waiting call from one of that transport's channels is considered for a head, on a provider with `heads`. With no classes defined, no channel has a bound and heads are granted first come, first served.
+Both declared classes ship with a bound, `interactive` 5 seconds and `conversational` 60, so with no `llm.latency_classes` every channel of a bundled transport has one. A third class, `background`, ships at 600 seconds for subagent and consolidation runs. To change a shipped bound, define a class of that name; a shipped class cannot be removed, so to leave a channel or a whole transport unbounded, set `latency_class: none` on its entry or its [transport-wide entry](#transport-wide-entries). A transport that is not bundled may declare a name that is not defined. That name is skipped, so the channel gets `agent.latency_class`, and no bound if that is unset. It is logged at INFO, naming the transport, the class and the key to add, once per transport and class: the first time a waiting call from one of that transport's channels is considered for a head, on a provider with `heads`.
 
-A `latency_class` in a `channels` entry or in `agent` that names an undefined class (with no classes defined, anything but `none`) fails startup and refuses a reload. The message names the key, the value and the defined classes.
+A `latency_class` in a `channels` entry or in `agent` that names an undefined class fails startup and refuses a reload. The message names the key, the value and the defined classes.
 
 A reload applies a changed bound, a changed `latency_class` on an exact or transport-wide entry, and a changed `agent.latency_class` at the next grant, with no restart. A change to `llm.latency_classes` or `agent.latency_class` logs no restart-only warning; for a changed `latency_class` under `channels`, the config watcher still logs its restart-only line although the class applies at the next grant (#1534). Removing a whole exact entry is the exception: a registered channel keeps the class it had until restart, and has no bound if that class was removed too. The class is set by config only: `set_settings` cannot change it.
 
