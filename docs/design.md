@@ -674,7 +674,7 @@ in-flight count of every waiting call of the key at once, so the head can't
 be taken back before they resume; a call cancelled after its grant gives its
 reservation back.
 
-**Latency bounds (#365).** `LeaseManager` is built with a `bound_for(key)`
+**Latency bounds (#365).** `LeaseManager` is built with a `bound_for(key, attribution)`
 callable, `LLMPlugin.latency_bound`, and calls it at each grant decision,
 never caching the answer, so a reload is seen without rebuilding the table. A
 waiter is overdue when its key has a bound and it has waited at least that

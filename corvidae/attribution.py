@@ -17,6 +17,8 @@ and metadata):
     lease_key: str — the queue this work would lease a head for (#363); see
         lease_scope. Absent on a chat call, LLMClient.chat runs it under the
         synthetic key 'unleased:<stage>' (#986); an embedding call needs none.
+    latency_class: str — the llm.latency_classes name lease_scope was given
+        for this key (#365); absent when the scope named none.
 
 Propagation rule: contextvars snapshot at ``asyncio.create_task`` time.
 A task created before ``set_attribution`` was called never sees the

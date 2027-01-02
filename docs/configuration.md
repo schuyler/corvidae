@@ -121,7 +121,7 @@ A provider key written on a profile, a profile key written on a provider, a key 
 |-----|------|---------|-------------|
 | `llm.providers.<name>.base_url` | string | — | Base URL for an OpenAI-compatible endpoint (Chat Completions, or `/embeddings` for an embedding profile). Required in every provider. The `main` provider is required only when a profile resolves to it. |
 | `llm.providers.<name>.api_key` | string | `null` | API key for authentication, sent as `Authorization: Bearer <key>`. Omit if the backend does not require one. Either a literal key or a quoted `"${VAR}"` reference to an environment variable (see below). Give the bare key: a value such as `Bearer ${X}` would send "Bearer Bearer ...". |
-| `llm.providers.<name>.heads` | integer | unbounded | The warm context heads the operator declares for this server: on llama-server, its slots plus the prefixes `--cache-ram` holds (PRD §3.13.2). A positive integer; zero, a negative number, a float, a boolean or a string fails startup. Omitted means unbounded: every call goes out at once and the server's own queue orders them, as before. With `heads` set, each keyed chat call (one inside a `lease_scope`, which every built-in caller opens) waits until its queue (a channel, a subagent run, a plugin's upkeep) holds one of the provider's heads; a queue keeps its head across calls while no other queue waits and gives it up at its next call boundary when one does, first come, first served except for a channel past its [latency bound](#latency-classes) (PRD §3.13.3–5). Set `timeout` on a provider with `heads`: a call that never returns holds its head, and every other queue waits behind it. A `heads` on a provider used only by embedding profiles logs a warning at startup, because embedding calls take no lease. |
+| `llm.providers.<name>.heads` | integer | unbounded | The warm context heads the operator declares for this server: on llama-server, its slots plus the prefixes `--cache-ram` holds (PRD §3.13.2). A positive integer; zero, a negative number, a float, a boolean or a string fails startup. Omitted means unbounded: every call goes out at once and the server's own queue orders them, as before. With `heads` set, each keyed chat call (one inside a `lease_scope`, which every built-in caller opens) waits until its queue (a channel, a subagent run, a plugin's upkeep) holds one of the provider's heads; a queue keeps its head across calls while no other queue waits and gives it up at its next call boundary when one does, first come, first served except for a queue past its [latency bound](#latency-classes) (PRD §3.13.3–5). Set `timeout` on a provider with `heads`: a call that never returns holds its head, and every other queue waits behind it. A `heads` on a provider used only by embedding profiles logs a warning at startup, because embedding calls take no lease. |
 | `llm.providers.<name>.max_retries` | integer | `3` | Maximum retry attempts on transient HTTP errors (429, 500, 502, 503, 504) and connection failures. Set to 0 to disable retries. After they run out, the turn sends the error reply and then retries itself (5 s doubling to 60 s) until the backend answers. |
 | `llm.providers.<name>.retry_base_delay` | float | `2.0` | Base delay in seconds for exponential backoff between retry attempts. |
 | `llm.providers.<name>.retry_max_delay` | float | `60.0` | Maximum delay cap in seconds for exponential backoff. |
@@ -197,7 +197,7 @@ Keeping a fork's cached prefix is the operator's job. A stage mapped to another 
 
 ### Latency classes
 
-A latency class is a named bound, in seconds, on how long a channel's call may wait for a context head before it goes ahead of the queue (#365):
+A latency class is a named bound, in seconds, on how long a queue's call may wait for a context head before it goes ahead of the queue (#365):
 
 ```yaml
 llm:
@@ -213,7 +213,7 @@ channels:
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `llm.latency_classes` | mapping of class name to number (seconds) | `{}` | The classes a channel can be assigned to. Each name is a string other than `none`; each bound is a number above zero. Anything else fails startup as `Config error` and refuses a reload; the message names the key, with the rejected name or bound, or the type given when `latency_classes` is not a mapping. |
+| `llm.latency_classes` | mapping of class name to number (seconds) | `{}` | The classes a channel can be assigned to and a plugin's own queue can name. Each name is a string other than `none`; each bound is a number above zero. Anything else fails startup as `Config error` and refuses a reload; the message names the key, with the rejected name or bound, or the type given when `latency_classes` is not a mapping. |
 | `channels.<id>.latency_class` | string | the transport's class, else `agent.latency_class` | This channel's class, or `none`. A YAML `null` means unset and falls through to the next source; only the string `none` opts out. Works on exact and [transport-wide entries](#transport-wide-entries). |
 | `agent.latency_class` | string | unset | The class of every channel that gets none from a `channels` entry or its transport, or `none`. It also applies to channels no transport owns, such as the heartbeat's `internal:heartbeat`; `channels.internal:heartbeat.latency_class: none` opts that channel out. |
 

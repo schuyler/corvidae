@@ -664,7 +664,7 @@ turn, so a tool body sees the asking turn's attribution.
 #### Lease scopes
 
 Every model call belongs to a queue, and the attribution field `lease_key`
-names it. `corvidae.attribution.lease_scope(key=None)` is a context
+names it. `corvidae.attribution.lease_scope(key=None, latency_class=None)` is a context
 manager that sets it:
 
 ```python
