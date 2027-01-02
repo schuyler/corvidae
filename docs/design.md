@@ -3234,8 +3234,7 @@ option for lookups that outgrow a full re-scan).
   apply on restart`. Everything under `llm:` but `latency_classes` is
   restart-only, `llm.providers.main` included. Live reload would need a rollback path, an ordering against the
   Agent re-borrowing its client, and an encoder re-check for embeddings, and
-  nothing asked for it. PRD §3.6.1 says a change to a base profile reaches
-  its derived ones on reload too; that gap is #465.
+  nothing asked for it.
 
 `Runtime.start` (step 7) and `ConfigWatcher` (step 3) both run
 `parse_llm_config`, so a malformed `llm:` section exits at startup with the

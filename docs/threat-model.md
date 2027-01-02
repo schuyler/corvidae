@@ -2079,7 +2079,7 @@ What it does not bound:
 
 - **Tool calls in one response.** `max_turns` and `tools.max_agent_depth`
   bound a response today; a per-response cap is not built.
-- **Hop loops** between channels (notes that provoke notes): phase 3, TRD §9.3.
+- **Hop loops** between channels (notes that provoke notes): phase 3, TRD §9.
   A note is counted as waiting work only while it waits.
 - **Inbound across channels.** The cap is per channel; many channels can each
   hold their share, so the total of waiting messages is bounded only by the
