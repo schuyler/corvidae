@@ -813,8 +813,9 @@ class LLMPlugin(CorvidaePlugin):
         ahead of the FIFO; None for no bound.
 
         The class is the channel's own, else its most specific transport-wide
-        entry's, else its transport's, else ``agent.latency_class``. A key that
-        is no registered channel's id has no bound.
+        entry's, else its transport's if that class is defined, else
+        ``agent.latency_class``. A key that is no registered channel's id has
+        no bound.
         """
         if not self._latency_classes:
             return None
@@ -832,8 +833,10 @@ class LLMPlugin(CorvidaePlugin):
         if name is None:
             facts = owning_transport(self.pm, channel)
             if facts is not None and facts.latency_class is not None:
-                name = facts.latency_class
-                self._report_undefined_class(facts.transport, name)
+                if facts.latency_class in self._latency_classes:
+                    name = facts.latency_class
+                else:
+                    self._report_undefined_class(facts.transport, facts.latency_class)
         if name is None:
             name = registry.agent_defaults.get("latency_class")
         if name is None or name == "none":
@@ -842,12 +845,12 @@ class LLMPlugin(CorvidaePlugin):
 
     def _report_undefined_class(self, transport: str, name: str) -> None:
         """Log, once, a transport's declared class that the operator lacks."""
-        if name in self._latency_classes or (transport, name) in self._undefined_classes:
+        if (transport, name) in self._undefined_classes:
             return
         self._undefined_classes.add((transport, name))
         logger.info(
             "transport %s declares latency class %r, which is not defined, so its "
-            "channels have no latency bound from it; to bound them, add "
+            "channels fall through to agent.latency_class; to give them their own bound, add "
             "llm.latency_classes.%s to agent.yaml",
             transport, name, name,
         )

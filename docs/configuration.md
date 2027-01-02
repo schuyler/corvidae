@@ -225,7 +225,7 @@ A channel's class is the first of these that is set:
 
 1. its exact entry's `latency_class`;
 2. the matching transport-wide entries', most specific first;
-3. the class its transport declares;
+3. the class its transport declares, if `llm.latency_classes` defines it;
 4. `agent.latency_class`.
 
 `none` at any of these means no bound and stops the search: it is how to opt a channel out of a transport's class or the agent default. `none` cannot be a class name.
@@ -235,7 +235,7 @@ A channel's class is the first of these that is set:
 | Web, ACP, CLI | `interactive` |
 | IRC, Signal, Discord, Zulip, WhatsApp | `conversational` |
 
-A transport declares a name only, and corvidae ships no classes. A declared name that `llm.latency_classes` does not define gives the channel no bound; it does not fall through to `agent.latency_class`. When at least one class is defined, that case is logged at INFO, naming the transport, the class and the key to add, once per transport and class: the first time a waiting call from one of that transport's channels is considered for a head, on a provider with `heads`. With no classes defined, no channel has a bound and heads are granted first come, first served.
+A transport declares a name only, and corvidae ships no classes. A declared name that `llm.latency_classes` does not define is skipped, so the channel gets `agent.latency_class`, and no bound if that is unset. When at least one class is defined, that case is logged at INFO, naming the transport, the class and the key to add, once per transport and class: the first time a waiting call from one of that transport's channels is considered for a head, on a provider with `heads`. With no classes defined, no channel has a bound and heads are granted first come, first served.
 
 A `latency_class` in a `channels` entry or in `agent` that names an undefined class (with no classes defined, anything but `none`) fails startup and refuses a reload. The message names the key, the value and the defined classes.
 

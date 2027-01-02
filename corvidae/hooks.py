@@ -880,8 +880,8 @@ class TransportPlugin(CorvidaePlugin):
             None declares nothing, so the channels get the minimum.
         latency_class: The ``llm.latency_classes`` name this transport's
             channels default to (#365), unless the operator sets the channel
-            another. A name the operator has not defined gives no bound.
-            None declares nothing, so ``agent.latency_class`` applies.
+            another. None, or a name the operator has not defined, declares
+            nothing, so ``agent.latency_class`` applies.
     """
 
     transport: ClassVar[str]

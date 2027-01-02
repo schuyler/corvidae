@@ -680,11 +680,12 @@ the first eligible waiter. There is no timer: a head changes hands only at a
 call boundary, which re-runs `_settle`. `latency_bound(key)` returns None for
 a key that is no registered channel. For a channel it takes the first class
 name set in: the exact entry (`ChannelConfig.latency_class`), its wide
-entries from most specific, `owning_transport(pm, channel).latency_class`, and
-`agent_defaults["latency_class"]`; then it looks the name up in
-`llm.latency_classes`. `none`, or a name not defined there, is no bound. A
-transport's declared name that is not defined is logged at INFO once per
-transport and class, the first time it is resolved, if any class is defined. A
+entries from most specific, `owning_transport(pm, channel).latency_class` if
+`llm.latency_classes` defines it, and `agent_defaults["latency_class"]`; then
+it looks the name up in `llm.latency_classes`. `none`, or a name not defined
+there, is no bound. A transport's declared name that is not defined is skipped
+and logged at INFO once per transport and class, the first time it is
+resolved, if any class is defined. A
 reload that removes an exact channel entry together with the class it named
 leaves the registered channel naming an undefined class: it has no bound, and
 nothing is logged for it. The keys are in

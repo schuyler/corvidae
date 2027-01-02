@@ -867,10 +867,10 @@ async def test_latency_bound_takes_the_most_specific_class(monkeypatch, key, bou
         assert env.plugin.latency_bound(key) == bound
 
 
-async def test_undefined_transport_class_gives_no_bound_and_is_logged(monkeypatch, caplog):
+async def test_undefined_transport_class_falls_through_and_is_logged(monkeypatch, caplog):
     async with _latency_env(monkeypatch) as env:
         with caplog.at_level(logging.INFO, logger="corvidae.llm_plugin"):
-            assert env.plugin.latency_bound("pigeon:x") is None
+            assert env.plugin.latency_bound("pigeon:x") == 4.0
 
     assert any(
         r.levelno == logging.INFO
