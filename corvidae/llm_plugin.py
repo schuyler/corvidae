@@ -35,7 +35,8 @@ Config:
         compaction: forks
       latency_classes:  # optional: class name -> seconds waiting work may wait
         interactive: 2  # before it goes ahead of the lease FIFO (#365); merged
-                        # over the shipped interactive: 5, conversational: 60
+                        # over the shipped interactive: 5, conversational: 60,
+                        # background: 600
 
 A stage resolves to the profile llm.stages names for it, else to its kind's
 default profile. Each resolved profile carries its provider's keys (except
@@ -55,7 +56,7 @@ from dataclasses import dataclass, replace
 import aiohttp
 
 from corvidae import lease
-from corvidae.attribution import get_attribution
+from corvidae.attribution import LATENCY_CLASS_FIELD, get_attribution
 from corvidae.envref import EnvRefError, expand_env_refs
 from corvidae.hooks import (
     CorvidaePlugin,
@@ -345,8 +346,11 @@ def _resolve_profile(name: str, blocks: dict[str, dict]) -> dict:
     return resolved
 
 
-# The classes the bundled transports declare.
-SHIPPED_LATENCY_CLASSES: dict[str, float] = {"interactive": 5, "conversational": 60}
+# The classes the bundled transports declare, and the one subagent and
+# consolidation runs name.
+SHIPPED_LATENCY_CLASSES: dict[str, float] = {
+    "interactive": 5, "conversational": 60, "background": 600,
+}
 
 
 def _latency_classes(section: Mapping) -> dict[str, float]:
@@ -815,19 +819,21 @@ class LLMPlugin(CorvidaePlugin):
                 self._clients[profile].leases = manager.provider(cfg["provider"])
         self.leases = manager
 
-    def latency_bound(self, key: str) -> float | None:
+    def latency_bound(self, key: str, attribution: dict) -> float | None:
         """Seconds the lease key's waiting work may wait before it goes
         ahead of the FIFO; None for no bound.
 
-        The class is the channel's own, else its most specific transport-wide
+        A channel's class is its own, else its most specific transport-wide
         entry's, else its transport's if that class is defined, else
         ``agent.latency_class``. A key that is no registered channel's id has
-        no bound.
+        the class its lease scope named, carried in the waiting call's
+        ``attribution``, and no bound when the scope named none or the class
+        is not defined.
         """
         registry = self.pm.get_plugin("registry")
         channel = registry.get(key)
         if channel is None:
-            return None
+            return self._latency_classes.get(attribution.get(LATENCY_CLASS_FIELD))
         name = channel.config.latency_class
         if name is None:
             # Wide entries are ordered least specific first.

@@ -22,6 +22,7 @@ Design assumptions (from plans/mcp-client-plugin.md):
 """
 
 import asyncio
+import functools
 import logging
 from contextlib import suppress
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -39,6 +40,30 @@ from corvidae.mcp_client import (
     _McpServerState,
     _ServerOwner,
 )
+
+
+@pytest.fixture(autouse=True)
+async def _stop_started_plugins(monkeypatch):
+    """Call on_stop on every plugin the test started.
+
+    An owner task cancelled by the event loop's close, rather than by on_stop,
+    takes the cancel for a dead transport and starts a retry task. Nothing
+    cancels that one, and asyncio reports it whenever it is collected, in
+    whichever test is running then (#1497).
+    """
+    started: list[McpClientPlugin] = []
+    real_on_start = McpClientPlugin.on_start
+
+    @functools.wraps(real_on_start)
+    async def recording_on_start(self, config):
+        started.append(self)
+        await real_on_start(self, config)
+
+    monkeypatch.setattr(McpClientPlugin, "on_start", recording_on_start)
+    yield
+    for plugin in started:
+        await plugin.on_stop()
+
 
 # ---------------------------------------------------------------------------
 # Helpers for building mock MCP objects
@@ -1298,6 +1323,14 @@ def _owner_tasks() -> list[asyncio.Task]:
     ]
 
 
+async def _wait_for_pings(session, count: int) -> None:
+    """Wait up to 5 s for ``count`` pings; the caller asserts they came."""
+    with suppress(TimeoutError):
+        async with asyncio.timeout(5):
+            while session.send_ping.await_count < count:
+                await asyncio.sleep(0.01)
+
+
 async def _park_retry_loop(_plugin) -> None:
     """A retry loop that never reconnects, so a requeued entry stays queued."""
     await asyncio.sleep(3600)
@@ -1352,7 +1385,7 @@ class TestLiveness:
         try:
             session = plugin._servers[0].session
             session.send_ping = AsyncMock(return_value=None)
-            await asyncio.sleep(0.12)
+            await _wait_for_pings(session, 2)
             assert [s.name for s in plugin._servers] == ["a"]
             assert "a" in plugin._owners
             assert plugin._pending_servers == {}
@@ -1381,7 +1414,7 @@ class TestLiveness:
             session.send_ping = AsyncMock(
                 side_effect=MCPError(-32601, "Method not found")
             )
-            await asyncio.sleep(0.12)
+            await _wait_for_pings(session, 2)
             assert [s.name for s in plugin._servers] == ["a"]
             assert "a" in plugin._owners
             assert plugin._pending_servers == {}
@@ -1448,7 +1481,7 @@ class TestLiveness:
             )
             # When the call finishes the ping resumes.
             plugin._calls_in_flight.pop("a")
-            await asyncio.sleep(0.12)
+            await _wait_for_pings(session, 1)
             assert session.send_ping.await_count >= 1
         finally:
             await plugin.on_stop()

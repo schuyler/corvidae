@@ -504,13 +504,13 @@ def test_configured_latency_classes_merge_over_the_shipped_ones():
     config = parse_llm_config(_cfg(latency_classes={"interactive": 2, "slow": 120.5}))
 
     assert config.latency_classes == {
-        "interactive": 2, "conversational": 60, "slow": 120.5,
+        "interactive": 2, "conversational": 60, "background": 600, "slow": 120.5,
     }
 
 
 def test_absent_latency_classes_is_the_shipped_classes():
     assert parse_llm_config(_cfg()).latency_classes == {
-        "interactive": 5, "conversational": 60,
+        "interactive": 5, "conversational": 60, "background": 600,
     }
 
 

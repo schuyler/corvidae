@@ -358,7 +358,9 @@ class SubagentPlugin(CorvidaePlugin):
             try:
                 # A subagent run is its own queue, keyed by its task id; the
                 # id is bound by the time work() runs (#363).
-                with lease_scope(f"subagent:{task.task_id}"):
+                with lease_scope(
+                    f"subagent:{task.task_id}", latency_class="background"
+                ):
                     result = await run_agent_loop(
                         client, messages, tools_dict, tool_schemas,
                         channel=channel,

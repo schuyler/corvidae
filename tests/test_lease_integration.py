@@ -64,6 +64,7 @@ class Call:
 
     seq: int
     key: str | None
+    latency_class: str | None
     role: str
     text: str
     release: asyncio.Event = field(default_factory=asyncio.Event)
@@ -113,6 +114,7 @@ class GatedSession:
         text = last.get("content") if isinstance(last.get("content"), str) else ""
         call = Call(
             seq=len(self.calls), key=get_attribution().get("lease_key"),
+            latency_class=get_attribution().get("latency_class"),
             role=last.get("role", ""), text=text,
         )
         self.calls.append(call)
@@ -445,6 +447,11 @@ async def test_r7_real_subagent_on_one_head_finishes_with_its_parent(make_stack)
     keys = [c.key for c in stack.session.calls]
     assert any(k is not None and k.startswith("subagent:") for k in keys)
     assert keys[0] == stack.a.id and keys[-1] == stack.a.id
+    # The subagent's queue names the background class; the channel's names none.
+    assert {
+        c.latency_class for c in stack.session.calls if c.key.startswith("subagent:")
+    } == {"background"}
+    assert stack.session.calls[0].latency_class is None
     # The one head was never exceeded, and a lease manager was in charge.
     assert stack.session.max_in_flight == 1
     assert stack.llm.leases is not None
