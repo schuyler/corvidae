@@ -20,6 +20,14 @@ statement of what is required. Most of it has since been decided (see
   `claude/clever-darwin-4b33xi` (commits `b133a2a` through `8d8bce2`).
 - **Decisions of the TRD session** (§5): design calls the items above
   left to the TRD, settled by the owner while the TRD was drafted.
+- **Decisions on the main channel** (§6): the owner's decisions of
+  2026-12-31 to 2027-01-02, which renamed the supplement's central
+  context and moved it into the base PRD.
+
+**Terms.** Entries dated before 2026-12-31 stand as they were decided.
+In them "the core" is what the documents now call the main channel, and
+a "peripheral" or "the periphery" is a transport channel under the
+strategy when channel-bound and a subagent when task-bound (§6, M1).
 
 Section numbers like §3.5 refer to the supplement; references to the
 base PRD say "base".
@@ -77,7 +85,10 @@ Two decisions are cross-cutting rather than any one item's. Identifiers a plugin
 `<plugin>:<component>:<uid>`, channel ids included (questions 8 and 10).
 For a channel, that is the base PRD's `transport:scope` id, with
 nothing to reconcile: the strategy's transport plugin is named `core`, and
-`<component>:<uid>` is its scope (owner, 2026-11-16).
+`<component>:<uid>` is its scope (owner, 2026-11-16). *Since
+(2027-01-01):* the plugin is `main` and the main channel's id is the
+constant `main:stream`; forks and tasks keep the pattern (§6, M8). It
+is not a transport (M20).
 And the kernel supplies seams, not verdicts: where an answer needs a
 policy, a plugin holds it (question 21, gaps 3 and 4).
 
@@ -115,7 +126,10 @@ policy, a plugin holds it (question 21, gaps 3 and 4).
    origin. None of these has a new owner or origin, and the heartbeat's
    latency bound and durable sleep aren't carried over. It is also
    unstated whether idle notifications fire on system idle or per
-   channel (base §3.1.16 has both).
+   channel (base §3.1.16 has both). *Since (2026-12-31):* the base PRD
+   has the idle beat land on the main channel, with the heartbeat's own
+   channel as the fallback when the main channel is disabled, so the
+   supplement no longer amends the base here (§6, M6).
 
 4. **The agent pausing itself.** *Resolved:* the framework must not let
    the agent's own actions leave the core unable to receive work
@@ -246,6 +260,13 @@ policy, a plugin holds it (question 21, gaps 3 and 4).
    option, off by default. The owner accepted the uid rule "for now".
    Recorded on #981.
 
+   *Revisited (owner, 2027-01-01):* the main channel's id is
+   `main:stream`, fixed, with no uid. The reason recorded for the uid
+   was that a channel id is a persistence key, and a constant is as
+   stable as a stored uid without the path that mints or reads one.
+   Nothing was on disk under `core:`. Registration at startup and the
+   CLI option stand (§6, M8). Recorded on #1535.
+
 9. **Identity files for peripheries.** Full files or compressed version?
    The full files are large; a compressed version would be cheaper but
    might lose nuance.
@@ -264,6 +285,9 @@ policy, a plugin holds it (question 21, gaps 3 and 4).
     or abandonment report carries a list of the fork's effects built from
     the log, beside the model's summary. The TRD says which per-channel
     machinery runs on fork channels. Recorded on #979.
+
+    *Revisited (owner, 2027-01-01):* the id is `main:fork:<uid>` (§6,
+    M8). The rest stands.
 
 11. **Failure modes.** What happens when the periphery fails to
     escalate, escalates unnecessarily, the core is busy, a peripheral's
@@ -397,6 +421,11 @@ policy, a plugin holds it (question 21, gaps 3 and 4).
     the queue. Whether a core with no goals rests or sets new ones is the
     operator's choice of prompt. This reverses the rejection described
     above. Recorded on #982.
+
+    *Amended (owner, 2026-12-31):* the idle beat is
+    the main channel's, in a base install too, and the heartbeat plugin
+    stays as the fallback for an install that disabled the main channel
+    (§6, M5 and M6).
 
 21. **Bounding internal work in the write-ahead log.** The inbound caps
     §3.12 names as candidates bound transport messages, but tool
@@ -582,7 +611,9 @@ each, and the owner accepted the proposals in the live session ("I
 accept your proposals"; then, for the second set, "I will adopt your
 judgment on all counts"). They are recorded here because no issue holds
 them. The TRD cites them by the labels below and gives each its
-mechanism. The owner can overturn any of them.
+mechanism. *Since (2027-01-01):* a strategy phase's mechanism is
+specified in the issue that builds it (#1540). The owner can overturn
+any of them.
 
 **Unaddressed by the earlier record (C).**
 
@@ -590,7 +621,8 @@ mechanism. The owner can overturn any of them.
   A strategy is a distribution of plugins that does nothing without its
   config block. A peripheral is the existing per-channel agent loop
   with settings the strategy supplies. Startup aborts if the strategy
-  is configured and the heartbeat plugin is loaded.
+  is configured and the heartbeat plugin is loaded. *Since
+  (2026-12-31):* the abort is gone (§6, M6).
 - **C2. Links and the base PRD.** Gap 1's decision (a fresh budget and
   an origin of its own for each link) contradicted base §3.1.3 and
   §3.5.10. The owner accepted an amendment, now in the supplement's §4.
@@ -637,11 +669,14 @@ mechanism. The owner can overturn any of them.
   ceiling on waiting work and the hop count. No per-response tool-call
   cap is built.
 - **A11. The audit** this document's "Decisions" paragraph asks for is
-  the TRD's table of requirements to sections.
+  the TRD's table of requirements to sections. *Since (2027-01-01):*
+  the TRD has no such table (#1540).
 
 **Defaults (B).** Every number the decisions left open ships as a
 commented best guess in operator config (base principle 7), listed in
-the TRD's configuration section.
+the TRD's configuration section. *Since (2027-01-01):* that section
+lists the main channel's keys; a strategy key's default is specified in
+the issue that builds it (#1540).
 
 **Prerequisites the earlier record did not list.** #318 (the
 write-ahead log), #234 (speaking on any channel), #235 (reading another
@@ -683,3 +718,126 @@ the live session that merged the draft.
 seventh review round: "I approve completing 1021 and accepting the
 TRD". Conformance to the supplement is checked from then. The items in
 TRD §15.1 stay open for the owner.
+
+## 6. Decisions on the main channel (2026-12-31 to 2027-01-02)
+
+The supplement presented the agent's single deliberative context as
+part of an optional strategy and called it "the core". In live sessions
+on 2026-12-31 and 2027-01-01 the owner reframed it as the main channel.
+#1535 holds the record with its reasoning; the labels below are its
+item numbers, and the TRD cites them.
+The owner can overturn any of them.
+
+- **M1. Name.** "The main channel" replaces "the core". "Peripherals"
+  become plain channels, described by how they relate to the main
+  channel. "Core/periphery" names only the optional strategy
+  (escalation, forks, slot paging).
+- **M2. "Foreground turn" replaces "main turn"**, which would have
+  collided with "main channel" (#1537).
+- **M3. Where it lives.** The idea is a principle in the base PRD,
+  beside pluggability. The mechanism stays a replaceable plugin. The
+  supplement describes one strategy.
+- **M4. Default.** A stock install comes up with a main channel.
+  Opting out is `plugins.disabled: [main]`.
+- **M5. Packaging.** A workspace package, `corvidae-main`, holds the
+  main channel plugin (the channel, the idle beat, observables) and is
+  listed in the root `dependencies`, as the transports are.
+  `packages/corvidae-core-periphery` keeps the strategy and `limits`,
+  and stays an extra. The idle-trigger module shared with the heartbeat
+  lives in the base package, because cognition is an extra and nothing
+  under `corvidae/` may import it. Goals and memory sections reach the
+  idle beat through a hook (#1080). *Since (2027-01-01):* the main
+  channel's beat has no goals section (M19).
+- **M6. Heartbeat.** When a main channel exists, the idle beat lands
+  there. `internal:heartbeat` is the fallback for installs that
+  disabled the main channel. C1's startup abort goes: with the main
+  channel on by default it would stop a stock install from booting.
+- **M7. Continuous mode** is an option; idle pacing stays the default.
+  It is the idle beat with a different pacing rule, not a second
+  mechanism. Each turn ends by naming its next wake: now, a time, or an
+  event (a task finishing, a message arriving). The framework adds a
+  budget cap and nothing else; there is no "rest" concept. Self-started
+  turns must give way to a waiting chat channel, so it waits for #365
+  and runs in its agency class.
+- **M8. Channel ids.** `main:stream` for the main channel, fixed, with
+  no uid; `main:fork:<uid>` and `main:task:<uid>` for forks and tasks.
+  This revisits open questions 8 and 10. `cp_state` leaves TRD phase 2;
+  its other tenant, `digest_memory_id`, arrives in phase 3.
+- **M9. Channel defaults stay absolute.** Transport channels keep
+  their defaults and remain full agents; the strategy layers its own
+  through TRD K3. Writing base defaults relative to the main channel
+  was rejected: channels would stop standing alone, unset keys would
+  change meaning on upgrade, and thin defaults only make sense when the
+  optional strategy is loaded.
+- **M10. A base install, with no strategy loaded.** The main channel
+  knows and can act; the strategy adds channels that defer to it.
+  Awareness is the digest of TRD §10.5, reach is base §3.5.9 (#234),
+  and its own turn is the idle beat. The known weak point is that the
+  digest is built from memories, and memory is in the cognition extra,
+  so a base install without cognition has reach and the idle turn but
+  no awareness.
+- **M11. Config block.** The main channel's keys are a top-level
+  `main:` block, named for the plugin, with the key names TRD §12 had
+  under `core_periphery.core`.
+- **M12. Two keys stay with the strategy.** `error_threshold` and
+  `request_poll` remain under `core_periphery:`, because the strategy
+  package reads them. The strategy counts the main channel's failed
+  turns from the failed-turn metric (TRD K10). Each key sits with the
+  package that reads it.
+
+M13 to M19 were decided in session on 2027-01-01, after the first
+review of the document pass. They are items 13 to 19 of #1535, in a
+later comment on it.
+
+- **M13. The idle beat is asleep by default.** *Decided (owner,
+  2027-01-01):* the main channel's idle beat is asleep until
+  `main.idle_after` is set, so a stock install starts no idle turn.
+- **M14. No config block.** *Decided (owner, 2027-01-01):* the main
+  channel exists with no config block and is opted out by
+  `plugins.disabled: [main]`. "We are reframing Corvidae around the
+  existence of the main channel (even if it is pluggable)."
+- **M15. Base principle 5.** *Decided (owner, 2027-01-01):* the
+  sentence "A plugin with no config block is silent" is removed from
+  base principle 5. Base §3.2 item 1 ("No config block: inert") stands
+  for transports, with the main channel's plugin as its exception.
+  *Since (2027-01-02):* the main channel's plugin is not a transport,
+  and item 1 has no exception (M20).
+- **M16. Goals outside the beat.** *Decided (owner, 2027-01-01):* the
+  base decision "Goals enter the window only in the heartbeat's beat"
+  is removed, and "and in no other turn" is cut from base §3.7 Goals.
+  The base PRD does not forbid goals elsewhere in the window.
+- **M17. The goal block in a base install.** *Decided (owner,
+  2027-01-01):* with the goals plugin loaded, the main channel carries
+  the pinned goal block in a base install. It stays in TRD phase 2
+  (#1064).
+- **M18. Anomaly notices wake the main channel.** *Decided (owner,
+  2027-01-01):* `main`'s anomaly notices start a turn on the main
+  channel by default, in a stock install with no config. M13 is about
+  the idle turn only.
+- **M19. Goals in the beat.** *Decided (owner, 2027-01-01):* on the
+  main channel, open goals are in the pinned goal block and the idle
+  beat carries no goals section. Base §3.7 Goals'
+  capped list in the beat applies to the fallback heartbeat, for
+  installs that disabled the main channel.
+
+M20 was decided in session on 2027-01-02, after the fourth review of
+the document pass. It is item 20 of #1535.
+
+- **M20. The main channel's plugin is not a transport.** *Decided
+  (owner, 2027-01-02):* "No, it's a channel but it doesn't transport
+  anywhere." `main` is an ordinary plugin that registers `main:stream`.
+  No transport owns that channel, `main:fork:<uid>` or
+  `main:task:<uid>` unless the CLI is attached to it, and the CLI
+  attaches to the main channel as built (#1059). This replaces the clause of item 5 that made the plugin a
+  transport; M5's packaging stands.
+
+**Inferred by the agent, not decided.** With `main` loaded, an existing
+`heartbeat:` block stops beating, and `heartbeat` logs a warning naming
+its block and the `main:` keys to move to. This is read from M6 and
+M13.
+
+**Not decided.** How a turn names its next wake in continuous mode, and
+the unit of the budget cap. Whether base awareness should exist without
+cognition: M10's weak point is accepted as stated, not solved. TRD
+§15.1 lists these with what the document pass found the decisions do
+not settle.
