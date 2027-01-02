@@ -245,7 +245,7 @@ class ProviderLeases:
             overdue = [
                 (now - w.since - bound, w)
                 for w in eligible
-                if (bound := self._mgr.bound_for(w.key)) is not None
+                if (bound := self._mgr.bound_for(w.key, w.attribution)) is not None
                 and now - w.since >= bound
             ]
             waiter = (
@@ -348,8 +348,9 @@ class ProviderLeases:
 class LeaseManager:
     """The lease tables of the bounded providers and the stop/resume/yield controls.
 
-    ``bound_for`` gives a key's latency bound in seconds, or None. It is asked
-    at each grant, so a changed bound applies to waiters already queued.
+    ``bound_for`` gives a key's latency bound in seconds, or None, from the
+    key and its waiting call's attribution. It is asked at each grant, so a
+    changed bound applies to waiters already queued.
     """
 
     def __init__(
@@ -358,7 +359,7 @@ class LeaseManager:
         *,
         monotonic: Callable[[], float],
         emit: Callable[[str, float, dict[str, str]], None] | None,
-        bound_for: Callable[[str], float | None],
+        bound_for: Callable[[str, dict], float | None],
     ) -> None:
         self.monotonic = monotonic
         self.bound_for = bound_for

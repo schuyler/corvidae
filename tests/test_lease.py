@@ -55,8 +55,9 @@ def make(heads: dict[str, int] | None = None) -> SimpleNamespace:
     """A LeaseManager over ``heads`` (default one provider "main", 1 head)
     with a Ticker clock and an emitter appending (name, value, tags) to
     ``events``. ``log`` collects the order calls entered, for assertions.
-    ``bounds`` maps a key to its latency bound in seconds; the manager reads
-    it at each grant, so a test may change it while keys wait."""
+    ``bounds`` maps a key, or the ``latency_class`` a waiter's attribution
+    names, to a latency bound in seconds; the manager reads it at each grant,
+    so a test may change it while keys wait."""
     from corvidae.lease import LeaseManager
 
     heads = heads or {"main": 1}
@@ -67,7 +68,9 @@ def make(heads: dict[str, int] | None = None) -> SimpleNamespace:
         heads,
         monotonic=clock.monotonic,
         emit=lambda name, value, tags: events.append((name, value, dict(tags))),
-        bound_for=bounds.get,
+        bound_for=lambda key, attribution: bounds.get(
+            key, bounds.get(attribution.get("latency_class"))
+        ),
     )
     first = next(iter(heads))
     return SimpleNamespace(
@@ -654,7 +657,7 @@ async def test_r12_failing_emitter_is_logged_and_never_breaks_leasing(caplog) ->
         raise RuntimeError("sink down")
 
     mgr = LeaseManager(
-        {"main": 1}, monotonic=Ticker().monotonic, emit=boom, bound_for=lambda key: None
+        {"main": 1}, monotonic=Ticker().monotonic, emit=boom, bound_for=lambda key, attribution: None
     )
     env = SimpleNamespace(mgr=mgr, prov=mgr.provider("main"), log=[], events=[])
 
@@ -781,6 +784,25 @@ async def test_r13_embed_reports_no_lease_wait() -> None:
 # ---------------------------------------------------------------------------
 # Latency bounds: grant order (#365)
 # ---------------------------------------------------------------------------
+
+
+async def test_waiter_is_bounded_by_the_class_its_attribution_names() -> None:
+    """B and C carry no bound of their own; C's attribution names a class
+    with a 5 s bound, so C goes first once past it."""
+    env = make()
+    env.bounds["background"] = 5.0
+    a = await take(env, "A")
+    b = await take(env, "B")
+    c = await take(env, "C", attribution={"latency_class": "background"})
+    env.clock.advance(6.0)
+
+    await a.leave()
+    await spin()
+
+    assert env.log == ["A", "C"]
+    for probe in (b, c):
+        probe.finish.set()
+    await asyncio.gather(b.task, c.task)
 
 
 @pytest.mark.parametrize(("elapsed", "granted"), [(6.0, "C"), (2.0, "B")])

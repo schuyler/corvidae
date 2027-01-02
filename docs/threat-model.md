@@ -1385,8 +1385,13 @@ heads but doesn't cap tokens or spend; rate limits on hosted APIs are a
 future improvement (#296). `usage_log` records every call, and rate limits
 are met only by retrying (PRD §3.6.2). Latency classes (PRD §3.13.5) put a
 queue past its bound ahead of a flooded channel's waiting work when a head
-comes free, at a call boundary; upkeep and other work that is no channel has
-no bound, and they don't bound the flooded channel's total.
+comes free, at a call boundary; subagent runs and consolidation runs name the
+`background` class and are bounded once the operator defines it, and other
+work that is no channel has no bound. Latency classes don't bound the flooded
+channel's total. With `background` defined, every subagent the agent starts
+is a queue that goes ahead of the FIFO once it has waited that long, so an
+injection that starts many subagents can delay channels that are not yet past
+their own bounds; `daemon.max_task_workers` bounds how many run at once.
 
 On a metered endpoint, set a spend limit with the provider, and keep
 inbound allowlists tight on any channel with untrusted participants:

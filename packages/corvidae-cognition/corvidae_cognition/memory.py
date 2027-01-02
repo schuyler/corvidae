@@ -2898,7 +2898,9 @@ class MemoryPlugin(CorvidaePlugin):
         # The channel is in the key, not assumed unique per trace: two runs that
         # shared a trace_id would otherwise share a queue, and a shared trace is
         # one refactor away even though no path produces one today (#1016).
-        lease = lease_scope(f"memory:consolidation:{channel_id}:{_run_id}")
+        lease = lease_scope(
+            f"memory:consolidation:{channel_id}:{_run_id}", latency_class="background"
+        )
         lease.__enter__()
         # The message-id range and what is already stored, for the failure log.
         range_desc = f"up to {range_end}"

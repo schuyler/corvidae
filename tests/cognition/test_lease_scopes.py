@@ -30,7 +30,7 @@ from fake_clock import install_kernel_clock
 from helpers import add_kernel_held, build_plugin_and_channel, start_fork_plugin, window_of
 from test_lease_scopes import ScriptedSession, loud_unleased_records, usage_rows
 
-from corvidae.attribution import reset_attribution, set_attribution
+from corvidae.attribution import get_attribution, reset_attribution, set_attribution
 from corvidae.channel import Channel
 from corvidae.llm_plugin import LLMPlugin
 from corvidae.metrics import UsageLogPlugin
@@ -275,6 +275,29 @@ async def test_catchup_consolidation_view_is_keyed_by_upkeep(
     assert len(view_keys) == 1
     assert _is_consolidation_key(view_keys[0]), view_keys
     assert loud_unleased_records(caplog) == []
+
+
+async def test_catchup_consolidation_names_the_background_class(env: Env) -> None:
+    """Every call made under a run's consolidation key names the background
+    latency class."""
+    persistence = env.plugin.pm.get_plugin("persistence")
+    ids = await seed_dialog(persistence, env.channel, DIALOG)
+    env.channel.conversation = None
+    seen: list[tuple[str | None, str | None]] = []
+    answer = env.session.respond
+
+    def respond(body: dict) -> dict:
+        attribution = get_attribution()
+        seen.append((attribution.get("lease_key"), attribution.get("latency_class")))
+        return answer(body)
+
+    env.session.respond = respond
+
+    await env.memory._consolidate_range(env.channel.id, ids[-1], "compaction")
+    await env.memory.wait_for_background_tasks()
+
+    classes = {cls for key, cls in seen if _is_consolidation_key(key)}
+    assert classes == {"background"}, seen
 
 
 async def test_rubric_score_during_catchup_commit_is_keyed_by_upkeep(

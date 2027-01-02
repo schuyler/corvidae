@@ -249,6 +249,18 @@ def test_lease_scope_override_restores_parent_and_leaves_other_fields() -> None:
         reset_attribution(token)
 
 
+def test_lease_scope_names_a_latency_class_a_nested_key_does_not_inherit() -> None:
+    """The class named with a key is carried beside it, and a nested scope
+    with another key carries none."""
+    from corvidae.attribution import lease_scope
+
+    with lease_scope("memory:x", latency_class="background"):
+        assert get_attribution()["latency_class"] == "background"
+        with lease_scope("irc:#a"):
+            assert get_attribution().get("latency_class") is None
+        assert get_attribution()["latency_class"] == "background"
+
+
 def test_lease_scope_without_key_inherits_enclosing_key() -> None:
     """AC2: a nested scope with no key sees the enclosing key, and that key is
     still current after it exits."""
