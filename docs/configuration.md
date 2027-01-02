@@ -202,8 +202,8 @@ A latency class is a named bound, in seconds, on how long a channel's call may w
 ```yaml
 llm:
   latency_classes:            # class name -> bound in seconds
-    interactive: 10
-    conversational: 60
+    interactive: 10           # replaces the shipped 5
+    slow: 300                 # added beside the shipped interactive and conversational
 agent:
   latency_class: conversational
 channels:
@@ -213,7 +213,7 @@ channels:
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `llm.latency_classes` | mapping of class name to number (seconds) | `{}` | The classes a channel can be assigned to. Each name is a string other than `none`; each bound is a number above zero. Anything else fails startup as `Config error` and refuses a reload; the message names the key, with the rejected name or bound, or the type given when `latency_classes` is not a mapping. |
+| `llm.latency_classes` | mapping of class name to number (seconds) | `interactive: 5`, `conversational: 60` | The classes a channel can be assigned to. The classes written here are merged over the shipped two, name by name: a class named `interactive` or `conversational` replaces that bound, and any other name is added beside them. Each name is a string other than `none`; each bound is a number above zero. Anything else fails startup as `Config error` and refuses a reload; the message names the key, with the rejected name or bound, or the type given when `latency_classes` is not a mapping. |
 | `channels.<id>.latency_class` | string | the transport's class, else `agent.latency_class` | This channel's class, or `none`. A YAML `null` means unset and falls through to the next source; only the string `none` opts out. Works on exact and [transport-wide entries](#transport-wide-entries). |
 | `agent.latency_class` | string | unset | The class of every channel that gets none from a `channels` entry or its transport, or `none`. It also applies to channels no transport owns, such as the heartbeat's `internal:heartbeat`; `channels.internal:heartbeat.latency_class: none` opts that channel out. |
 
@@ -235,9 +235,9 @@ A channel's class is the first of these that is set:
 | Web, ACP, CLI | `interactive` |
 | IRC, Signal, Discord, Zulip, WhatsApp | `conversational` |
 
-A transport declares a name only, and corvidae ships no classes. A declared name that `llm.latency_classes` does not define is skipped, so the channel gets `agent.latency_class`, and no bound if that is unset. When at least one class is defined, that case is logged at INFO, naming the transport, the class and the key to add, once per transport and class: the first time a waiting call from one of that transport's channels is considered for a head, on a provider with `heads`. With no classes defined, no channel has a bound and heads are granted first come, first served.
+Both declared classes ship with a bound, `interactive` 5 seconds and `conversational` 60, so with no `llm.latency_classes` every channel of a bundled transport has one. To change a shipped bound, define a class of that name; a shipped class cannot be removed, so to leave a channel or a whole transport unbounded, set `latency_class: none` on its entry or its [transport-wide entry](#transport-wide-entries). A transport that is not bundled may declare a name that is not defined. That name is skipped, so the channel gets `agent.latency_class`, and no bound if that is unset. It is logged at INFO, naming the transport, the class and the key to add, once per transport and class: the first time a waiting call from one of that transport's channels is considered for a head, on a provider with `heads`.
 
-A `latency_class` in a `channels` entry or in `agent` that names an undefined class (with no classes defined, anything but `none`) fails startup and refuses a reload. The message names the key, the value and the defined classes.
+A `latency_class` in a `channels` entry or in `agent` that names an undefined class fails startup and refuses a reload. The message names the key, the value and the defined classes.
 
 A reload applies a changed bound, a changed `latency_class` on an exact or transport-wide entry, and a changed `agent.latency_class` at the next grant, with no restart. A change to `llm.latency_classes` or `agent.latency_class` logs no restart-only warning; for a changed `latency_class` under `channels`, the config watcher still logs its restart-only line although the class applies at the next grant (#1534). Removing a whole exact entry is the exception: a registered channel keeps the class it had until restart, and has no bound if that class was removed too. The class is set by config only: `set_settings` cannot change it.
 

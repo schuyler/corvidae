@@ -58,8 +58,9 @@ llm:
   #   compaction: forks                # stages: compaction, subagent, fork_self, consolidation,
   #   consolidation: forks             # rubric, appraisal, critique (chat); embedding (embedding)
   # latency_classes:                  # optional: class -> seconds a channel's call may wait for a head before it
-  #   interactive: 10                 # goes ahead of the queue; matters only with heads set; none ship
-  #   conversational: 60              # web, acp, cli declare interactive; chat transports conversational
+  #   interactive: 5                  # goes ahead of the queue; matters only with heads set. These two ship
+  #   conversational: 60              # with these bounds (web, acp, cli declare interactive; chat transports
+  #   slow: 300                       # conversational); what is written here is merged over them, by name
 
 # Daemon settings (optional)
 daemon:

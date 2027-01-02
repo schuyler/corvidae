@@ -879,26 +879,16 @@ async def test_undefined_transport_class_falls_through_and_is_logged(monkeypatch
     ), [r.getMessage() for r in caplog.records]
 
 
-async def test_undefined_transport_class_is_logged_once_and_only_with_classes(
-    monkeypatch, caplog,
-):
-    def reports():
-        return [
-            r for r in caplog.records
-            if r.levelno == logging.INFO and "leisurely" in r.getMessage()
-        ]
-
+async def test_undefined_transport_class_is_logged_once(monkeypatch, caplog):
     async with _latency_env(monkeypatch) as env:
         with caplog.at_level(logging.INFO, logger="corvidae.llm_plugin"):
-            await env.plugin.on_config_watcher_reloaded(_latency_config({}))
-            assert env.plugin.latency_bound("pigeon:x") is None
-            assert not reports()
+            env.plugin.latency_bound("pigeon:x")
+            env.plugin.latency_bound("pigeon:x")
 
-            await env.plugin.on_config_watcher_reloaded(
-                _latency_config({"from_agent": 4.0}))
-            env.plugin.latency_bound("pigeon:x")
-            env.plugin.latency_bound("pigeon:x")
-            assert len(reports()) == 1
+    assert len([
+        r for r in caplog.records
+        if r.levelno == logging.INFO and "leisurely" in r.getMessage()
+    ]) == 1
 
 
 async def test_reload_changes_latency_bounds_without_a_restart_warning(monkeypatch, caplog):

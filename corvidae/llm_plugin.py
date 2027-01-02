@@ -34,7 +34,8 @@ Config:
       stages:         # optional: stage -> profile
         compaction: forks
       latency_classes:  # optional: class name -> seconds waiting work may wait
-        interactive: 5  # before it goes ahead of the lease FIFO (#365)
+        interactive: 2  # before it goes ahead of the lease FIFO (#365); merged
+                        # over the shipped interactive: 5, conversational: 60
 
 A stage resolves to the profile llm.stages names for it, else to its kind's
 default profile. Each resolved profile carries its provider's keys (except
@@ -209,7 +210,8 @@ class LLMConfig:
         defaults: kind -> default profile name, configured or fallback; a
             kind with no default is absent.
         stages: stage -> profile name, as configured.
-        latency_classes: class name -> bound in seconds, as configured.
+        latency_classes: class name -> bound in seconds: the shipped classes
+            with the configured ones merged over them.
     """
 
     providers: dict[str, dict]
@@ -343,8 +345,14 @@ def _resolve_profile(name: str, blocks: dict[str, dict]) -> dict:
     return resolved
 
 
+# The classes the bundled transports declare. A configured class of the same
+# name replaces the bound; the operator's other classes sit beside these.
+SHIPPED_LATENCY_CLASSES: dict[str, float] = {"interactive": 5, "conversational": 60}
+
+
 def _latency_classes(section: Mapping) -> dict[str, float]:
-    """llm.latency_classes: class name -> a number of seconds greater than 0.
+    """llm.latency_classes merged over the shipped classes: class name -> a
+    number of seconds greater than 0.
 
     ``none`` is how a channel opts out, so it cannot name a class.
     """
@@ -366,7 +374,7 @@ def _latency_classes(section: Mapping) -> dict[str, float]:
                 f"llm.latency_classes.{name}: got {bound!r}; expected a number "
                 "of seconds greater than 0"
             )
-    return dict(classes)
+    return {**SHIPPED_LATENCY_CLASSES, **classes}
 
 
 def parse_llm_config(section: dict | None) -> LLMConfig:
@@ -817,8 +825,6 @@ class LLMPlugin(CorvidaePlugin):
         ``agent.latency_class``. A key that is no registered channel's id has
         no bound.
         """
-        if not self._latency_classes:
-            return None
         registry = self.pm.get_plugin("registry")
         channel = registry.get(key)
         if channel is None:
