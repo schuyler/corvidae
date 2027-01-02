@@ -422,9 +422,11 @@ class GoalsPlugin(CorvidaePlugin):
             return f"Goal #{id} updated."
 
         async def retire_goal(id: int, conclusion: str, _ctx=None) -> str:
-            """Retire an open goal and record what you concluded. conclusion is what
-            you concluded and why, in the first person: 'I concluded X, because Y'.
-            list_goals shows the open goals with their ids."""
+            """Retire an open goal and record what you concluded; re-applying
+            to a retired goal is a no-op that reports the existing record.
+            conclusion is what you concluded and why, in the first person:
+            'I concluded X, because Y'. list_goals shows the open goals with
+            their ids."""
             if _ctx is None or _ctx.channel is None:
                 return "Error: no channel context available"
             conclusion = conclusion.strip()
@@ -434,9 +436,28 @@ class GoalsPlugin(CorvidaePlugin):
                 )
             async with plugin._state_lock:
                 db = await plugin._require_db()
-                checked = await plugin._check_open(db, id)
-                if isinstance(checked, str):
-                    return checked
+                checked = await plugin._get(db, id)
+                if checked is None:
+                    return (
+                        f"Error: no open goal #{id}; "
+                        "call list_goals for the open ids"
+                    )
+                if checked.retired_at is not None:
+                    # Re-apply safety: a second call after a landed retirement
+                    # (or a client timeout that lost the response) reports the
+                    # landed state as evidence instead of an error that reads
+                    # as failure — the retrying caller's referent re-check,
+                    # inside the tool.
+                    if checked.memory_id is not None:
+                        rec = f"record memory #{checked.memory_id}"
+                    else:
+                        rec = ("no record row — the goal row says retired with "
+                               "no memory_id; a specimen for whoever retries it")
+                    return (
+                        f"Goal #{id} was already retired "
+                        f"({_day(checked.retired_at)}); {rec}; "
+                        f"this call was a no-op"
+                    )
                 channel_id = _ctx.channel.id
                 # Link the record to the newest real message on this channel.
                 async with db.execute(
