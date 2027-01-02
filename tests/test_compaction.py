@@ -431,7 +431,7 @@ class TestARaisingSiblingDoesNotStopCompaction:
         with caplog.at_level(logging.WARNING, logger="corvidae"):
             with patch.object(
                 plugin, "_view_summary", AsyncMock(return_value="still compacted")
-            ):
+            ), patch.object(plugin, "_fork_summary", AsyncMock(return_value=None)):
                 compacted = await plugin.resolve_agent_compaction(
                     channel=channel, conversation=conv, max_tokens=50
                 )
@@ -466,8 +466,8 @@ class TestSummaryFingerprint:
         with caplog.at_level(logging.INFO, logger="corvidae"):
             with patch.object(
                 plugin, "_view_summary", AsyncMock(return_value=summary_text)
-            ):
-                compacted = await plugin.resolve_compaction(
+            ), patch.object(plugin, "_fork_summary", AsyncMock(return_value=None)):
+                compacted = await plugin.resolve_agent_compaction(
                     channel=channel, conversation=conv, max_tokens=50
                 )
 
@@ -499,8 +499,8 @@ class TestSummaryFingerprint:
         with caplog.at_level(logging.INFO, logger="corvidae"):
             with patch.object(
                 plugin, "_view_summary", AsyncMock(return_value="   ")
-            ):
-                compacted = await plugin.resolve_compaction(
+            ), patch.object(plugin, "_fork_summary", AsyncMock(return_value=None)):
+                compacted = await plugin.resolve_agent_compaction(
                     channel=_make_channel(), conversation=conv, max_tokens=50
                 )
 
@@ -530,8 +530,8 @@ class TestSummaryFingerprint:
         with caplog.at_level(logging.INFO, logger="corvidae"):
             with patch.object(
                 plugin, "_view_summary", AsyncMock(return_value=summary_text)
-            ):
-                compacted = await plugin.resolve_compaction(
+            ), patch.object(plugin, "_fork_summary", AsyncMock(return_value=None)):
+                compacted = await plugin.resolve_agent_compaction(
                     channel=channel, conversation=conv, max_tokens=50
                 )
 
@@ -578,8 +578,8 @@ class TestSummaryFingerprint:
             summary_text = "emoji probe \ud83d lone surrogate tail"
             with patch.object(
                 plugin, "_view_summary", AsyncMock(return_value=summary_text)
-            ):
-                compacted = await plugin.resolve_compaction(
+            ), patch.object(plugin, "_fork_summary", AsyncMock(return_value=None)):
+                compacted = await plugin.resolve_agent_compaction(
                     channel=_make_channel(), conversation=conv, max_tokens=50
                 )
             assert compacted is True

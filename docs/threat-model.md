@@ -2544,7 +2544,7 @@ notifications and the call's arguments and that can rewrite what is stored.
 
 ### 36. The compaction summary fingerprint logs conversation text at INFO (#1485)
 
-`CompactionPlugin.resolve_compaction` logs a "compaction summary fingerprint"
+`CompactionPlugin.resolve_agent_compaction` logs a "compaction summary fingerprint"
 line at INFO after every non-empty generated summary. Its `summary_head`
 extra is the first 200 code points of the model-written summary — the 2026-12-13
 review characterized it as the first INFO log line to carry conversation-derived
