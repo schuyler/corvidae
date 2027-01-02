@@ -864,13 +864,28 @@ async def _latency_env(monkeypatch):
 ])
 async def test_latency_bound_takes_the_most_specific_class(monkeypatch, key, bound):
     async with _latency_env(monkeypatch) as env:
-        assert env.plugin.latency_bound(key) == bound
+        assert env.plugin.latency_bound(key, {}) == bound
+
+
+@pytest.mark.parametrize(("key", "attribution", "bound"), [
+    # A key that is no channel's: the class its lease scope named.
+    ("memory:consolidation:chat:lobby:r1", {"latency_class": "from_agent"}, 4.0),
+    ("memory:consolidation:chat:lobby:r1", {"latency_class": "undefined"}, None),
+    ("memory:consolidation:chat:lobby:r1", {}, None),
+    # A channel keeps its own class whatever a scope named.
+    ("chat:lobby", {"latency_class": "from_agent"}, 3.0),
+])
+async def test_latency_bound_of_a_key_that_is_no_channel_is_its_scopes_class(
+    monkeypatch, key, attribution, bound,
+):
+    async with _latency_env(monkeypatch) as env:
+        assert env.plugin.latency_bound(key, attribution) == bound
 
 
 async def test_undefined_transport_class_falls_through_and_is_logged(monkeypatch, caplog):
     async with _latency_env(monkeypatch) as env:
         with caplog.at_level(logging.INFO, logger="corvidae.llm_plugin"):
-            assert env.plugin.latency_bound("pigeon:x") == 4.0
+            assert env.plugin.latency_bound("pigeon:x", {}) == 4.0
 
     assert any(
         r.levelno == logging.INFO
@@ -891,13 +906,13 @@ async def test_undefined_transport_class_is_logged_once_and_only_with_classes(
     async with _latency_env(monkeypatch) as env:
         with caplog.at_level(logging.INFO, logger="corvidae.llm_plugin"):
             await env.plugin.on_config_watcher_reloaded(_latency_config({}))
-            assert env.plugin.latency_bound("pigeon:x") is None
+            assert env.plugin.latency_bound("pigeon:x", {}) is None
             assert not reports()
 
             await env.plugin.on_config_watcher_reloaded(
                 _latency_config({"from_agent": 4.0}))
-            env.plugin.latency_bound("pigeon:x")
-            env.plugin.latency_bound("pigeon:x")
+            env.plugin.latency_bound("pigeon:x", {})
+            env.plugin.latency_bound("pigeon:x", {})
             assert len(reports()) == 1
 
 
@@ -906,7 +921,7 @@ async def test_reload_changes_latency_bounds_without_a_restart_warning(monkeypat
         changed = _latency_config({**LATENCY_CLASSES, "from_exact": 9.0})
         with caplog.at_level(logging.WARNING, logger="corvidae.llm_plugin"):
             await env.plugin.on_config_watcher_reloaded(changed)
-            assert env.plugin.latency_bound("chat:room:exact") == 9.0
+            assert env.plugin.latency_bound("chat:room:exact", {}) == 9.0
             assert not [r for r in caplog.records if "apply on restart" in r.getMessage()]
 
             changed["llm"]["profiles"] = {"main": {"model": "other"}}

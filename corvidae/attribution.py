@@ -17,6 +17,8 @@ and metadata):
     lease_key: str — the queue this work would lease a head for (#363); see
         lease_scope. Absent on a chat call, LLMClient.chat runs it under the
         synthetic key 'unleased:<stage>' (#986); an embedding call needs none.
+    latency_class: str — the llm.latency_classes name lease_scope was given
+        for this key (#365); absent when the scope named none.
 
 Propagation rule: contextvars snapshot at ``asyncio.create_task`` time.
 A task created before ``set_attribution`` was called never sees the
@@ -90,10 +92,14 @@ def agent_depth_refusal(max_depth: int) -> str:
 
 # The attribution field holding the lease key (#363).
 LEASE_KEY_FIELD: Final = "lease_key"
+# The attribution field holding the latency class a lease scope named (#365).
+LATENCY_CLASS_FIELD: Final = "latency_class"
 
 
 @contextlib.contextmanager
-def lease_scope(key: str | None = None) -> Iterator[None]:
+def lease_scope(
+    key: str | None = None, latency_class: str | None = None
+) -> Iterator[None]:
     """Run the enclosed work under a lease key (the queue it belongs to).
 
     With a key, the key is carried through the attribution ContextVar (so it
@@ -101,13 +107,23 @@ def lease_scope(key: str | None = None) -> Iterator[None]:
     is restored on exit. With no key, nothing is set and code inside sees the
     enclosing key. Scopes nest with other attribution tokens in LIFO order.
     No lease is taken here; leaving a scope only restores the parent's key.
+
+    ``latency_class`` names the ``llm.latency_classes`` class that bounds this
+    key's wait for a context head when the key is no channel's id (a channel
+    takes its class from config). It belongs to this key: a nested scope with
+    another key carries its own, or none.
     """
     # No key: inherit whatever scope encloses this one.
     if key is None:
         yield
         return
     # Explicit key: set it, and restore the parent's on the way out.
-    token = set_attribution(**{LEASE_KEY_FIELD: key})
+    # The class is this key's alone, so the enclosing key's is dropped.
+    fields = {**_attribution.get(), LEASE_KEY_FIELD: key}
+    fields.pop(LATENCY_CLASS_FIELD, None)
+    if latency_class is not None:
+        fields[LATENCY_CLASS_FIELD] = latency_class
+    token = _attribution.set(fields)
     try:
         yield
     finally:

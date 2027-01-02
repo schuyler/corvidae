@@ -664,7 +664,7 @@ turn, so a tool body sees the asking turn's attribution.
 #### Lease scopes
 
 Every model call belongs to a queue, and the attribution field `lease_key`
-names it. `corvidae.attribution.lease_scope(key=None)` is a context
+names it. `corvidae.attribution.lease_scope(key=None, latency_class=None)` is a context
 manager that sets it:
 
 ```python
@@ -682,6 +682,13 @@ it into tasks, so a task started inside a scope belongs to it. Two kinds
 of work open their own scope instead: forks (`ForkPlugin.fork` and the `fork_self`
 tool always run under the channel id, whatever key the caller holds) and
 subagent runs (`subagent:<task_id>`).
+
+A queue that is no channel has no latency bound unless its scope names a
+class: `lease_scope(key, latency_class="background")`. The name is looked up
+in `llm.latency_classes` each time a head comes free, and an undefined name
+means no bound. Name one when your work must not wait indefinitely behind
+channels (#365). A channel's own key ignores it: a channel's class comes from
+config. See [configuration.md](configuration.md#latency-classes).
 
 Three key formats:
 

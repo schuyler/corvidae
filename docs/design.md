@@ -619,9 +619,12 @@ captures `contextvars.copy_context()` at creation and the worker runs
 `task.work()` inside that context via
 `asyncio.create_task(task.work(), context=task.ctx)`.
 
-`lease_key` names the queue a call belongs to (#363). `lease_scope(key=None)`
-sets it: no key inherits the enclosing one, a key overrides and the parent's
-is restored on exit. Keys are the channel id (turn, forks, appraisal,
+`lease_key` names the queue a call belongs to (#363).
+`lease_scope(key=None, latency_class=None)` sets it: no key inherits the
+enclosing one, a key overrides and the parent's is restored on exit. With a
+key it also sets the `latency_class` field to the class named, or removes the
+field when none is, so a nested key never inherits the outer key's class
+(#365). Keys are the channel id (turn, forks, appraisal,
 critique, the consolidation fork at compaction, the `fork_self` tool),
 `subagent:<task_id>`, and `<plugin>:<process tag>:<UID>` (one id per run, so a
 scheduler can tell runs apart; the work's trace id when it has one, a minted
@@ -671,14 +674,17 @@ in-flight count of every waiting call of the key at once, so the head can't
 be taken back before they resume; a call cancelled after its grant gives its
 reservation back.
 
-**Latency bounds (#365).** `LeaseManager` is built with a `bound_for(key)`
+**Latency bounds (#365).** `LeaseManager` is built with a `bound_for(key, attribution)`
 callable, `LLMPlugin.latency_bound`, and calls it at each grant decision,
 never caching the answer, so a reload is seen without rebuilding the table. A
 waiter is overdue when its key has a bound and it has waited at least that
 long; a free head goes to the overdue waiter furthest past its bound, else to
 the first eligible waiter. There is no timer: a head changes hands only at a
-call boundary, which re-runs `_settle`. `latency_bound(key)` returns None for
-a key that is no registered channel. For a channel it takes the first class
+call boundary, which re-runs `_settle`. `latency_bound(key, attribution)`, for
+a key that is no registered channel, looks up the `latency_class` the waiting
+call's attribution carries (subagent runs and consolidation runs name
+`background`) and returns None when there is none or it is not defined. For a
+channel it takes the first class
 name set in: the exact entry (`ChannelConfig.latency_class`), its wide
 entries from most specific, `owning_transport(pm, channel).latency_class` if
 `llm.latency_classes` defines it, and `agent_defaults["latency_class"]`; then
