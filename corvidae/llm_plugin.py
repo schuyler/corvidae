@@ -345,8 +345,7 @@ def _resolve_profile(name: str, blocks: dict[str, dict]) -> dict:
     return resolved
 
 
-# The classes the bundled transports declare. A configured class of the same
-# name replaces the bound; the operator's other classes sit beside these.
+# The classes the bundled transports declare.
 SHIPPED_LATENCY_CLASSES: dict[str, float] = {"interactive": 5, "conversational": 60}
 
 
