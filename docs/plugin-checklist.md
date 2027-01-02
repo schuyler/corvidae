@@ -259,9 +259,10 @@ For an in-repo plugin (step 2) the same code goes in
     positional-only param (marked `/`) receives nothing either — the
     keyword call raises TypeError (measured). Declare what you read; the
     transform hookspec examples and the plugin-guide wrapper example model
-    the named form, and `tests/test_hookspec_example_shape.py` pins both
-    files: no star parameter in any hook example, and the transform
-    examples' param names tied to the spec (#1487).
+    the named form, and `tests/test_hookspec_example_shape.py` pins the
+    hookspec source (hooks.py, agent.py, held.py) and the guide: no star
+    parameter in any hook example, and the transform examples' param names
+    tied to the spec (#1487).
 
 ## 5. Conventions (AGENTS.md; reviewers check these)
 
